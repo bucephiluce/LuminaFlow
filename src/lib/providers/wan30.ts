@@ -40,6 +40,19 @@ export const wan30Provider: GenerationProvider = {
   label: "通义万相 Wan3.0",
 
   async submit(input: SubmitInput): Promise<SubmitResult> {
+    // 21:9 不在 API 支持列表（adaptive/16:9/4:3/1:1/3:4/9:16）内：
+    // 实测可行方案——ratio 传 adaptive，并在 prompt 中声明【生成比例】21:9
+    const is219 = input.ratio === "21:9";
+    let prompt = input.prompt;
+    let ratio = input.ratio;
+    if (is219) {
+      ratio = "adaptive";
+      const marker = "【生成比例】21:9";
+      if (!(prompt ?? "").includes("【生成比例】")) {
+        prompt = prompt ? `${marker}\n${prompt}` : marker;
+      }
+    }
+
     const res = await fetch(
       `${getBaseUrl()}/api/v1/services/aigc/video-generation/video-synthesis`,
       {
@@ -52,12 +65,12 @@ export const wan30Provider: GenerationProvider = {
         body: JSON.stringify({
           model: input.model,
           input: {
-            ...(input.prompt ? { prompt: input.prompt } : {}),
+            ...(prompt ? { prompt } : {}),
             ...(input.media.length > 0 ? { media: input.media } : {}),
           },
           parameters: {
             resolution: input.resolution,
-            ratio: input.ratio,
+            ratio,
             duration: input.duration,
             audio: input.audio,
             prompt_extend: input.promptExtend,

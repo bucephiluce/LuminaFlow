@@ -16,7 +16,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const RESOLUTIONS = ["480P", "720P", "1080P"] as const;
-const RATIOS = ["adaptive", "16:9", "9:16", "1:1", "4:3", "3:4"] as const;
+const RATIOS = ["adaptive", "16:9", "21:9", "9:16", "1:1", "4:3", "3:4"] as const;
 const MODELS = ["wan3.0-video", "wan3.0-video-prime"] as const;
 const MODES: GenMode[] = ["text", "frames", "reference"];
 const FRAME_TYPES: MediaType[] = ["first_frame", "last_frame"];

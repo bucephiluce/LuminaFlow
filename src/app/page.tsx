@@ -25,6 +25,7 @@ const RESOLUTIONS = ["480P", "720P", "1080P"] as const;
 const RATIOS: { value: string; label: string }[] = [
   { value: "adaptive", label: "自动" },
   { value: "16:9", label: "16:9" },
+  { value: "21:9", label: "21:9" },
   { value: "4:3", label: "4:3" },
   { value: "1:1", label: "1:1" },
   { value: "3:4", label: "3:4" },
@@ -118,6 +119,7 @@ function RatioIcon({ ratio }: { ratio: string }) {
   const dims: Record<string, [number, number, boolean]> = {
     adaptive: [18, 11, true],
     "16:9": [18, 10, false],
+    "21:9": [20, 8.5, false],
     "4:3": [14, 10.5, false],
     "1:1": [12, 12, false],
     "3:4": [10.5, 14, false],

@@ -39,7 +39,7 @@ export interface GenerationParams {
   media: MediaRef[]; // 存 OSS key / link 外链，不存临时 URL
   model: "wan3.0-video" | "wan3.0-video-prime"; // 标准版 / 高速版
   resolution: "480P" | "720P" | "1080P";
-  ratio: "adaptive" | "16:9" | "9:16" | "1:1" | "4:3" | "3:4";
+  ratio: "adaptive" | "16:9" | "21:9" | "9:16" | "1:1" | "4:3" | "3:4"; // 21:9 由 provider 转换为 adaptive + prompt 声明
   duration: number; // 2-30 秒，-1 为智能时长
   audio: boolean; // 是否含音轨
   promptExtend: boolean; // 智能改写
