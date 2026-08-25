@@ -1012,7 +1012,7 @@ export default function Home() {
         </div>
       </header>
 
-      <main className="mx-auto w-2/3 min-w-[640px] px-4 pb-16">
+      <main className="mx-auto w-2/3 min-w-[640px] px-4">
         {/* hero 区 */}
         <div className="mt-14 mb-8 text-center">
           <h1 className="text-3xl font-bold text-gray-900">
@@ -1021,7 +1021,11 @@ export default function Home() {
             </span>
           </h1>
         </div>
+      </main>
 
+      {/* composer 固定在视口底部（带透明→背景色渐变衬底，宽度与主列一致） */}
+      <div className="fixed bottom-0 left-16 right-0 z-30">
+        <div className="mx-auto w-2/3 min-w-[640px] bg-gradient-to-t from-gray-50 via-gray-50/95 to-transparent px-4 pb-4 pt-12">
         {/* composer 大圆角卡片（渐变描边光晕） */}
         <div className="rounded-[28px] bg-gradient-to-r from-cyan-200/70 via-violet-100 to-purple-200/70 p-[1.5px] shadow-[0_8px_40px_-12px_rgba(139,92,246,0.25)] transition-shadow duration-200 focus-within:shadow-[0_10px_48px_-8px_rgba(139,92,246,0.5)]">
           <div className="rounded-[27px] bg-white p-4">
@@ -1189,7 +1193,7 @@ export default function Home() {
                     ? "输入你的视频创作想法，可用「图1」「视频1」「音频1」引用素材"
                     : "输入你的内容…"
                 }
-                className="min-h-[8.25rem] w-full resize-none overflow-y-auto bg-transparent px-1 py-2 text-[15px] leading-6 text-transparent caret-gray-900 placeholder:text-gray-400 focus:outline-none"
+                className="min-h-[11.5rem] w-full resize-none overflow-y-auto bg-transparent px-1 py-2 text-[15px] leading-6 text-transparent caret-gray-900 placeholder:text-gray-400 focus:outline-none"
                 onScroll={(e) => {
                   // 滚动同步到上层渲染层
                   if (overlayRef.current) {
@@ -1522,8 +1526,11 @@ export default function Home() {
             )}
           </div>
         </div>
+        </div>
+      </div>
 
-        {/* 生成历史 */}
+      {/* 生成历史（底部留白约 340px，避免被固定 composer 遮挡） */}
+      <main className="mx-auto w-2/3 min-w-[640px] px-4 pb-[340px]">
         <div className="mt-10">
           <h2 className="mb-4 text-sm font-semibold text-gray-500">
             生成历史
