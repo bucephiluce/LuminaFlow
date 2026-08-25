@@ -538,6 +538,17 @@ export default function Home() {
     // 单文件入口（文档 / 首尾帧槽位）
     const kind: ChipKind =
       target.target === "reference" ? (target.kind as UploadKind) : "image";
+    // 互斥兜底：文档与网页链接互斥、文档最多 1 个（菜单层另有禁用）
+    if (kind === "doc") {
+      if (linkUsed > 0) {
+        setSubmitError("文档与网页链接互斥，请先移除网页链接素材");
+        return;
+      }
+      if (docUsed >= 1) {
+        setSubmitError("最多上传 1 个文档");
+        return;
+      }
+    }
     const chip: Chip = { key: `c${++chipSeq}`, kind, status: "uploading" };
     if (target.target === "first") setFirstFrame(chip);
     else if (target.target === "last") setLastFrame(chip);
@@ -603,13 +614,40 @@ export default function Home() {
     }));
     if (picker.target === "first") setFirstFrame(chips[0] ?? null);
     else if (picker.target === "last") setLastFrame(chips[0] ?? null);
-    else setRefChips((list) => [...list, ...chips]);
+    else {
+      // 互斥兜底：已有网页链接时过滤文档，且文档总数不超过 1
+      let list = chips;
+      if (linkUsed > 0) list = list.filter((c) => c.kind !== "doc");
+      const docSlots = Math.max(0, 1 - docUsed);
+      let docs = 0;
+      list = list.filter((c) => {
+        if (c.kind !== "doc") return true;
+        docs++;
+        return docs <= docSlots;
+      });
+      const dropped = chips.length - list.length;
+      if (dropped > 0) {
+        setSubmitError(
+          `已跳过 ${dropped} 个文档（文档与网页链接互斥，且文档最多 1 个）`
+        );
+      }
+      setRefChips((l) => [...l, ...list]);
+    }
     setPicker(null);
   }
 
   /** 添加网页链接素材（不上传 OSS，media type 为 link） */
   function addLink() {
     const url = linkInput.trim();
+    // 互斥兜底：已添加文档时禁止再添加网页链接（菜单层另有禁用）
+    if (docUsed > 0) {
+      setLinkError("文档与网页链接互斥，请先移除文档素材");
+      return;
+    }
+    if (linkUsed >= 1) {
+      setLinkError("最多添加 1 个网页链接");
+      return;
+    }
     if (!/^https?:\/\//.test(url)) {
       setLinkError("请输入以 http(s):// 开头的公网链接");
       return;
