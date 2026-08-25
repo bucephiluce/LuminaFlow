@@ -6,3 +6,18 @@ body {
   font-family:
     "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
 }
+
+/* 弹层/芯片统一出现动画（fade + 轻微 scale/translate） */
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.animate-pop {
+  animation: pop-in 150ms ease-out;
+}

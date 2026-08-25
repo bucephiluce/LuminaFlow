@@ -272,6 +272,49 @@ function ChipThumb({ chip }: { chip: Chip }) {
 
 let chipSeq = 0;
 
+/** prompt 叠层中的内嵌引用缩略图（悬停显示大预览） */
+function InlineRef({ chip, label }: { chip: Chip; label: string }) {
+  return (
+    <span className="group pointer-events-auto relative inline-block h-[1.3em] w-[2.4em] overflow-visible rounded-md align-[-0.2em]">
+      <span className="absolute inset-0 overflow-hidden rounded-md border border-gray-300 bg-gray-100">
+        <ChipThumb chip={chip} />
+      </span>
+      <span className="absolute bottom-0 left-0 rounded-tr-md bg-black/60 px-0.5 text-[9px] leading-tight text-white">
+        {label}
+      </span>
+      {/* 悬停大预览（图=封面 / 视频=首帧 / 音频=图标卡） */}
+      <span className="pointer-events-none absolute bottom-full left-0 z-50 mb-1 hidden w-52 group-hover:block">
+        <span className="block overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl">
+          {chip.kind === "image" && chip.record ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={chip.record.url}
+              alt={label}
+              className="w-full object-contain"
+            />
+          ) : chip.kind === "video" && chip.record ? (
+            <video
+              src={chip.record.url}
+              preload="metadata"
+              muted
+              className="w-full object-contain"
+            />
+          ) : (
+            <span className="flex flex-col items-center gap-1 p-4">
+              <span className="text-3xl">
+                {chip.kind === "audio" ? "🎵" : "🎬"}
+              </span>
+              <span className="w-full truncate text-center text-xs text-gray-500">
+                {chip.record?.name ?? label}
+              </span>
+            </span>
+          )}
+        </span>
+      </span>
+    </span>
+  );
+}
+
 /** 自绘时长滑块（2~30s，带可点击刻度与渐变填充，不用原生 range 样式） */
 function DurationSlider({
   value,
@@ -391,6 +434,8 @@ export default function Home() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // prompt 叠层（上层渲染 div），滚动与 textarea 同步
+  const overlayRef = useRef<HTMLDivElement>(null);
   // @ 弹层是否由「输入 @ 字符」触发（决定选择后是否替换掉该 @）
   const atTypedRef = useRef(false);
   // 记录当前文件选择的目标：全能参考素材（kind 为 mixed 时表示混选）/ 首帧 / 尾帧
@@ -676,6 +721,39 @@ export default function Home() {
   /** 可被 @ 引用的素材（有编号的图/视频/音频芯片） */
   const referenceableChips = refChips.filter((c) => chipLabel(c) !== null);
 
+  /**
+   * prompt 叠层渲染：普通文本原样输出；匹配到现存素材的
+   * 「图N/视频N/音频N」标记渲染为内嵌小缩略图（textarea 文字透明，
+   * 提交逻辑不受影响，prompt 仍是纯文本）。
+   */
+  function renderPromptOverlay(): React.ReactNode {
+    if (!prompt) return null;
+    const map = new Map<string, Chip>();
+    for (const c of refChips) {
+      const l = chipLabel(c);
+      if (l) map.set(l, c);
+    }
+    const parts: React.ReactNode[] = [];
+    const re = /(图\d+|视频\d+|音频\d+)/g;
+    let last = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(prompt)) !== null) {
+      if (m.index > last) parts.push(prompt.slice(last, m.index));
+      const chip = map.get(m[0]);
+      // 不匹配任何现有素材的同形文本保持普通文本
+      parts.push(
+        chip ? (
+          <InlineRef key={`${m.index}-${m[0]}`} chip={chip} label={m[0]} />
+        ) : (
+          m[0]
+        )
+      );
+      last = m.index + m[0].length;
+    }
+    parts.push(prompt.slice(last));
+    return parts;
+  }
+
   /** 把引用文本（如「图1」）插入 prompt 光标处；若由输入 @ 触发则替换掉该 @ */
   function insertRef(label: string) {
     const ta = textareaRef.current;
@@ -837,7 +915,7 @@ export default function Home() {
 
   /** 「参考媒体」菜单：混选上传 + 从资产库选择 */
   const mediaMenu = (
-    <div className="w-72 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl">
+    <div className="w-72 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl animate-pop">
       <MenuItem
         icon="🖼️"
         label="上传图片/视频/音频"
@@ -856,7 +934,7 @@ export default function Home() {
 
   /** 「文件/链接」菜单：文档/网页链接（互斥）+ 从资产库选择 */
   const fileMenu = (
-    <div className="w-72 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl">
+    <div className="w-72 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl animate-pop">
       <MenuItem
         icon="📄"
         label="上传文档"
@@ -911,7 +989,7 @@ export default function Home() {
         </div>
 
         {/* composer 大圆角卡片（渐变描边光晕） */}
-        <div className="rounded-[28px] bg-gradient-to-r from-cyan-200/70 via-violet-100 to-purple-200/70 p-[1.5px] shadow-[0_8px_40px_-12px_rgba(139,92,246,0.25)]">
+        <div className="rounded-[28px] bg-gradient-to-r from-cyan-200/70 via-violet-100 to-purple-200/70 p-[1.5px] shadow-[0_8px_40px_-12px_rgba(139,92,246,0.25)] transition-shadow duration-200 focus-within:shadow-[0_10px_48px_-8px_rgba(139,92,246,0.5)]">
           <div className="rounded-[27px] bg-white p-4">
             {/* 素材区：全能模式双 tab 芯片 + 已上传素材 */}
             {mode === "reference" && (
@@ -952,7 +1030,7 @@ export default function Home() {
                   return (
                     <div
                       key={chip.key}
-                      className={`relative flex h-14 items-center justify-center overflow-hidden rounded-lg border border-gray-200 bg-gray-50 ${
+                      className={`relative flex h-14 items-center justify-center overflow-hidden rounded-lg border border-gray-200 bg-gray-50 animate-pop ${
                         wide ? "w-32 gap-1.5 px-2" : "w-14"
                       }`}
                       title={chip.record?.name ?? chip.linkUrl ?? chip.error}
@@ -1025,7 +1103,7 @@ export default function Home() {
                             </span>
                           </button>
                           {openPop === pop && (
-                            <div className="absolute left-0 top-full z-40 mt-2 w-44 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl">
+                            <div className="absolute left-0 top-full z-40 mt-2 w-44 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl animate-pop">
                               <MenuItem
                                 icon="📤"
                                 label="本地上传"
@@ -1048,33 +1126,49 @@ export default function Home() {
               </div>
             )}
 
-            {/* prompt 输入 */}
-            <textarea
-              ref={textareaRef}
-              value={prompt}
-              onChange={(e) => {
-                const v = e.target.value;
-                setPrompt(v);
-                // 输入 @ 字符时弹出素材引用列表（仅全能模式）
-                const pos = e.target.selectionStart ?? v.length;
-                if (mode === "reference" && v[pos - 1] === "@") {
-                  atTypedRef.current = true;
-                  setOpenPop("at");
+            {/* prompt 输入（textarea 叠层法：底层输入，上层渲染内嵌缩略图） */}
+            <div className="relative">
+              {/* 上层渲染层：与 textarea 同 padding/字号/行高，文字颜色对齐 */}
+              <div
+                ref={overlayRef}
+                aria-hidden
+                className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words px-1 py-2 text-[15px] leading-6 text-gray-800"
+              >
+                {renderPromptOverlay()}
+              </div>
+              <textarea
+                ref={textareaRef}
+                value={prompt}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setPrompt(v);
+                  // 输入 @ 字符时弹出素材引用列表（仅全能模式）
+                  const pos = e.target.selectionStart ?? v.length;
+                  if (mode === "reference" && v[pos - 1] === "@") {
+                    atTypedRef.current = true;
+                    setOpenPop("at");
+                  }
+                }}
+                rows={4}
+                placeholder={
+                  mode === "reference"
+                    ? "输入你的视频创作想法，可用「图1」「视频1」「音频1」引用素材"
+                    : "输入你的内容…"
                 }
-              }}
-              rows={3}
-              placeholder={
-                mode === "reference"
-                  ? "输入你的视频创作想法，可用「图1」「视频1」「音频1」引用素材"
-                  : "输入你的内容…"
-              }
-              className="w-full resize-none bg-transparent px-1 py-2 text-[15px] text-gray-800 placeholder:text-gray-400 focus:outline-none"
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                  void handleSubmit();
-                }
-              }}
-            />
+                className="min-h-[8.25rem] w-full resize-none overflow-y-auto bg-transparent px-1 py-2 text-[15px] leading-6 text-transparent caret-gray-900 placeholder:text-gray-400 focus:outline-none"
+                onScroll={(e) => {
+                  // 滚动同步到上层渲染层
+                  if (overlayRef.current) {
+                    overlayRef.current.scrollTop = e.currentTarget.scrollTop;
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                    void handleSubmit();
+                  }
+                }}
+              />
+            </div>
 
             {/* 底部工具栏：模型 → 模式 → 格式组合 → @ → 时长 → 声音 → ⚙ → 提交 */}
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -1089,7 +1183,7 @@ export default function Home() {
                   <span className="text-xs text-gray-400">▾</span>
                 </button>
                 {openPop === "model" && (
-                  <div className="absolute bottom-full left-0 z-40 mb-2 w-56 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl">
+                  <div className="absolute bottom-full left-0 z-40 mb-2 w-56 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl animate-pop">
                     {MODELS.map((m) => (
                       <button
                         key={m.value}
@@ -1127,7 +1221,7 @@ export default function Home() {
                   <span className="text-xs text-gray-400">▾</span>
                 </button>
                 {openPop === "mode" && (
-                  <div className="absolute bottom-full left-0 z-40 mb-2 w-36 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl">
+                  <div className="absolute bottom-full left-0 z-40 mb-2 w-36 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl animate-pop">
                     {MODES.map((m) => (
                       <button
                         key={m.value}
@@ -1158,7 +1252,7 @@ export default function Home() {
                   {currentRatioLabel} {resolution} ✦ {count}
                 </button>
                 {openPop === "format" && (
-                  <div className="absolute bottom-full left-0 z-40 mb-2 w-[21rem] rounded-2xl border border-gray-200 bg-white p-4 shadow-xl">
+                  <div className="absolute bottom-full left-0 z-40 mb-2 w-[21rem] rounded-2xl border border-gray-200 bg-white p-4 shadow-xl animate-pop">
                     {/* 选择比例 */}
                     <p className="mb-2 text-xs font-medium text-gray-500">
                       选择比例
@@ -1235,7 +1329,7 @@ export default function Home() {
                     @
                   </button>
                   {openPop === "at" && (
-                    <div className="absolute bottom-full left-0 z-40 mb-2 w-64 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl">
+                    <div className="absolute bottom-full left-0 z-40 mb-2 w-64 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl animate-pop">
                       {referenceableChips.length === 0 ? (
                         <p className="px-3 py-3 text-sm text-gray-400">
                           请先添加参考素材
@@ -1276,7 +1370,7 @@ export default function Home() {
                   🕐 {smartDuration ? "智能" : `${duration}s`}
                 </button>
                 {openPop === "duration" && (
-                  <div className="absolute bottom-full left-1/2 z-40 mb-2 w-80 -translate-x-1/2 rounded-2xl border border-gray-200 bg-white p-4 shadow-xl">
+                  <div className="absolute bottom-full left-1/2 z-40 mb-2 w-80 -translate-x-1/2 rounded-2xl border border-gray-200 bg-white p-4 shadow-xl animate-pop">
                     <div className="mb-3 flex items-center justify-between">
                       <span className="text-sm font-medium text-gray-800">
                         选择视频生成时长
@@ -1343,7 +1437,7 @@ export default function Home() {
                     ⚙️
                   </button>
                   {openPop === "settings" && (
-                    <div className="absolute bottom-full right-0 z-40 mb-2 w-64 rounded-2xl border border-gray-200 bg-white p-4 shadow-xl">
+                    <div className="absolute bottom-full right-0 z-40 mb-2 w-64 rounded-2xl border border-gray-200 bg-white p-4 shadow-xl animate-pop">
                       <div className="flex flex-col gap-4">
                         <label className="block text-xs font-medium text-gray-500">
                           随机种子
@@ -1382,7 +1476,7 @@ export default function Home() {
                   onClick={() => void handleSubmit()}
                   disabled={submitBlocked}
                   title={validate() ?? "生成"}
-                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black text-lg text-white shadow transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:bg-gray-300"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black text-lg text-white shadow transition hover:scale-105 hover:bg-gray-800 active:scale-95 disabled:cursor-not-allowed disabled:bg-gray-300 disabled:hover:scale-100"
                 >
                   ↑
                 </button>
@@ -1421,7 +1515,7 @@ export default function Home() {
       {/* 添加网页链接弹层 */}
       {openPop === "link" && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/20">
-          <div className="w-96 rounded-2xl bg-white p-5 shadow-2xl">
+          <div className="w-96 rounded-2xl bg-white p-5 shadow-2xl animate-pop">
             <h3 className="mb-3 text-sm font-semibold text-gray-800">
               添加网页链接
             </h3>
@@ -1464,7 +1558,7 @@ export default function Home() {
       {/* 资产选择器弹层 */}
       {picker && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/20">
-          <div className="flex max-h-[80vh] w-[36rem] flex-col rounded-2xl bg-white p-5 shadow-2xl">
+          <div className="flex max-h-[80vh] w-[36rem] flex-col rounded-2xl bg-white p-5 shadow-2xl animate-pop">
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-gray-800">
                 从资产库选择
