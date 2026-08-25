@@ -266,14 +266,35 @@ function PromptText({ text }: { text?: string }) {
   return <>{parts}</>;
 }
 
+/** 生成记录的 meta 信息行（卡片 ⓘ 浮层与视频详情弹窗共用） */
+function buildInfoRows(task: GenerationTask): [string, string][] {
+  const p = task.params;
+  const fmtTime = (ts: number) =>
+    new Date(ts).toLocaleString("zh-CN", { hour12: false });
+  return [
+    ["模型", MODELS.find((m) => m.value === p.model)?.label ?? p.model],
+    ["模式", MODE_LABEL[p.mode]],
+    ["比例", RATIOS.find((r) => r.value === p.ratio)?.label ?? p.ratio],
+    ["分辨率", p.resolution],
+    ["时长", p.duration === -1 ? "智能时长" : `${p.duration}s`],
+    ["声音", p.audio ? "含音轨" : "无音轨"],
+    ...(p.seed !== undefined ? [["Seed", String(p.seed)] as [string, string]] : []),
+    ["创建时间", fmtTime(task.createdAt)],
+    ["完成时间", fmtTime(task.updatedAt)],
+    ...(task.error ? [["错误", task.error] as [string, string]] : []),
+  ];
+}
+
 function TaskCard({
   task,
   onDelete,
   onReEdit,
+  onPlay,
 }: {
   task: GenerationTask;
   onDelete: (id: string) => void;
   onReEdit: (task: GenerationTask) => void;
+  onPlay: (task: GenerationTask) => void;
 }) {
   const p = task.params;
   const [infoPos, setInfoPos] = useState<{ left: number; bottom: number } | null>(
@@ -288,21 +309,7 @@ function TaskCard({
       "3:4": "aspect-[3/4]",
     }[p.ratio as string] ?? "aspect-video";
 
-  const fmtTime = (ts: number) =>
-    new Date(ts).toLocaleString("zh-CN", { hour12: false });
-  // ⓘ 悬停浮层内容
-  const infoRows: [string, string][] = [
-    ["模型", MODELS.find((m) => m.value === p.model)?.label ?? p.model],
-    ["模式", MODE_LABEL[p.mode]],
-    ["比例", RATIOS.find((r) => r.value === p.ratio)?.label ?? p.ratio],
-    ["分辨率", p.resolution],
-    ["时长", p.duration === -1 ? "智能时长" : `${p.duration}s`],
-    ["声音", p.audio ? "含音轨" : "无音轨"],
-    ...(p.seed !== undefined ? [["Seed", String(p.seed)] as [string, string]] : []),
-    ["创建时间", fmtTime(task.createdAt)],
-    ["完成时间", fmtTime(task.updatedAt)],
-    ...(task.error ? [["错误", task.error] as [string, string]] : []),
-  ];
+  const infoRows = buildInfoRows(task);
 
   return (
     <div className="group flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm transition hover:shadow-md">
@@ -364,9 +371,21 @@ function TaskCard({
           )}
       </div>
 
-      {/* 下部：生成结果区 */}
+      {/* 下部：生成结果区（成功视频可点击打开详情弹窗） */}
       <div
-        className={`relative w-full ${ratioClass} max-h-72 bg-gray-100 flex items-center justify-center`}
+        className={`relative w-full ${ratioClass} max-h-72 bg-gray-100 flex items-center justify-center ${
+          task.status === "succeeded" && task.videoPath
+            ? "cursor-pointer"
+            : ""
+        }`}
+        onClick={() => {
+          if (task.status === "succeeded" && task.videoPath) onPlay(task);
+        }}
+        title={
+          task.status === "succeeded" && task.videoPath
+            ? "点击查看详情"
+            : undefined
+        }
       >
         {task.status === "succeeded" && task.videoPath ? (
           <video
@@ -416,7 +435,7 @@ function TaskCard({
           <button
             onClick={() => onDelete(task.id)}
             title="删除任务"
-            className={`${pillCls} text-xs`}
+            className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2.5 py-1.5 text-xs text-red-600 transition hover:bg-red-100"
           >
             删除
           </button>
@@ -700,6 +719,18 @@ export default function Home() {
     label: string;
     anchor: { left: number; bottom: number };
   } | null>(null);
+  // 视频详情弹窗（仅成功卡片可打开）
+  const [detailTask, setDetailTask] = useState<GenerationTask | null>(null);
+
+  // 详情弹窗 Esc 关闭
+  useEffect(() => {
+    if (!detailTask) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDetailTask(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [detailTask]);
   // 记录当前文件选择的目标：全能参考素材（kind 为 mixed 时表示混选）/ 首帧 / 尾帧
   const uploadTargetRef = useRef<
     | { target: "reference"; kind: UploadKind | "mixed" }
@@ -1863,6 +1894,19 @@ export default function Home() {
                     }
                   }
                 }
+                // @ 被退格删除或被其他输入改变时：关闭弹层并清除触发状态
+                if (openPop === "at" && atTypedRef.current) {
+                  const mark = atMarkRef.current;
+                  if (
+                    !mark ||
+                    !mark.node.parentNode ||
+                    mark.node.textContent?.[mark.offset] !== "@"
+                  ) {
+                    atTypedRef.current = false;
+                    atMarkRef.current = null;
+                    setOpenPop(null);
+                  }
+                }
                 syncPrompt();
               }}
               onPaste={(e) => {
@@ -2108,8 +2152,10 @@ export default function Home() {
                               key={chip.key}
                               onMouseEnter={() => setAtIndex(i)}
                               onClick={() => insertRef(chipLabel(chip)!)}
-                              className={`flex w-full items-center gap-2 px-3 py-2 text-left ${
-                                i === atIndex ? "bg-violet-50" : "hover:bg-gray-50"
+                              className={`flex w-full items-center gap-2 px-3 py-2 text-left transition ${
+                                i === atIndex
+                                  ? "bg-orange-50 text-orange-600"
+                                  : "hover:bg-orange-50/60"
                               }`}
                             >
                               <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-md border border-gray-200 bg-gray-50">
@@ -2289,6 +2335,7 @@ export default function Home() {
                   task={t}
                   onDelete={handleDelete}
                   onReEdit={(task) => void handleReEdit(task)}
+                  onPlay={(task) => setDetailTask(task)}
                 />
               ))}
             </div>
@@ -2338,6 +2385,76 @@ export default function Home() {
           </div>
         </div>
       )}
+
+      {/* 视频详情弹窗（左大视频 + 右信息面板，背板/✕/Esc 关闭） */}
+      {detailTask &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6"
+            onClick={() => setDetailTask(null)}
+          >
+            <div
+              className="relative flex max-h-[85vh] w-full max-w-5xl overflow-hidden rounded-2xl bg-white shadow-2xl animate-pop"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* 关闭按钮 */}
+              <button
+                onClick={() => setDetailTask(null)}
+                className="absolute right-3 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-black/40 text-white transition hover:bg-black/60"
+                title="关闭"
+              >
+                ✕
+              </button>
+              {/* 左：大视频播放器 */}
+              <div className="flex flex-1 items-center justify-center bg-black">
+                <video
+                  src={detailTask.videoPath}
+                  controls
+                  autoPlay
+                  className="max-h-[80vh] w-full object-contain"
+                />
+              </div>
+              {/* 右：信息面板 */}
+              <div className="flex w-[380px] shrink-0 flex-col overflow-y-auto p-5">
+                <h3 className="mb-2 text-sm font-semibold text-gray-800">
+                  视频提示词
+                </h3>
+                <div className="mb-4 max-h-48 overflow-y-auto rounded-xl bg-gray-50 p-3 text-sm leading-6 text-gray-800">
+                  <PromptText text={detailTask.params.prompt} />
+                </div>
+                <div className="mb-4">
+                  {buildInfoRows(detailTask).map(([k, v]) => (
+                    <div key={k} className="flex gap-2 py-1 text-xs">
+                      <span className="w-16 shrink-0 text-gray-400">{k}</span>
+                      <span className="break-all text-gray-700">{v}</span>
+                    </div>
+                  ))}
+                </div>
+                {/* 操作区（独立区块，后续可扩展更多动作） */}
+                <div className="mt-auto flex gap-2 border-t border-gray-100 pt-4">
+                  <button
+                    onClick={() => {
+                      const t = detailTask;
+                      setDetailTask(null);
+                      void handleReEdit(t);
+                    }}
+                    className={`${pillCls} flex-1 justify-center text-xs`}
+                  >
+                    重新编辑
+                  </button>
+                  <a
+                    href={detailTask.videoPath}
+                    download={`${detailTask.id}.mp4`}
+                    className={`${pillCls} flex-1 justify-center text-xs`}
+                  >
+                    下载
+                  </a>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* 资产选择器弹层 */}
       {picker && (
