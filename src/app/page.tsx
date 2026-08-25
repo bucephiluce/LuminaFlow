@@ -2354,7 +2354,11 @@ export default function Home() {
                   task={t}
                   onDelete={handleDelete}
                   onReEdit={(task) => void handleReEdit(task)}
-                  onPlay={(task) => setDetailTask(task)}
+                  onPlay={(task) => {
+                    // 打开详情弹窗前暂停页面上所有视频，只让弹窗里的播放
+                    document.querySelectorAll("video").forEach((v) => v.pause());
+                    setDetailTask(task);
+                  }}
                 />
               ))}
             </div>
@@ -2413,7 +2417,7 @@ export default function Home() {
             onClick={() => setDetailTask(null)}
           >
             <div
-              className="relative flex max-h-[85vh] w-full max-w-5xl overflow-hidden rounded-2xl bg-white shadow-2xl animate-pop"
+              className="relative flex max-h-[92vh] w-full max-w-7xl overflow-hidden rounded-2xl bg-white shadow-2xl animate-pop"
               onClick={(e) => e.stopPropagation()}
             >
               {/* 关闭按钮 */}
@@ -2430,7 +2434,7 @@ export default function Home() {
                   src={detailTask.videoPath}
                   controls
                   autoPlay
-                  className="max-h-[80vh] w-full object-contain"
+                  className="max-h-[88vh] w-full object-contain"
                 />
               </div>
               {/* 右：信息面板 */}
