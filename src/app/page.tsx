@@ -61,6 +61,17 @@ const STATUS_TEXT: Record<GenerationTask["status"], string> = {
   succeeded: "成功",
   failed: "失败",
 };
+
+/** 生成耗时格式化：42s / 5min19s / 1h2min3s */
+function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  if (total < 60) return `${total}s`;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}h${m}min${s}s`;
+  return `${m}min${s}s`;
+}
 const MODE_LABEL: Record<GenMode, string> = {
   text: "文生视频",
   frames: "首尾帧",
@@ -421,6 +432,14 @@ function TaskCard({
           </button>
         )}
         <StatusBadge status={task.status} />
+        {task.status === "succeeded" && (
+          <span
+            className="text-xs text-gray-400"
+            title={`开始于 ${new Date(task.createdAt).toLocaleString()}`}
+          >
+            耗时 {formatElapsed(task.updatedAt - task.createdAt)}
+          </span>
+        )}
         <div className="flex gap-2">
           {task.status === "succeeded" && task.videoPath && (
             <a
