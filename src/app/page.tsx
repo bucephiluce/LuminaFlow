@@ -1555,7 +1555,7 @@ export default function Home() {
                   ? "输入你的视频创作想法，可用「图1」「视频1」「音频1」引用素材"
                   : "输入你的内容…"
               }
-              className="min-h-[11.5rem] w-full overflow-y-auto whitespace-pre-wrap break-words px-1 py-2 text-[15px] leading-6 text-gray-800 focus:outline-none"
+              className="h-[11.5rem] max-h-[11.5rem] w-full overflow-y-auto whitespace-pre-wrap break-words px-1 py-2 text-[15px] leading-6 text-gray-800 focus:outline-none"
               onInput={() => {
                 // 键入 @ 后的首个 input：记录 @ 字符位置（供确认时替换）
                 if (atPendingRef.current) {
