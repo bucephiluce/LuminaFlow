@@ -2128,7 +2128,9 @@ export default function Home() {
                   <RatioIcon ratio={ratio} />
                   {currentRatioLabel}
                   <span className="mx-0.5 text-gray-300">|</span>
-                  {resolution} ✦ {count}
+                  {resolution} ✦
+                  <span className="mx-0.5 text-gray-300">|</span>
+                  {count}
                   <span className="mx-0.5 text-gray-300">|</span>
                   {smartDuration ? "智能" : `${duration}s`}
                 </button>
