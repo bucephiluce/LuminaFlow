@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { getQueue } from "@/lib/queue";
 import { DEFAULT_PROVIDER } from "@/lib/providers/registry";
 import { isAssetKey } from "@/lib/oss";
+import { getDb } from "@/lib/db";
+import { getCurrentUser } from "@/lib/auth";
 import type {
   GenerationParams,
   GenerationsResponse,
@@ -34,23 +36,42 @@ const REF_LIMITS: Partial<Record<MediaType, number>> = {
   link: 1,
 };
 
-/** GET /api/generations — 全部任务（新→旧）+ 队列概览，前端每 4s 轮询 */
-export async function GET() {
+/** GET /api/generations — 当前用户任务（新→旧，可按对话过滤）+ 队列概览，前端每 4s 轮询 */
+export async function GET(request: Request) {
+  const user = await getCurrentUser();
+  if (!user) return NextResponse.json({ error: "未登录" }, { status: 401 });
+  const convParam = new URL(request.url).searchParams.get("conversationId");
+  const conversationId = convParam ? Number(convParam) : undefined;
   const queue = getQueue();
   const body: GenerationsResponse = {
-    tasks: queue.listTasks(),
+    tasks: await queue.listTasks(user.id, conversationId),
     stats: queue.stats(),
   };
   return NextResponse.json(body);
 }
 
-/** POST /api/generations — 创建 count 个生成任务 */
+/** POST /api/generations — 创建 count 个生成任务（body 必带 conversationId） */
 export async function POST(request: Request) {
+  const user = await getCurrentUser();
+  if (!user) return NextResponse.json({ error: "未登录" }, { status: 401 });
   let body: Record<string, unknown>;
   try {
     body = await request.json();
   } catch {
     return NextResponse.json({ error: "请求体必须是 JSON" }, { status: 400 });
+  }
+
+  // 对话归属校验
+  const conversationId = Number(body.conversationId);
+  if (!Number.isInteger(conversationId) || conversationId <= 0) {
+    return NextResponse.json({ error: "缺少 conversationId" }, { status: 400 });
+  }
+  const [convRows] = await getDb().query(
+    "SELECT id FROM conversations WHERE id = ? AND user_id = ?",
+    [conversationId, user.id]
+  );
+  if ((convRows as unknown[]).length === 0) {
+    return NextResponse.json({ error: "对话不存在" }, { status: 404 });
   }
 
   // 生成模式（非法值按全能模式处理，其零素材提交等价于文生视频）
@@ -206,6 +227,12 @@ export async function POST(request: Request) {
   };
 
   const queue = getQueue();
-  const tasks = await queue.createTasks(DEFAULT_PROVIDER, params, count);
+  const tasks = await queue.createTasks(
+    user.id,
+    conversationId,
+    DEFAULT_PROVIDER,
+    params,
+    count
+  );
   return NextResponse.json({ tasks }, { status: 201 });
 }

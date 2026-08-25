@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useRouter } from "next/navigation";
 import type {
   AssetObject,
+  Conversation,
   GenerationTask,
   GenerationsResponse,
   GenMode,
@@ -427,6 +429,7 @@ function DurationSlider({
 }
 
 export default function Home() {
+  const router = useRouter();
   const [tasks, setTasks] = useState<GenerationTask[]>([]);
   const [stats, setStats] = useState<QueueStats>({
     running: 0,
@@ -479,9 +482,15 @@ export default function Home() {
     | null
   >(null);
 
+  // 对话状态（左侧二级对话栏）
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [currentConvId, setCurrentConvId] = useState<number | null>(null);
+  const [convPanelOpen, setConvPanelOpen] = useState(true);
+
   const refresh = useCallback(async () => {
     try {
-      const res = await fetch("/api/generations", { cache: "no-store" });
+      const qs = currentConvId ? `?conversationId=${currentConvId}` : "";
+      const res = await fetch(`/api/generations${qs}`, { cache: "no-store" });
       if (!res.ok) return;
       const data = (await res.json()) as GenerationsResponse;
       setTasks(data.tasks);
@@ -489,16 +498,91 @@ export default function Home() {
     } catch {
       // 网络异常时静默，下一轮再试
     }
+  }, [currentConvId]);
+
+  const refreshConversations = useCallback(async () => {
+    try {
+      const res = await fetch("/api/conversations", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      const list = data.conversations as Conversation[];
+      setConversations(list);
+      // 默认进入第一个对话（updated_at 倒序，通常是「默认创作」）；当前对话被删时回退
+      setCurrentConvId((prev) =>
+        prev && list.some((c) => c.id === prev) ? prev : (list[0]?.id ?? null)
+      );
+    } catch {
+      // 静默
+    }
   }, []);
 
   useEffect(() => {
-    const first = setTimeout(() => void refresh(), 0); // 首次加载
+    const t = setTimeout(() => void refreshConversations(), 0); // 首次加载对话
+    return () => clearTimeout(t);
+  }, [refreshConversations]);
+
+  useEffect(() => {
+    const first = setTimeout(() => void refresh(), 0); // 首次/切换对话后加载
     const timer = setInterval(() => void refresh(), 4000); // 每 4 秒轮询
     return () => {
       clearTimeout(first);
       clearInterval(timer);
     };
   }, [refresh]);
+
+  // 对话自动命名与封面：仍叫「新对话」时取首条 prompt 前 20 字；封面取最新成功记录
+  useEffect(() => {
+    const current = conversations.find((c) => c.id === currentConvId);
+    if (!current || tasks.length === 0) return;
+    if (current.title === "新对话") {
+      const first = [...tasks]
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .find((t) => t.params.prompt);
+      if (first?.params.prompt) {
+        void fetch(`/api/conversations/${current.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: first.params.prompt.slice(0, 20) }),
+        }).then(() => refreshConversations());
+      }
+    }
+    const latestOk = tasks.find(
+      (t) => t.status === "succeeded" && t.videoPath
+    );
+    if (latestOk?.videoPath && current.coverUrl !== latestOk.videoPath) {
+      void fetch(`/api/conversations/${current.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ coverUrl: latestOk.videoPath }),
+      }).then(() => refreshConversations());
+    }
+  }, [tasks, conversations, currentConvId, refreshConversations]);
+
+  /** 新建对话并切换 */
+  async function createConversation() {
+    const res = await fetch("/api/conversations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      await refreshConversations();
+      setCurrentConvId(data.conversation.id);
+    }
+  }
+
+  /** 删除对话（级联删除其生成记录与本地视频） */
+  async function deleteConversation(id: number) {
+    if (!window.confirm("确定删除该对话及其全部生成记录吗？")) return;
+    await fetch(`/api/conversations/${id}`, { method: "DELETE" });
+    await refreshConversations();
+  }
+
+  async function handleLogout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    router.push("/login");
+  }
 
   // 各类素材用量（驱动上传菜单「剩余x/y」）
   const countOf = (k: ChipKind) => refChips.filter((c) => c.kind === k).length;
@@ -853,8 +937,8 @@ export default function Home() {
 
   async function handleSubmit() {
     const err = validate();
-    if (err || submitting || anyUploading) {
-      setSubmitError(err ?? "");
+    if (err || submitting || anyUploading || !currentConvId) {
+      setSubmitError(err ?? (currentConvId ? "" : "对话加载中，请稍候"));
       return;
     }
     setSubmitting(true);
@@ -864,6 +948,7 @@ export default function Home() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          conversationId: currentConvId,
           mode,
           prompt: prompt.trim() || undefined,
           mediaIds: collectMedia(),
@@ -999,7 +1084,88 @@ export default function Home() {
   );
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div
+      className={`min-h-screen bg-gray-50 transition-[padding] ${
+        convPanelOpen ? "pl-56" : ""
+      }`}
+    >
+      {/* 左侧二级对话栏（生成页专用，可收起） */}
+      {convPanelOpen ? (
+        <aside className="fixed left-16 top-0 z-20 flex h-full w-56 flex-col border-r border-gray-100 bg-white pt-14">
+          <div className="flex items-center justify-between px-3 py-2">
+            <span className="text-sm font-semibold text-gray-800">开启创作</span>
+            <button
+              onClick={() => setConvPanelOpen(false)}
+              title="收起"
+              className="rounded-md px-1.5 py-0.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
+            >
+              «
+            </button>
+          </div>
+          <button
+            onClick={() => void createConversation()}
+            className="mx-3 mb-2 rounded-xl bg-black py-2 text-sm text-white transition hover:bg-gray-800"
+          >
+            ＋ 新对话
+          </button>
+          <div className="flex-1 overflow-y-auto px-2 pb-2">
+            <p className="px-1 py-1 text-xs text-gray-400">最近</p>
+            {conversations.map((c) => (
+              <div
+                key={c.id}
+                onClick={() => setCurrentConvId(c.id)}
+                className={`group mb-1 flex cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 transition ${
+                  currentConvId === c.id
+                    ? "bg-gray-100"
+                    : "hover:bg-gray-50"
+                }`}
+              >
+                {/* 封面小图（最新成功视频），无封面用占位图标 */}
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-100 text-sm">
+                  {c.coverUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={c.coverUrl}
+                      alt=""
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    "🎬"
+                  )}
+                </span>
+                <span className="flex-1 truncate text-sm text-gray-700">
+                  {c.title}
+                </span>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void deleteConversation(c.id);
+                  }}
+                  title="删除对话"
+                  className="hidden shrink-0 text-xs text-gray-400 hover:text-red-500 group-hover:block"
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+          <button
+            onClick={() => void handleLogout()}
+            className="m-3 rounded-xl border border-gray-200 py-1.5 text-xs text-gray-500 transition hover:bg-gray-50"
+          >
+            退出登录
+          </button>
+        </aside>
+      ) : (
+        /* 收起后留一个展开按钮 */
+        <button
+          onClick={() => setConvPanelOpen(true)}
+          title="展开对话栏"
+          className="fixed left-20 top-16 z-20 rounded-lg border border-gray-200 bg-white px-1.5 py-1 text-xs text-gray-400 shadow-sm hover:text-gray-600"
+        >
+          »
+        </button>
+      )}
       {/* 顶部细 header */}
       <header className="sticky top-0 z-30 border-b border-gray-100 bg-white/80 backdrop-blur">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-2.5">
@@ -1024,7 +1190,11 @@ export default function Home() {
       </main>
 
       {/* composer 固定在视口底部（带透明→背景色渐变衬底，宽度与主列一致） */}
-      <div className="fixed bottom-0 left-16 right-0 z-30">
+      <div
+        className={`fixed bottom-0 right-0 z-30 ${
+          convPanelOpen ? "left-72" : "left-16"
+        }`}
+      >
         <div className="mx-auto w-2/3 min-w-[640px] bg-gradient-to-t from-gray-50 via-gray-50/95 to-transparent px-4 pb-4 pt-12">
         {/* composer 大圆角卡片（渐变描边光晕） */}
         <div className="rounded-[28px] bg-gradient-to-r from-cyan-200/70 via-violet-100 to-purple-200/70 p-[1.5px] shadow-[0_8px_40px_-12px_rgba(139,92,246,0.25)] transition-shadow duration-200 focus-within:shadow-[0_10px_48px_-8px_rgba(139,92,246,0.5)]">

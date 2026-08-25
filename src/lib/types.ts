@@ -74,6 +74,15 @@ export interface GenerationsResponse {
   stats: QueueStats;
 }
 
+/** 一个对话（创作会话），生成记录按对话分组 */
+export interface Conversation {
+  id: number;
+  title: string;
+  coverUrl: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 /** 上传素材的类别（link 网页链接不走上传，仅作素材角色存在） */
 export type UploadKind = "image" | "audio" | "video" | "doc";
 
