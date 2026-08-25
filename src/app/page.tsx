@@ -31,6 +31,10 @@ const RATIOS: { value: string; label: string }[] = [
   { value: "3:4", label: "3:4" },
   { value: "9:16", label: "9:16" },
 ];
+// 创作类型（目前仅视频生成，后续扩展生图等）
+const CREATION_TYPES = [
+  { value: "video", label: "视频生成", icon: "🎬" },
+] as const;
 const MODELS = [
   { value: "wan3.0-video", label: "Wan3.0-Video", desc: "标准版" },
   { value: "wan3.0-video-prime", label: "Wan3.0-Video-Prime", desc: "高速版" },
@@ -87,6 +91,7 @@ const pillCls =
 type Chip = ComposerChip;
 
 type Pop =
+  | "creationType"
   | "model"
   | "mode"
   | "format"
@@ -681,6 +686,9 @@ export default function Home() {
   const snap = composerStore.snapshot;
   const [mode, setMode] = useState<GenMode>(snap?.mode ?? "reference");
   const [prompt, setPrompt] = useState(snap?.prompt ?? "");
+  const [creationType, setCreationType] = useState<string>(
+    snap?.creationType ?? "video"
+  );
   const [model, setModel] = useState<string>(snap?.model ?? "wan3.0-video");
   const [resolution, setResolution] = useState<string>(
     snap?.resolution ?? "720P"
@@ -1197,6 +1205,7 @@ export default function Home() {
     composerStore.snapshot = {
       mode,
       prompt,
+      creationType,
       model,
       resolution,
       ratio,
@@ -1215,6 +1224,7 @@ export default function Home() {
   }, [
     mode,
     prompt,
+    creationType,
     model,
     resolution,
     ratio,
@@ -1543,6 +1553,8 @@ export default function Home() {
   const toolBtn = pillCls; // 工具栏胶囊统一配色
   const submitBlocked = !!validate() || submitting || anyUploading;
 
+  const currentCreationType =
+    CREATION_TYPES.find((c) => c.value === creationType) ?? CREATION_TYPES[0];
   const currentModel = MODELS.find((m) => m.value === model)!;
   const currentMode = MODES.find((m) => m.value === mode)!;
   const currentRatioLabel =
@@ -2001,8 +2013,42 @@ export default function Home() {
               />
             )}
 
-            {/* 底部工具栏：模型 → 模式 → 格式组合 → @ → 时长 → 声音 → ⚙ → 提交 */}
+            {/* 底部工具栏：创作类型 → 模型 → 模式 → 格式组合 → @ → 时长 → ⚙ → 提交 */}
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              {/* 创作类型（目前仅视频生成，后续扩展生图等） */}
+              <div className="relative" data-pop>
+                <button
+                  onClick={() =>
+                    setOpenPop(openPop === "creationType" ? null : "creationType")
+                  }
+                  className={toolBtn}
+                >
+                  <span>{currentCreationType.icon}</span>
+                  {currentCreationType.label}
+                  <span className="text-xs text-gray-400">▾</span>
+                </button>
+                {openPop === "creationType" && (
+                  <div className="absolute bottom-full left-0 z-40 mb-2 w-40 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl animate-pop">
+                    {CREATION_TYPES.map((c) => (
+                      <button
+                        key={c.value}
+                        onClick={() => {
+                          setCreationType(c.value);
+                          setOpenPop(null);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50"
+                      >
+                        <span>{c.icon}</span>
+                        {c.label}
+                        {creationType === c.value && (
+                          <span className="ml-auto text-violet-500">✓</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {/* 模型选择 */}
               <div className="relative" data-pop>
                 <button
@@ -2250,15 +2296,6 @@ export default function Home() {
                 )}
               </div>
 
-              {/* 声音开关（默认开启） */}
-              <button
-                onClick={() => setAudio((v) => !v)}
-                className={toolBtn}
-                title="是否生成音轨"
-              >
-                {audio ? "🔊" : "🔇"} 声音
-              </button>
-
               <div className="ml-auto flex items-center gap-1.5">
                 {/* 清空 prompt（有内容才可点；素材芯片与参数不动） */}
                 <button
@@ -2282,6 +2319,15 @@ export default function Home() {
                   {openPop === "settings" && (
                     <div className="absolute bottom-full right-0 z-40 mb-2 w-64 rounded-2xl border border-gray-200 bg-white p-4 shadow-xl animate-pop">
                       <div className="flex flex-col gap-4">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-gray-600">
+                          <input
+                            type="checkbox"
+                            checked={audio}
+                            onChange={(e) => setAudio(e.target.checked)}
+                            className="h-4 w-4 accent-violet-600"
+                          />
+                          声音（默认开启，生成音轨）
+                        </label>
                         <label className="block text-xs font-medium text-gray-500">
                           随机种子
                           <input

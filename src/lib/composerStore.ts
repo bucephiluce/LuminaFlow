@@ -16,6 +16,7 @@ export interface ComposerChip {
 export interface ComposerSnapshot {
   mode: GenMode;
   prompt: string;
+  creationType: string;
   model: string;
   resolution: string;
   ratio: string;
