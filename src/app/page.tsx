@@ -384,7 +384,6 @@ export default function Home() {
 
   // 资产选择器状态
   const [picker, setPicker] = useState<PickerState | null>(null);
-  const [pickerKind, setPickerKind] = useState<UploadKind>("image");
   const [pickerAssets, setPickerAssets] = useState<AssetObject[]>([]);
   const [pickerLoading, setPickerLoading] = useState(false);
   const [pickerError, setPickerError] = useState("");
@@ -394,9 +393,11 @@ export default function Home() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // @ 弹层是否由「输入 @ 字符」触发（决定选择后是否替换掉该 @）
   const atTypedRef = useRef(false);
-  // 记录当前文件选择的目标：全能参考某类素材 / 首帧 / 尾帧
+  // 记录当前文件选择的目标：全能参考素材（kind 为 mixed 时表示混选）/ 首帧 / 尾帧
   const uploadTargetRef = useRef<
-    { target: "reference"; kind: UploadKind } | { target: "first" | "last" } | null
+    | { target: "reference"; kind: UploadKind | "mixed" }
+    | { target: "first" | "last" }
+    | null
   >(null);
 
   const refresh = useCallback(async () => {
@@ -450,20 +451,24 @@ export default function Home() {
     uploadTargetRef.current = target;
     const input = fileInputRef.current;
     if (!input) return;
-    input.accept =
-      target.target === "reference" ? ACCEPT[target.kind] : ACCEPT.image;
+    const mixed = target.target === "reference" && target.kind === "mixed";
+    input.accept = mixed
+      ? "image/*,video/*,audio/*"
+      : target.target === "reference"
+        ? ACCEPT[target.kind as UploadKind]
+        : ACCEPT.image;
+    input.multiple = mixed; // 混选入口允许一次框选多个文件
     input.value = "";
     input.click();
     setOpenPop(null);
   }
 
-  async function onFileChosen(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    const target = uploadTargetRef.current;
-    if (!file || !target) return;
-
-    const kind: ChipKind = target.target === "reference" ? target.kind : "image";
-    const chip: Chip = { key: `c${++chipSeq}`, kind, status: "uploading" };
+  /** 上传单个文件并回写芯片状态（ready / error） */
+  async function uploadOne(
+    file: File,
+    chip: Chip,
+    target: NonNullable<typeof uploadTargetRef.current>
+  ) {
     const place = (updater: (c: Chip) => Chip) => {
       if (target.target === "first") setFirstFrame((c) => (c ? updater(c) : c));
       else if (target.target === "last")
@@ -473,11 +478,6 @@ export default function Home() {
           list.map((c) => (c.key === chip.key ? updater(c) : c))
         );
     };
-
-    if (target.target === "first") setFirstFrame(chip);
-    else if (target.target === "last") setLastFrame(chip);
-    else setRefChips((list) => [...list, chip]);
-
     try {
       const form = new FormData();
       form.append("file", file);
@@ -494,23 +494,81 @@ export default function Home() {
     }
   }
 
-  /** 打开资产选择器并加载首个类型的资产 */
+  /** 按 mime 自动分类（混选上传用，只含图/视频/音频三类） */
+  function kindFromMime(mime: string): "image" | "video" | "audio" | null {
+    if (mime.startsWith("image/")) return "image";
+    if (mime.startsWith("video/")) return "video";
+    if (mime.startsWith("audio/")) return "audio";
+    return null;
+  }
+
+  async function onFileChosen(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    const target = uploadTargetRef.current;
+    if (files.length === 0 || !target) return;
+
+    // 混选入口：按 mime 分类、逐个上传（并发）、超上限跳过并提示
+    if (target.target === "reference" && target.kind === "mixed") {
+      const LIMITS = { image: 10, video: 5, audio: 5 } as const;
+      const added = { image: 0, video: 0, audio: 0 }; // 本批已占位数量
+      let skipped = 0;
+      for (const file of files) {
+        const kind = kindFromMime(file.type);
+        if (!kind) {
+          skipped++;
+          continue;
+        }
+        if (countOf(kind) + added[kind] >= LIMITS[kind]) {
+          skipped++;
+          continue;
+        }
+        added[kind]++;
+        const chip: Chip = { key: `c${++chipSeq}`, kind, status: "uploading" };
+        setRefChips((list) => [...list, chip]);
+        void uploadOne(file, chip, target);
+      }
+      if (skipped > 0) {
+        setSubmitError(
+          `已跳过 ${skipped} 个文件（类型不支持或超出数量上限：图10/视频5/音频5）`
+        );
+      }
+      return;
+    }
+
+    // 单文件入口（文档 / 首尾帧槽位）
+    const kind: ChipKind =
+      target.target === "reference" ? (target.kind as UploadKind) : "image";
+    const chip: Chip = { key: `c${++chipSeq}`, kind, status: "uploading" };
+    if (target.target === "first") setFirstFrame(chip);
+    else if (target.target === "last") setLastFrame(chip);
+    else setRefChips((list) => [...list, chip]);
+    await uploadOne(files[0], chip, target);
+  }
+
+  /** 打开资产选择器并加载所有限定类型的资产（同屏混选） */
   function openPicker(kinds: UploadKind[], target: PickerState["target"]) {
     setOpenPop(null);
     setPicker({ kinds, target });
     setPickerSelected(new Set());
-    void loadPickerAssets(kinds[0]);
+    void loadPickerAssets(kinds);
   }
 
-  async function loadPickerAssets(k: UploadKind) {
-    setPickerKind(k);
+  /** 并行拉取限定类型的资产，合并为一张列表（每项自带 kind 角标） */
+  async function loadPickerAssets(kinds: UploadKind[]) {
     setPickerLoading(true);
     setPickerError("");
     try {
-      const res = await fetch(`/api/assets?kind=${k}`, { cache: "no-store" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "加载失败");
-      setPickerAssets(data.objects as AssetObject[]);
+      const results = await Promise.all(
+        kinds.map(async (k) => {
+          const res = await fetch(`/api/assets?kind=${k}`, {
+            cache: "no-store",
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error ?? "加载失败");
+          return data.objects as AssetObject[];
+        })
+      );
+      setPickerAssets(results.flat());
     } catch (err) {
       setPickerAssets([]);
       setPickerError(err instanceof Error ? err.message : String(err));
@@ -739,32 +797,14 @@ export default function Home() {
     );
   }
 
-  /** 「参考媒体」菜单：图片/视频/音频 + 从资产库选择 */
+  /** 「参考媒体」菜单：混选上传 + 从资产库选择 */
   const mediaMenu = (
     <div className="w-72 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl">
       <MenuItem
         icon="🖼️"
-        label="上传图片"
-        used={imgUsed}
-        limit={10}
-        desc="≤20MB · 240x240~8000x8000px · 宽高比1:8~8:1"
-        onClick={() => pickFile({ target: "reference", kind: "image" })}
-      />
-      <MenuItem
-        icon="🎬"
-        label="上传视频"
-        used={vidUsed}
-        limit={5}
-        desc="≤100MB · 时长1s~15s"
-        onClick={() => pickFile({ target: "reference", kind: "video" })}
-      />
-      <MenuItem
-        icon="🎵"
-        label="上传音频"
-        used={audUsed}
-        limit={5}
-        desc="≤15s · ≤15MB"
-        onClick={() => pickFile({ target: "reference", kind: "audio" })}
+        label="上传图片/视频/音频"
+        desc={`可多选混选 · 图${10 - imgUsed}/10 · 视频${5 - vidUsed}/5 · 音频${5 - audUsed}/5`}
+        onClick={() => pickFile({ target: "reference", kind: "mixed" })}
       />
       <div className="mx-2 my-1 border-t border-gray-100" />
       <MenuItem
@@ -827,9 +867,8 @@ export default function Home() {
         <div className="mt-14 mb-8 text-center">
           <h1 className="text-3xl font-bold text-gray-900">
             <span className="bg-gradient-to-r from-blue-500 to-violet-500 bg-clip-text text-transparent">
-              LuminaFlow
+              LuminaFlow，让我们一起慢慢发光！
             </span>
-            ，让我们一起慢慢发光！
           </h1>
         </div>
 
@@ -1265,14 +1304,14 @@ export default function Home() {
                   </button>
                   {openPop === "settings" && (
                     <div className="absolute bottom-full right-0 z-40 mb-2 w-64 rounded-2xl border border-gray-200 bg-white p-4 shadow-xl">
-                      <div className="flex flex-col gap-3">
-                        <label className="text-xs text-gray-500">
-                          随机种子（可选）
+                      <div className="flex flex-col gap-4">
+                        <label className="block text-xs font-medium text-gray-500">
+                          随机种子
                           <input
                             value={seed}
                             onChange={(e) => setSeed(e.target.value)}
-                            placeholder="整数"
-                            className="mt-1 w-full rounded-lg border border-gray-200 px-2 py-1.5 text-sm text-gray-800 focus:border-gray-400 focus:outline-none"
+                            placeholder="留空则随机"
+                            className="mt-1.5 w-full rounded-lg border border-gray-200 px-2 py-1.5 text-sm font-normal text-gray-800 focus:border-gray-400 focus:outline-none"
                           />
                         </label>
                         <label className="flex cursor-pointer items-center gap-2 text-sm text-gray-600">
@@ -1282,7 +1321,7 @@ export default function Home() {
                             onChange={(e) => setPromptExtend(e.target.checked)}
                             className="h-4 w-4 accent-violet-600"
                           />
-                          智能改写（prompt_extend，默认关闭）
+                          智能改写
                         </label>
                         <label className="flex cursor-pointer items-center gap-2 text-sm text-gray-600">
                           <input
@@ -1402,25 +1441,6 @@ export default function Home() {
                 ✕
               </button>
             </div>
-            {/* 类型 tab（按入口限定种类） */}
-            {picker.kinds.length > 1 && (
-              <div className="mb-3 flex rounded-full bg-gray-100 p-0.5">
-                {picker.kinds.map((k) => (
-                  <button
-                    key={k}
-                    onClick={() => void loadPickerAssets(k)}
-                    className={`flex-1 rounded-full px-3 py-1 text-xs font-medium transition ${
-                      pickerKind === k
-                        ? "bg-white text-gray-900 shadow-sm"
-                        : "text-gray-500"
-                    }`}
-                  >
-                    {KIND_ICON[k]}{" "}
-                    {k === "image" ? "图片" : k === "video" ? "视频" : k === "audio" ? "音频" : "文档"}
-                  </button>
-                ))}
-              </div>
-            )}
             <div className="min-h-40 flex-1 overflow-y-auto">
               {pickerLoading ? (
                 <div className="flex h-40 items-center justify-center">
@@ -1432,42 +1452,65 @@ export default function Home() {
                 </div>
               ) : pickerAssets.length === 0 ? (
                 <div className="flex h-40 items-center justify-center text-sm text-gray-400">
-                  该类型暂无资产
+                  暂无资产
                 </div>
               ) : (
-                <div className="grid grid-cols-4 gap-2">
-                  {pickerAssets.map((a) => {
-                    const selected = pickerSelected.has(a.key);
-                    return (
-                      <button
-                        key={a.key}
-                        onClick={() => togglePickerSelect(a.key)}
-                        className={`relative flex aspect-square items-center justify-center overflow-hidden rounded-lg border-2 bg-gray-50 transition ${
-                          selected
-                            ? "border-violet-500"
-                            : "border-transparent hover:border-gray-300"
-                        }`}
-                        title={a.name}
-                      >
-                        {a.kind === "image" ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={a.url}
-                            alt={a.name}
-                            className="h-full w-full object-cover"
-                          />
-                        ) : (
-                          <span className="text-2xl">{KIND_ICON[a.kind]}</span>
-                        )}
-                        {selected && (
-                          <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-violet-500 text-xs text-white">
-                            ✓
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+                // 多类型时按类型分区同屏展示，支持跨类型多选
+                picker.kinds.map((k) => {
+                  const list = pickerAssets.filter((a) => a.kind === k);
+                  if (list.length === 0) return null;
+                  return (
+                    <div key={k} className="mb-3">
+                      {picker.kinds.length > 1 && (
+                        <p className="mb-1.5 text-xs font-medium text-gray-500">
+                          {KIND_ICON[k]}{" "}
+                          {k === "image"
+                            ? "图片"
+                            : k === "video"
+                              ? "视频"
+                              : k === "audio"
+                                ? "音频"
+                                : "文档"}
+                        </p>
+                      )}
+                      <div className="grid grid-cols-4 gap-2">
+                        {list.map((a) => {
+                          const selected = pickerSelected.has(a.key);
+                          return (
+                            <button
+                              key={a.key}
+                              onClick={() => togglePickerSelect(a.key)}
+                              className={`relative flex aspect-square items-center justify-center overflow-hidden rounded-lg border-2 bg-gray-50 transition ${
+                                selected
+                                  ? "border-violet-500"
+                                  : "border-transparent hover:border-gray-300"
+                              }`}
+                              title={a.name}
+                            >
+                              {a.kind === "image" ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={a.url}
+                                  alt={a.name}
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <span className="text-2xl">
+                                  {KIND_ICON[a.kind]}
+                                </span>
+                              )}
+                              {selected && (
+                                <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-violet-500 text-xs text-white">
+                                  ✓
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })
               )}
             </div>
             <div className="mt-4 flex items-center justify-between">
