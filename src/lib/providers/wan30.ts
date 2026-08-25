@@ -4,20 +4,18 @@ import type {
   SubmitInput,
   SubmitResult,
 } from "./types";
-
-const BASE_URL =
-  process.env.DASHSCOPE_BASE_URL ?? "https://dashscope.aliyuncs.com";
+import { getConfig } from "@/lib/config";
 
 export function getApiKey(): string {
-  const key = process.env.DASHSCOPE_API_KEY;
+  const key = getConfig().dashscope.apiKey;
   if (!key) {
-    throw new Error("缺少环境变量 DASHSCOPE_API_KEY");
+    throw new Error("配置缺失：dashscope.apiKey（luminaflow.config.json）");
   }
   return key;
 }
 
 export function getBaseUrl(): string {
-  return BASE_URL;
+  return getConfig().dashscope.baseUrl ?? "https://dashscope.aliyuncs.com";
 }
 
 /** DashScope 异步任务原始状态 */
@@ -43,7 +41,7 @@ export const wan30Provider: GenerationProvider = {
 
   async submit(input: SubmitInput): Promise<SubmitResult> {
     const res = await fetch(
-      `${BASE_URL}/api/v1/services/aigc/video-generation/video-synthesis`,
+      `${getBaseUrl()}/api/v1/services/aigc/video-generation/video-synthesis`,
       {
         method: "POST",
         headers: {
@@ -81,7 +79,7 @@ export const wan30Provider: GenerationProvider = {
   },
 
   async poll(taskId: string): Promise<PollResult> {
-    const res = await fetch(`${BASE_URL}/api/v1/tasks/${taskId}`, {
+    const res = await fetch(`${getBaseUrl()}/api/v1/tasks/${taskId}`, {
       headers: { Authorization: `Bearer ${getApiKey()}` },
     });
     const data = await res.json().catch(() => ({}));

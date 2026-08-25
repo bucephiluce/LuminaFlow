@@ -3,6 +3,7 @@
  *   node scripts/migrate.mjs
  * 建库 + 建三张表（users / conversations / generation_records）+
  * 种入 admin 用户与其「默认创作」对话，全部操作可重复执行。
+ * MySQL 连接信息读取自 luminaflow.config.json（可用 LUMINAFLOW_CONFIG 覆盖路径）。
  */
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
@@ -10,24 +11,18 @@ import path from "path";
 import mysql from "mysql2/promise";
 import { randomBytes, scryptSync } from "crypto";
 
-// 读取 .env.local（脚本独立运行，不经 Next 环境加载）
-const envPath = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "..",
-  ".env.local"
-);
-for (const line of readFileSync(envPath, "utf-8").split("\n")) {
-  const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
-  if (m && !(m[1] in process.env)) process.env[m[1]] = m[2];
-}
+const configPath =
+  process.env.LUMINAFLOW_CONFIG ??
+  path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "luminaflow.config.json");
+const config = JSON.parse(readFileSync(configPath, "utf-8"));
 
 const {
-  MYSQL_HOST,
-  MYSQL_PORT,
-  MYSQL_USER,
-  MYSQL_PASSWORD,
-  MYSQL_DATABASE = "luminaflow",
-} = process.env;
+  host: MYSQL_HOST,
+  port: MYSQL_PORT,
+  user: MYSQL_USER,
+  password: MYSQL_PASSWORD,
+  database: MYSQL_DATABASE = "luminaflow",
+} = config.mysql;
 
 function hashPassword(password) {
   const salt = randomBytes(16).toString("hex");

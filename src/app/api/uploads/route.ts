@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { saveUpload } from "@/lib/uploads";
+import { getCurrentUser } from "@/lib/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,6 +11,8 @@ export const dynamic = "force-dynamic";
  * 返回 {key, kind, name, size, lastModified, url}（url 为 1 小时签名预览 URL）。
  */
 export async function POST(request: Request) {
+  const user = await getCurrentUser();
+  if (!user) return NextResponse.json({ error: "未登录" }, { status: 401 });
   let form: FormData;
   try {
     form = await request.formData();

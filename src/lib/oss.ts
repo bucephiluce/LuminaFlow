@@ -1,30 +1,25 @@
 import OSS from "ali-oss";
+import { getConfig } from "@/lib/config";
 
 /**
  * 自有阿里云 OSS 客户端单例（素材存储）。
- * 凭据仅从环境变量读取，只允许服务端使用。
+ * 凭据从 luminaflow.config.json 读取，只允许服务端使用。
  */
 let client: OSS | null = null;
 
 export function getOss(): OSS {
   if (client) return client;
-  const { OSS_ACCESS_KEY_ID, OSS_ACCESS_KEY_SECRET, OSS_REGION, OSS_BUCKET } =
-    process.env;
-  if (
-    !OSS_ACCESS_KEY_ID ||
-    !OSS_ACCESS_KEY_SECRET ||
-    !OSS_REGION ||
-    !OSS_BUCKET
-  ) {
+  const { accessKeyId, accessKeySecret, region, bucket } = getConfig().oss;
+  if (!accessKeyId || !accessKeySecret || !region || !bucket) {
     throw new Error(
-      "缺少 OSS 环境变量（OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET / OSS_REGION / OSS_BUCKET）"
+      "配置缺失：oss.accessKeyId / accessKeySecret / region / bucket（luminaflow.config.json）"
     );
   }
   client = new OSS({
-    region: OSS_REGION,
-    accessKeyId: OSS_ACCESS_KEY_ID,
-    accessKeySecret: OSS_ACCESS_KEY_SECRET,
-    bucket: OSS_BUCKET,
+    region,
+    accessKeyId,
+    accessKeySecret,
+    bucket,
   });
   return client;
 }

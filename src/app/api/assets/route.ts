@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { AssetObject, UploadKind } from "@/lib/types";
 import { getOss, signUrl, isAssetKey } from "@/lib/oss";
 import { KIND_DIR } from "@/lib/uploads";
+import { getCurrentUser } from "@/lib/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,6 +11,8 @@ const KINDS: UploadKind[] = ["image", "video", "audio", "doc"];
 
 /** GET /api/assets?kind=image|video|audio|doc — 列出自有 OSS 中对应类型的素材（新→旧） */
 export async function GET(request: Request) {
+  const user = await getCurrentUser();
+  if (!user) return NextResponse.json({ error: "未登录" }, { status: 401 });
   const kind = new URL(request.url).searchParams.get("kind") as UploadKind;
   if (!KINDS.includes(kind)) {
     return NextResponse.json(
@@ -47,6 +50,8 @@ export async function GET(request: Request) {
 
 /** DELETE /api/assets — body {key}，删除 OSS 对象（仅限 assets/ 前缀） */
 export async function DELETE(request: Request) {
+  const user = await getCurrentUser();
+  if (!user) return NextResponse.json({ error: "未登录" }, { status: 401 });
   let body: Record<string, unknown>;
   try {
     body = await request.json();

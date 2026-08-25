@@ -1,8 +1,9 @@
 import mysql from "mysql2/promise";
+import { getConfig } from "@/lib/config";
 
 /**
  * MySQL 连接池单例（globalThis 持有，防 dev 模式 HMR 重复建池）。
- * 连接信息仅从环境变量读取，只允许服务端使用。
+ * 连接信息从 luminaflow.config.json 读取，只允许服务端使用。
  */
 const globalKey = "__lumina_flow_db__";
 const g = globalThis as unknown as Record<
@@ -12,19 +13,18 @@ const g = globalThis as unknown as Record<
 
 export function getDb(): mysql.Pool {
   if (!g[globalKey]) {
-    const { MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE } =
-      process.env;
-    if (!MYSQL_HOST || !MYSQL_USER || !MYSQL_DATABASE) {
+    const { host, port, user, password, database } = getConfig().mysql;
+    if (!host || !user || !database) {
       throw new Error(
-        "缺少 MySQL 环境变量（MYSQL_HOST / MYSQL_USER / MYSQL_PASSWORD / MYSQL_DATABASE）"
+        "配置缺失：mysql.host / user / password / database（luminaflow.config.json）"
       );
     }
     g[globalKey] = mysql.createPool({
-      host: MYSQL_HOST,
-      port: Number(MYSQL_PORT) || 3306,
-      user: MYSQL_USER,
-      password: MYSQL_PASSWORD,
-      database: MYSQL_DATABASE,
+      host,
+      port: port || 3306,
+      user,
+      password,
+      database,
       connectionLimit: 10,
       charset: "utf8mb4",
     });

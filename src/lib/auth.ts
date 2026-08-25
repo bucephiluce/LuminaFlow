@@ -6,6 +6,7 @@ import {
 } from "crypto";
 import { cookies } from "next/headers";
 import { getDb } from "@/lib/db";
+import { getConfig } from "@/lib/config";
 
 const COOKIE_NAME = "lf_session";
 const SESSION_TTL_MS = 7 * 24 * 3600 * 1000; // 7 天
@@ -18,8 +19,8 @@ export interface SessionUser {
 }
 
 function getSecret(): string {
-  const s = process.env.SESSION_SECRET;
-  if (!s) throw new Error("缺少环境变量 SESSION_SECRET");
+  const s = getConfig().sessionSecret;
+  if (!s) throw new Error("配置缺失：sessionSecret（luminaflow.config.json）");
   return s;
 }
 

@@ -11,12 +11,13 @@ import { getProvider } from "@/lib/providers/registry";
 import type { SubmitInput } from "@/lib/providers/types";
 import { signUrl } from "@/lib/oss";
 import { getDb } from "@/lib/db";
+import { getConfig } from "@/lib/config";
 
 const VIDEOS_DIR = path.join(process.cwd(), "public", "videos");
 
 const MAX_CONCURRENCY = Math.max(
   1,
-  Number(process.env.MAX_CONCURRENCY) || 10
+  Number(getConfig().maxConcurrency) || 10
 );
 const TICK_MS = 4_000; // worker 循环节拍
 // 单个任务的轮询间隔：10 并发下串行轮询，总 RPS ≈ 1，远低于远端 20 RPS 上限

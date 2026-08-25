@@ -22,19 +22,29 @@ AI 视频生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格）。当
 
 Next.js（App Router）+ TypeScript + Tailwind CSS + mysql2 + ali-oss，全栈单工程，无重型组件库。
 
-## 环境变量
+## 资源配置（luminaflow.config.json）
 
-复制 `.env.example` 为 `.env.local` 并填写：
+所有可配置项集中在项目根的 **`luminaflow.config.json`**（真实配置，已加入 .gitignore 不入库）。从模板复制并填写：
 
-| 变量 | 说明 | 默认值 |
+```bash
+cp luminaflow.config.example.json luminaflow.config.json
+```
+
+> `.env.local` / `.env.example` 已弃用并移除，配置一律以 `luminaflow.config.json` 为准。
+> 配置文件路径可用环境变量 **`LUMINAFLOW_CONFIG`** 覆盖（默认 `<项目根>/luminaflow.config.json`），脚本与服务端共用。
+> 服务端启动时同步读取并缓存（`src/lib/config.ts`），文件缺失或 JSON 损坏会抛出明确错误。
+
+| 字段 | 说明 | 默认值 |
 | --- | --- | --- |
-| `DASHSCOPE_API_KEY` | 阿里云百炼 API Key（**仅服务端使用**） | 必填 |
-| `DASHSCOPE_BASE_URL` | DashScope 服务地址 | `https://dashscope.aliyuncs.com` |
-| `MAX_CONCURRENCY` | 生成任务并发上限 | `10` |
-| `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET` | 自有 OSS 凭据（**仅服务端使用**） | 必填 |
-| `OSS_REGION` / `OSS_BUCKET` | OSS 地域与 Bucket | 必填 |
-| `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_USER` / `MYSQL_PASSWORD` / `MYSQL_DATABASE` | MySQL 连接信息（**仅服务端使用**） | 必填 |
-| `SESSION_SECRET` | 会话签名密钥（随机 32 位 hex） | 必填 |
+| `dashscope.apiKey` | 阿里云百炼 API Key（**仅服务端使用**） | 必填 |
+| `dashscope.baseUrl` | DashScope 服务地址 | `https://dashscope.aliyuncs.com` |
+| `oss.accessKeyId` / `oss.accessKeySecret` | 自有 OSS 凭据（**仅服务端使用**） | 必填 |
+| `oss.region` / `oss.bucket` | OSS 地域与 Bucket | 必填 |
+| `mysql.host` / `mysql.port` / `mysql.user` / `mysql.password` / `mysql.database` | MySQL 连接信息（**仅服务端使用**） | port 默认 `3306` |
+| `sessionSecret` | 会话 HMAC 签名密钥（随机 32 位 hex） | 必填 |
+| `maxConcurrency` | 生成任务并发上限 | `10` |
+
+> 注意：`src/middleware.ts` 运行在 Edge 运行时，不读配置文件，仅做会话 cookie 存在性检查；签名真伪由 Node 侧 `getCurrentUser` 严格校验（所有受保护 API 均经过它）。
 
 ## 启动方式
 
@@ -148,12 +158,15 @@ src/
 │       ├── uploads/route.ts       # 上传素材 → 自有 OSS
 │       └── assets/route.ts        # OSS 资产列表 / 删除
 ├── lib/
+│   ├── config.ts                  # luminaflow.config.json 读取 + 缓存（LUMINAFLOW_CONFIG 可覆盖路径）
 │   ├── db.ts                      # mysql2 连接池单例
 │   ├── auth.ts                    # scrypt 密码哈希 + HMAC 会话签发/校验 + getCurrentUser
 │   ├── queue.ts                   # 任务队列（MySQL 持久层）+ 轮询 worker
 │   ├── oss.ts / uploads.ts        # OSS 客户端与上传
 │   └── providers/                 # provider 抽象 + 注册表 + wan30 实现
 scripts/migrate.mjs                # 数据库迁移脚本（幂等）
+luminaflow.config.json             # 真实资源配置（.gitignore，不入库）
+luminaflow.config.example.json     # 配置模板（提交进 git）
 public/videos/                     # 生成视频的本地存储
 ```
 
