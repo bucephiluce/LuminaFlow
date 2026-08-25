@@ -141,6 +141,22 @@ function RatioIcon({ ratio }: { ratio: string }) {
   );
 }
 
+/** 蓝橙渐变虚线分隔（参数模块之间用） */
+function GradientDash() {
+  return (
+    <div
+      className="mb-4 h-px w-full"
+      style={{
+        background: "linear-gradient(to right, #93c5fd, #fdba74)",
+        WebkitMaskImage:
+          "repeating-linear-gradient(to right, black 0 6px, transparent 6px 11px)",
+        maskImage:
+          "repeating-linear-gradient(to right, black 0 6px, transparent 6px 11px)",
+      }}
+    />
+  );
+}
+
 function StatusBadge({ status }: { status: GenerationTask["status"] }) {
   const color =
     status === "succeeded"
@@ -2135,7 +2151,7 @@ export default function Home() {
                   {smartDuration ? "智能" : `${duration}s`}
                 </button>
                 {openPop === "format" && (
-                  <div className="absolute bottom-full left-0 z-40 mb-2 w-[21rem] rounded-2xl border border-gray-200 bg-white p-4 shadow-xl animate-pop">
+                  <div className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] rounded-2xl border border-gray-200 bg-white p-4 shadow-xl animate-pop">
                     {/* 选择比例 */}
                     <p className="mb-2 text-xs font-medium text-gray-500">
                       选择比例
@@ -2156,6 +2172,7 @@ export default function Home() {
                         </button>
                       ))}
                     </div>
+                    <GradientDash />
                     {/* 选择分辨率 */}
                     <p className="mb-2 text-xs font-medium text-gray-500">
                       选择分辨率
@@ -2175,6 +2192,27 @@ export default function Home() {
                         </button>
                       ))}
                     </div>
+                    <GradientDash />
+                    {/* 选择生成数量 */}
+                    <p className="mb-2 text-xs font-medium text-gray-500">
+                      选择生成数量
+                    </p>
+                    <div className="mb-4 flex gap-1.5">
+                      {[1, 2, 3, 4].map((n) => (
+                        <button
+                          key={n}
+                          onClick={() => setCount(n)}
+                          className={`flex-1 rounded-full border py-1.5 text-xs transition ${
+                            count === n
+                              ? "border-violet-500 bg-violet-50 text-violet-600"
+                              : "border-gray-200 text-gray-500 hover:border-gray-300"
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+                    <GradientDash />
                     {/* 选择生成时长 */}
                     <div className="mb-2 flex items-center justify-between">
                       <p className="text-xs font-medium text-gray-500">
@@ -2197,7 +2235,7 @@ export default function Home() {
                         智能时长
                       </button>
                     </div>
-                    <div className="mb-4 flex items-center gap-3">
+                    <div className="flex items-center gap-3">
                       <DurationSlider
                         value={duration}
                         disabled={smartDuration}
@@ -2211,25 +2249,6 @@ export default function Home() {
                           <span className="text-[10px] text-gray-400">s</span>
                         )}
                       </div>
-                    </div>
-                    {/* 选择生成数量 */}
-                    <p className="mb-2 text-xs font-medium text-gray-500">
-                      选择生成数量
-                    </p>
-                    <div className="flex gap-1.5">
-                      {[1, 2, 3, 4].map((n) => (
-                        <button
-                          key={n}
-                          onClick={() => setCount(n)}
-                          className={`flex-1 rounded-full border py-1.5 text-xs transition ${
-                            count === n
-                              ? "border-violet-500 bg-violet-50 text-violet-600"
-                              : "border-gray-200 text-gray-500 hover:border-gray-300"
-                          }`}
-                        >
-                          {n}
-                        </button>
-                      ))}
                     </div>
                   </div>
                 )}
