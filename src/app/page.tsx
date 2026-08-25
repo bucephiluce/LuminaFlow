@@ -2013,7 +2013,7 @@ export default function Home() {
               />
             )}
 
-            {/* 底部工具栏：创作类型 → 模型 → 模式 → 格式组合 → @ → 时长 → ⚙ → 提交 */}
+            {/* 底部工具栏：创作类型 → 模型 → 模式 → 格式组合 → @ → ⚙ → 提交 */}
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
               {/* 创作类型（目前仅视频生成，后续扩展生图等） */}
               <div className="relative" data-pop>
@@ -2116,17 +2116,21 @@ export default function Home() {
                 )}
               </div>
 
-              {/* 比例+分辨率+数量 组合控件 */}
+              {/* 比例+分辨率+时长+数量 组合控件 */}
               <div className="relative" data-pop>
                 <button
                   onClick={() =>
                     setOpenPop(openPop === "format" ? null : "format")
                   }
                   className={toolBtn}
-                  title="比例 / 分辨率 / 数量"
+                  title="比例 / 分辨率 / 时长 / 数量"
                 >
                   <RatioIcon ratio={ratio} />
-                  {currentRatioLabel} {resolution} ✦ {count}
+                  {currentRatioLabel}
+                  <span className="mx-0.5 text-gray-300">|</span>
+                  {resolution} ✦ {count}
+                  <span className="mx-0.5 text-gray-300">|</span>
+                  {smartDuration ? "智能" : `${duration}s`}
                 </button>
                 {openPop === "format" && (
                   <div className="absolute bottom-full left-0 z-40 mb-2 w-[21rem] rounded-2xl border border-gray-200 bg-white p-4 shadow-xl animate-pop">
@@ -2168,6 +2172,43 @@ export default function Home() {
                           {r} ✦
                         </button>
                       ))}
+                    </div>
+                    {/* 选择生成时长 */}
+                    <div className="mb-2 flex items-center justify-between">
+                      <p className="text-xs font-medium text-gray-500">
+                        选择生成时长
+                      </p>
+                      {/* 智能时长开关 */}
+                      <button
+                        onClick={() => setSmartDuration((v) => !v)}
+                        className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ${
+                          smartDuration
+                            ? "bg-violet-100 text-violet-700"
+                            : "bg-gray-100 text-gray-500"
+                        }`}
+                      >
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            smartDuration ? "bg-violet-500" : "bg-gray-300"
+                          }`}
+                        />
+                        智能时长
+                      </button>
+                    </div>
+                    <div className="mb-4 flex items-center gap-3">
+                      <DurationSlider
+                        value={duration}
+                        disabled={smartDuration}
+                        onChange={setDuration}
+                      />
+                      <div className="flex h-12 w-16 shrink-0 flex-col items-center justify-center rounded-xl bg-gray-50">
+                        <span className="text-lg font-bold leading-none text-gray-900">
+                          {smartDuration ? "智能" : duration}
+                        </span>
+                        {!smartDuration && (
+                          <span className="text-[10px] text-gray-400">s</span>
+                        )}
+                      </div>
                     </div>
                     {/* 选择生成数量 */}
                     <p className="mb-2 text-xs font-medium text-gray-500">
@@ -2242,59 +2283,6 @@ export default function Home() {
                   )}
                 </div>
               )}
-
-              {/* 时长选择器 */}
-              <div className="relative" data-pop>
-                <button
-                  onClick={() =>
-                    setOpenPop(openPop === "duration" ? null : "duration")
-                  }
-                  className={toolBtn}
-                  title="时长"
-                >
-                  🕐 {smartDuration ? "智能" : `${duration}s`}
-                </button>
-                {openPop === "duration" && (
-                  <div className="absolute bottom-full left-1/2 z-40 mb-2 w-80 -translate-x-1/2 rounded-2xl border border-gray-200 bg-white p-4 shadow-xl animate-pop">
-                    <div className="mb-3 flex items-center justify-between">
-                      <span className="text-sm font-medium text-gray-800">
-                        选择视频生成时长
-                      </span>
-                      {/* 智能时长开关 */}
-                      <button
-                        onClick={() => setSmartDuration((v) => !v)}
-                        className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ${
-                          smartDuration
-                            ? "bg-violet-100 text-violet-700"
-                            : "bg-gray-100 text-gray-500"
-                        }`}
-                      >
-                        <span
-                          className={`h-2 w-2 rounded-full ${
-                            smartDuration ? "bg-violet-500" : "bg-gray-300"
-                          }`}
-                        />
-                        智能时长
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <DurationSlider
-                        value={duration}
-                        disabled={smartDuration}
-                        onChange={setDuration}
-                      />
-                      <div className="flex h-12 w-16 flex-col items-center justify-center rounded-xl bg-gray-50">
-                        <span className="text-lg font-bold leading-none text-gray-900">
-                          {smartDuration ? "智能" : duration}
-                        </span>
-                        {!smartDuration && (
-                          <span className="text-[10px] text-gray-400">s</span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
 
               <div className="ml-auto flex items-center gap-1.5">
                 {/* 清空 prompt（有内容才可点；素材芯片与参数不动） */}
