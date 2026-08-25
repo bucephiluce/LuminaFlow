@@ -13,6 +13,7 @@ import type {
   QueueStats,
   UploadKind,
 } from "@/lib/types";
+import { extractPromptText } from "@/lib/promptText";
 
 const RESOLUTIONS = ["480P", "720P", "1080P"] as const;
 const RATIOS: { value: string; label: string }[] = [
@@ -275,79 +276,93 @@ function ChipThumb({ chip }: { chip: Chip }) {
 
 let chipSeq = 0;
 
-/** prompt 叠层中的内嵌引用缩略图（悬停显示大预览） */
-function InlineRef({ chip, label }: { chip: Chip; label: string }) {
-  const anchorRef = useRef<HTMLSpanElement>(null);
-  const [preview, setPreview] = useState<{ left: number; bottom: number } | null>(
-    null
-  );
+/** 药丸节点的基础 class（内嵌于 contentEditable，contenteditable=false） */
+const PILL_CLS =
+  "mx-[0.2em] inline-flex h-[1.5em] items-center gap-[0.25em] whitespace-nowrap rounded-md border border-violet-200 bg-violet-50 px-[0.15em] align-[-0.3em]";
 
-  // 大预览用 portal + fixed 定位渲染到 body，避免被叠层 overflow-hidden 裁剪
-  function showPreview() {
-    const r = anchorRef.current?.getBoundingClientRect();
-    if (!r) return;
-    const width = 208; // w-52
-    setPreview({
-      left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)),
-      bottom: window.innerHeight - r.top + 6,
-    });
+/** 用 DOM API 填充电丸内容（缩略图 + 紫色编号文字），供创建与刷新复用 */
+function updatePillContent(el: HTMLElement, chip: Chip, label: string) {
+  el.textContent = "";
+  const thumb = document.createElement("span");
+  thumb.className =
+    "inline-block h-[1.2em] w-[1.2em] shrink-0 overflow-hidden rounded border border-gray-200 bg-gray-100 text-center text-[0.9em] leading-[1.2em]";
+  if (chip.kind === "image" && chip.record) {
+    const img = document.createElement("img");
+    img.src = chip.record.url;
+    img.alt = label;
+    img.className = "h-full w-full object-cover";
+    thumb.appendChild(img);
+  } else {
+    thumb.textContent =
+      chip.status === "uploading"
+        ? "⏳"
+        : chip.kind === "video"
+          ? "🎬"
+          : chip.kind === "audio"
+            ? "🎵"
+            : "🖼️";
   }
+  const text = document.createElement("span");
+  text.className = "text-[0.92em] font-medium leading-none text-violet-600";
+  text.textContent = label;
+  el.append(thumb, text);
+}
 
-  return (
+/** 创建药丸节点（data-token 供文本提取，contenteditable=false 原子删除） */
+function makePill(chip: Chip, label: string): HTMLElement {
+  const el = document.createElement("span");
+  el.contentEditable = "false";
+  el.dataset.token = label;
+  el.className = PILL_CLS;
+  updatePillContent(el, chip, label);
+  return el;
+}
+
+/** 药丸悬停大预览（portal + fixed 定位，不被编辑器 overflow 裁剪） */
+function PillPreview({
+  chip,
+  label,
+  anchor,
+}: {
+  chip: Chip;
+  label: string;
+  anchor: { left: number; bottom: number };
+}) {
+  const width = 208; // w-52
+  const left = Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8));
+  return createPortal(
     <span
-      ref={anchorRef}
-      onMouseEnter={showPreview}
-      onMouseLeave={() => setPreview(null)}
-      className="pointer-events-auto relative mx-[0.2em] inline-flex h-[1.5em] items-center gap-[0.25em] overflow-visible whitespace-nowrap rounded-md border border-violet-200 bg-violet-50 px-[0.15em] align-[-0.3em]"
+      style={{ position: "fixed", left, bottom: anchor.bottom, zIndex: 100 }}
+      className="pointer-events-none block w-52"
     >
-      <span className="inline-block h-[1.2em] w-[1.2em] shrink-0 overflow-hidden rounded border border-gray-200 bg-gray-100">
-        <ChipThumb chip={chip} />
-      </span>
-      <span className="text-[0.92em] font-medium leading-none text-violet-600">
-        {label}
-      </span>
-      {/* 悬停大预览（图=封面 / 视频=首帧 / 音频=图标卡），portal 到 body 顶层 */}
-      {preview &&
-        createPortal(
-          <span
-            style={{
-              position: "fixed",
-              left: preview.left,
-              bottom: preview.bottom,
-              zIndex: 100,
-            }}
-            className="pointer-events-none block w-52"
-          >
-            <span className="block overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl">
-              {chip.kind === "image" && chip.record ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={chip.record.url}
-                  alt={label}
-                  className="w-full object-contain"
-                />
-              ) : chip.kind === "video" && chip.record ? (
-                <video
-                  src={chip.record.url}
-                  preload="metadata"
-                  muted
-                  className="w-full object-contain"
-                />
-              ) : (
-                <span className="flex flex-col items-center gap-1 p-4">
-                  <span className="text-3xl">
-                    {chip.kind === "audio" ? "🎵" : "🎬"}
-                  </span>
-                  <span className="w-full truncate text-center text-xs text-gray-500">
-                    {chip.record?.name ?? label}
-                  </span>
-                </span>
-              )}
+      <span className="block overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl">
+        {chip.kind === "image" && chip.record ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={chip.record.url}
+            alt={label}
+            className="w-full object-contain"
+          />
+        ) : chip.kind === "video" && chip.record ? (
+          <video
+            src={chip.record.url}
+            preload="metadata"
+            muted
+            className="w-full object-contain"
+          />
+        ) : (
+          <span className="flex flex-col items-center gap-1 p-4">
+            <span className="text-3xl">
+              {chip.kind === "audio" ? "🎵" : "🎬"}
             </span>
-          </span>,
-          document.body
+            <span className="w-full truncate text-center text-xs text-gray-500">
+              {chip.record?.name ?? label}
+            </span>
+          </span>
         )}
-    </span>
+      </span>
+    </span>,
+    document.body
   );
 }
 
@@ -470,11 +485,25 @@ export default function Home() {
   const [pickerSelected, setPickerSelected] = useState<Set<string>>(new Set());
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  // prompt 叠层（上层渲染 div），滚动与 textarea 同步
-  const overlayRef = useRef<HTMLDivElement>(null);
-  // @ 弹层是否由「输入 @ 字符」触发（决定选择后是否替换掉该 @）
+  // contentEditable prompt 编辑器（非受控：onInput 提取纯文本写 state，React 不重渲染其内容）
+  const editorRef = useRef<HTMLDivElement>(null);
+  // 编辑器内最后一次选区（点弹层按钮失焦后恢复用）
+  const savedRangeRef = useRef<Range | null>(null);
+  // 键入 @ 触发弹层时记录的 @ 字符位置（确认后用药丸替换）
+  const atMarkRef = useRef<{ node: Text; offset: number } | null>(null);
+  // beforeinput 标记：下一次 input 事件需要捕获 @ 位置
+  const atPendingRef = useRef(false);
+  // @ 弹层是否由「键入 @」触发（决定选择后是否替换掉该 @）
   const atTypedRef = useRef(false);
+  // @ 弹层键盘导航高亮下标
+  const [atIndex, setAtIndex] = useState(0);
+  const atListRef = useRef<HTMLDivElement>(null);
+  // 药丸悬停大预览
+  const [pillPreview, setPillPreview] = useState<{
+    chip: Chip;
+    label: string;
+    anchor: { left: number; bottom: number };
+  } | null>(null);
   // 记录当前文件选择的目标：全能参考素材（kind 为 mixed 时表示混选）/ 首帧 / 尾帧
   const uploadTargetRef = useRef<
     | { target: "reference"; kind: UploadKind | "mixed" }
@@ -851,65 +880,133 @@ export default function Home() {
   /** 可被 @ 引用的素材（有编号的图/视频/音频芯片） */
   const referenceableChips = refChips.filter((c) => chipLabel(c) !== null);
 
-  /**
-   * prompt 叠层渲染：普通文本原样输出；匹配到现存素材的
-   * 「图N/视频N/音频N」标记渲染为内嵌小缩略图（textarea 文字透明，
-   * 提交逻辑不受影响，prompt 仍是纯文本）。
-   */
-  function renderPromptOverlay(): React.ReactNode {
-    if (!prompt) return null;
+  /** 从编辑器 DOM 同步纯文本到 prompt state（提取时药丸 → data-token） */
+  function syncPrompt() {
+    const editor = editorRef.current;
+    if (!editor) return;
+    setPrompt(extractPromptText(editor));
+  }
+
+  /** 把引用药丸插入编辑器；若由键入 @ 触发则替换掉该 @，光标落在药丸右侧 */
+  function insertRef(label: string) {
+    const editor = editorRef.current;
+    const chip = refChips.find((c) => chipLabel(c) === label);
+    if (!editor || !chip) {
+      setOpenPop(null);
+      return;
+    }
+    const pill = makePill(chip, label);
+
+    let inserted = false;
+    if (atTypedRef.current && atMarkRef.current) {
+      const { node, offset } = atMarkRef.current;
+      // 校验 @ 仍在原位置后删除并原位插入药丸
+      if (node.parentNode && node.textContent?.[offset] === "@") {
+        node.textContent =
+          node.textContent.slice(0, offset) + node.textContent.slice(offset + 1);
+        const range = document.createRange();
+        range.setStart(node, offset);
+        range.collapse(true);
+        range.insertNode(pill);
+        inserted = true;
+      }
+    }
+    if (!inserted) {
+      // 按钮触发：用保存的选区（没有则追加到末尾）
+      editor.focus();
+      let range = savedRangeRef.current;
+      if (!range || !editor.contains(range.commonAncestorContainer)) {
+        range = document.createRange();
+        range.selectNodeContents(editor);
+        range.collapse(false);
+      }
+      range.deleteContents();
+      range.insertNode(pill);
+    }
+    // 药丸后无节点时补一个空格，便于继续打字
+    if (!pill.nextSibling) pill.after(document.createTextNode(" "));
+    // 光标落到药丸右侧
+    const sel = window.getSelection();
+    const after = document.createRange();
+    after.setStartAfter(pill.nextSibling ?? pill);
+    after.collapse(true);
+    sel?.removeAllRanges();
+    sel?.addRange(after);
+
+    atTypedRef.current = false;
+    atMarkRef.current = null;
+    setOpenPop(null);
+    syncPrompt();
+    editor.focus();
+  }
+
+  // 编辑器 beforeinput 监听：只在真实键入单个「@」时触发弹层（粘贴不触发）
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    const onBeforeInput = (e: Event) => {
+      const ie = e as InputEvent;
+      if (
+        ie.inputType === "insertText" &&
+        ie.data === "@" &&
+        mode === "reference"
+      ) {
+        atTypedRef.current = true;
+        atPendingRef.current = true;
+        setAtIndex(0);
+        setOpenPop("at");
+      }
+    };
+    el.addEventListener("beforeinput", onBeforeInput);
+    return () => el.removeEventListener("beforeinput", onBeforeInput);
+  }, [mode]);
+
+  // 记录编辑器内最后选区（点击弹层失焦后恢复插入位置）
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const el = editorRef.current;
+      const sel = window.getSelection();
+      if (!el || !sel || sel.rangeCount === 0) return;
+      const r = sel.getRangeAt(0);
+      if (el.contains(r.commonAncestorContainer)) {
+        savedRangeRef.current = r.cloneRange();
+      }
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => document.removeEventListener("selectionchange", onSelectionChange);
+  }, []);
+
+  // 素材变化时同步药丸：存在的刷新内容（上传完成等），已删除的退化为纯文本标记
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
     const map = new Map<string, Chip>();
     for (const c of refChips) {
       const l = chipLabel(c);
       if (l) map.set(l, c);
     }
-    const parts: React.ReactNode[] = [];
-    const re = /(图\d+|视频\d+|音频\d+)/g;
-    let last = 0;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(prompt)) !== null) {
-      if (m.index > last) parts.push(prompt.slice(last, m.index));
-      const chip = map.get(m[0]);
-      // 不匹配任何现有素材的同形文本保持普通文本
-      parts.push(
-        chip ? (
-          <InlineRef key={`${m.index}-${m[0]}`} chip={chip} label={m[0]} />
-        ) : (
-          m[0]
-        )
-      );
-      last = m.index + m[0].length;
-    }
-    parts.push(prompt.slice(last));
-    return parts;
-  }
-
-  /** 把引用文本（如「图1」）插入 prompt 光标处；若由输入 @ 触发则替换掉该 @ */
-  function insertRef(label: string) {
-    const ta = textareaRef.current;
-    let pos = ta ? ta.selectionStart : prompt.length;
-    let text = prompt;
-    if (atTypedRef.current && text[pos - 1] === "@") {
-      text = text.slice(0, pos - 1) + text.slice(pos);
-      pos -= 1;
-    }
-    atTypedRef.current = false;
-    // 引用标记前后补空格，与文字留出间隙
-    const needLead = pos > 0 && !/\s/.test(text[pos - 1]);
-    const needTrail = pos < text.length && !/\s/.test(text[pos]);
-    const insertion = (needLead ? " " : "") + label + (needTrail ? " " : "");
-    const next = text.slice(0, pos) + insertion + text.slice(pos);
-    setPrompt(next);
-    setOpenPop(null);
-    // 插入后保持聚焦并恢复光标
-    requestAnimationFrame(() => {
-      if (ta) {
-        ta.focus();
-        const p = pos + insertion.length;
-        ta.setSelectionRange(p, p);
+    editor.querySelectorAll("[data-token]").forEach((node) => {
+      const el = node as HTMLElement;
+      const label = el.dataset.token!;
+      const chip = map.get(label);
+      if (chip) {
+        updatePillContent(el, chip, label);
+      } else {
+        el.replaceWith(document.createTextNode(label));
       }
     });
-  }
+    // 退化/刷新不改变提取文本，无需 syncPrompt
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refChips]);
+
+  // @ 弹层高亮项自动滚入视野
+  useEffect(() => {
+    if (openPop !== "at") return;
+    const item = atListRef.current?.children[atIndex] as
+      | HTMLElement
+      | undefined;
+    item?.scrollIntoView({ block: "nearest" });
+  }, [atIndex, openPop]);
 
   /** 收集提交用 mediaIds（OSS key 或 link url） */
   function collectMedia(): { key?: string; type: MediaType; url?: string }[] {
@@ -984,6 +1081,8 @@ export default function Home() {
         setSubmitError(data.error ?? "提交失败");
       } else {
         setPrompt("");
+        // 非受控编辑器需手动清空 DOM
+        if (editorRef.current) editorRef.current.innerHTML = "";
         await refresh();
       }
     } catch {
@@ -1350,49 +1449,110 @@ export default function Home() {
               </div>
             )}
 
-            {/* prompt 输入（textarea 叠层法：底层输入，上层渲染内嵌缩略图） */}
-            <div className="relative">
-              {/* 上层渲染层：与 textarea 同 padding/字号/行高，文字颜色对齐 */}
-              <div
-                ref={overlayRef}
-                aria-hidden
-                className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words px-1 py-2 text-[15px] leading-6 text-gray-800"
-              >
-                {renderPromptOverlay()}
-              </div>
-              <textarea
-                ref={textareaRef}
-                value={prompt}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setPrompt(v);
-                  // 输入 @ 字符时弹出素材引用列表（仅全能模式）
-                  const pos = e.target.selectionStart ?? v.length;
-                  if (mode === "reference" && v[pos - 1] === "@") {
-                    atTypedRef.current = true;
-                    setOpenPop("at");
+            {/* prompt 输入（contentEditable 富文本：药丸内嵌、非受控） */}
+            <div
+              ref={editorRef}
+              contentEditable
+              suppressContentEditableWarning
+              data-placeholder={
+                mode === "reference"
+                  ? "输入你的视频创作想法，可用「图1」「视频1」「音频1」引用素材"
+                  : "输入你的内容…"
+              }
+              className="min-h-[11.5rem] w-full overflow-y-auto whitespace-pre-wrap break-words px-1 py-2 text-[15px] leading-6 text-gray-800 focus:outline-none"
+              onInput={() => {
+                // 键入 @ 后的首个 input：记录 @ 字符位置（供确认时替换）
+                if (atPendingRef.current) {
+                  atPendingRef.current = false;
+                  const sel = window.getSelection();
+                  if (sel && sel.rangeCount > 0) {
+                    const r = sel.getRangeAt(0);
+                    if (
+                      r.startContainer.nodeType === Node.TEXT_NODE &&
+                      r.startOffset > 0
+                    ) {
+                      const tn = r.startContainer as Text;
+                      if (tn.textContent?.[r.startOffset - 1] === "@") {
+                        atMarkRef.current = {
+                          node: tn,
+                          offset: r.startOffset - 1,
+                        };
+                      }
+                    }
                   }
-                }}
-                rows={4}
-                placeholder={
-                  mode === "reference"
-                    ? "输入你的视频创作想法，可用「图1」「视频1」「音频1」引用素材"
-                    : "输入你的内容…"
                 }
-                className="min-h-[11.5rem] w-full resize-none overflow-y-auto bg-transparent px-1 py-2 text-[15px] leading-6 text-transparent caret-gray-900 placeholder:text-gray-400 focus:outline-none"
-                onScroll={(e) => {
-                  // 滚动同步到上层渲染层
-                  if (overlayRef.current) {
-                    overlayRef.current.scrollTop = e.currentTarget.scrollTop;
+                syncPrompt();
+              }}
+              onPaste={(e) => {
+                // 只插入纯文本：不触发 @ 弹层、不带入 HTML
+                e.preventDefault();
+                const text = e.clipboardData.getData("text/plain");
+                if (text) {
+                  document.execCommand("insertText", false, text);
+                }
+              }}
+              onKeyDown={(e) => {
+                // @ 弹层打开时：↑↓ 移动高亮 / Enter 确认 / Esc 关闭
+                if (openPop === "at") {
+                  const items = referenceableChips;
+                  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                    e.preventDefault();
+                    if (items.length > 0) {
+                      setAtIndex(
+                        (i) =>
+                          (i + (e.key === "ArrowDown" ? 1 : -1) + items.length) %
+                          items.length
+                      );
+                    }
+                    return;
                   }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                    void handleSubmit();
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    const chip = items[atIndex];
+                    if (chip) insertRef(chipLabel(chip)!);
+                    return;
                   }
-                }}
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setOpenPop(null);
+                    return;
+                  }
+                }
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  void handleSubmit();
+                }
+              }}
+              onMouseOver={(e) => {
+                // 药丸悬停大预览（事件委托）
+                const pill = (e.target as HTMLElement).closest?.("[data-token]");
+                if (!pill) return;
+                const label = (pill as HTMLElement).dataset.token!;
+                const chip = refChips.find((c) => chipLabel(c) === label);
+                if (!chip) return;
+                const rect = (pill as HTMLElement).getBoundingClientRect();
+                setPillPreview({
+                  chip,
+                  label,
+                  anchor: {
+                    left: rect.left,
+                    bottom: window.innerHeight - rect.top + 6,
+                  },
+                });
+              }}
+              onMouseOut={(e) => {
+                if ((e.target as HTMLElement).closest?.("[data-token]")) {
+                  setPillPreview(null);
+                }
+              }}
+            />
+            {pillPreview && (
+              <PillPreview
+                chip={pillPreview.chip}
+                label={pillPreview.label}
+                anchor={pillPreview.anchor}
               />
-            </div>
+            )}
 
             {/* 底部工具栏：模型 → 模式 → 格式组合 → @ → 时长 → 声音 → ⚙ → 提交 */}
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -1545,6 +1705,7 @@ export default function Home() {
                   <button
                     onClick={() => {
                       atTypedRef.current = false;
+                      setAtIndex(0);
                       setOpenPop(openPop === "at" ? null : "at");
                     }}
                     className={toolBtn}
@@ -1559,23 +1720,28 @@ export default function Home() {
                           请先添加参考素材
                         </p>
                       ) : (
-                        referenceableChips.map((chip) => (
-                          <button
-                            key={chip.key}
-                            onClick={() => insertRef(chipLabel(chip)!)}
-                            className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-gray-50"
-                          >
-                            <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-md border border-gray-200 bg-gray-50">
-                              <ChipThumb chip={chip} />
-                            </span>
-                            <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-medium text-gray-700">
-                              {chipLabel(chip)}
-                            </span>
-                            <span className="truncate text-xs text-gray-400">
-                              {chip.record?.name}
-                            </span>
-                          </button>
-                        ))
+                        <div ref={atListRef} className="max-h-64 overflow-y-auto">
+                          {referenceableChips.map((chip, i) => (
+                            <button
+                              key={chip.key}
+                              onMouseEnter={() => setAtIndex(i)}
+                              onClick={() => insertRef(chipLabel(chip)!)}
+                              className={`flex w-full items-center gap-2 px-3 py-2 text-left ${
+                                i === atIndex ? "bg-violet-50" : "hover:bg-gray-50"
+                              }`}
+                            >
+                              <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-md border border-gray-200 bg-gray-50">
+                                <ChipThumb chip={chip} />
+                              </span>
+                              <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-medium text-gray-700">
+                                {chipLabel(chip)}
+                              </span>
+                              <span className="truncate text-xs text-gray-400">
+                                {chip.record?.name}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
                       )}
                     </div>
                   )}

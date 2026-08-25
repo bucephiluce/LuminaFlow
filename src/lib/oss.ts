@@ -29,7 +29,7 @@ export function signUrl(key: string, expires = 3600): string {
   return getOss().signatureUrl(key, { expires });
 }
 
-/** 校验 key 是否属于素材空间，防越权访问/删除任意对象 */
+/** 校验 key 是否属于素材空间，防越权访问/删除任意对象（文件名可含中文等 Unicode 字符） */
 export function isAssetKey(key: unknown): key is string {
-  return typeof key === "string" && /^assets\/[\w./-]+$/.test(key);
+  return typeof key === "string" && /^assets\/[^\s?#]+$/.test(key);
 }

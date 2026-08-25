@@ -33,7 +33,7 @@ export function detectKind(ext: string): UploadKind | null {
 
 /**
  * 处理一次上传：校验类型/大小 → 直接 put 到自有 OSS。
- * key 规则：assets/<images|videos|audios|docs>/<yyyymmdd>-<随机8位>.<ext>
+ * key 规则：assets/<images|videos|audios|docs>/<原名>-<yyyymmdd>-<随机8位>.<ext>
  */
 export async function saveUpload(file: File): Promise<AssetObject> {
   const ext = (file.name.split(".").pop() ?? "").toLowerCase();
@@ -48,13 +48,20 @@ export async function saveUpload(file: File): Promise<AssetObject> {
     throw new Error(`文件超过大小限制（${kind} 最大 ${rule.maxMB}MB）`);
   }
 
+  // 原名去扩展名后 sanitize：保留中英文/数字/-_.，其余替换为 _，最长 50 字符
+  const base = file.name
+    .replace(/\.[^.]+$/, "")
+    .replace(/[^\w一-龥.-]/g, "_")
+    .slice(0, 50) || "file";
+
   const now = new Date();
   const ymd =
     now.getFullYear().toString() +
     String(now.getMonth() + 1).padStart(2, "0") +
     String(now.getDate()).padStart(2, "0");
   const rand = randomBytes(4).toString("hex"); // 随机 8 位防重名
-  const key = `assets/${rule.dir}/${ymd}-${rand}.${ext}`;
+  const name = `${base}-${ymd}-${rand}.${ext}`;
+  const key = `assets/${rule.dir}/${name}`;
 
   const buf = Buffer.from(await file.arrayBuffer());
   await getOss().put(key, buf);
@@ -62,7 +69,7 @@ export async function saveUpload(file: File): Promise<AssetObject> {
   return {
     key,
     kind,
-    name: `${ymd}-${rand}.${ext}`,
+    name,
     size: file.size,
     lastModified: now.toISOString(),
     url: signUrl(key, 3600), // 1 小时签名预览 URL
