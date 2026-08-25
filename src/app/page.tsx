@@ -9,6 +9,7 @@ import type {
   GenerationTask,
   GenerationsResponse,
   GenMode,
+  MediaRef,
   MediaType,
   QueueStats,
   UploadKind,
@@ -137,14 +138,107 @@ function StatusBadge({ status }: { status: GenerationTask["status"] }) {
   );
 }
 
+/** 卡片上素材缩略图行：按 media 的 key 批量重签后展示（图标样式与创作区芯片一致） */
+function MediaThumbs({ media }: { media: MediaRef[] }) {
+  const [urls, setUrls] = useState<Record<string, string>>({});
+  const keysKey = media
+    .map((m) => m.key ?? "")
+    .filter(Boolean)
+    .join(",");
+
+  useEffect(() => {
+    const keys = keysKey.split(",").filter(Boolean);
+    if (keys.length === 0) return;
+    const t = setTimeout(() => {
+      fetch("/api/assets/sign", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keys }),
+      })
+        .then((r) => r.json())
+        .then((d) => setUrls(d.urls ?? {}))
+        .catch(() => {});
+    }, 0);
+    return () => clearTimeout(t);
+  }, [keysKey]);
+
+  if (media.length === 0) return null;
+  return (
+    <div className="mb-1.5 flex flex-wrap gap-1.5">
+      {media.map((m, i) => {
+        const isImage =
+          m.type === "first_frame" ||
+          m.type === "last_frame" ||
+          m.type === "reference_image";
+        const icon =
+          m.type === "reference_video"
+            ? "🎬"
+            : m.type === "reference_audio"
+              ? "🎵"
+              : m.type === "file"
+                ? "📄"
+                : m.type === "link"
+                  ? "🔗"
+                  : "🖼️";
+        return (
+          <span
+            key={m.key ?? m.url ?? i}
+            className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-md border border-gray-200 bg-gray-50 text-sm"
+            title={m.key ?? m.url}
+          >
+            {isImage && m.key && urls[m.key] ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={urls[m.key]}
+                alt=""
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              icon
+            )}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+/** prompt 文本渲染：引用标记显示为紫色药丸样式小标签（纯文本，无悬停预览） */
+function PromptText({ text }: { text?: string }) {
+  if (!text) return <span className="text-gray-400">（无提示词）</span>;
+  const parts: React.ReactNode[] = [];
+  const re = /(图\d+|视频\d+|音频\d+)/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) parts.push(text.slice(last, m.index));
+    parts.push(
+      <span
+        key={m.index}
+        className="mx-0.5 rounded bg-violet-50 px-1 py-0.5 text-[0.85em] font-medium text-violet-600"
+      >
+        {m[0]}
+      </span>
+    );
+    last = m.index + m[0].length;
+  }
+  parts.push(text.slice(last));
+  return <>{parts}</>;
+}
+
 function TaskCard({
   task,
   onDelete,
+  onReEdit,
 }: {
   task: GenerationTask;
   onDelete: (id: string) => void;
+  onReEdit: (task: GenerationTask) => void;
 }) {
   const p = task.params;
+  const [infoPos, setInfoPos] = useState<{ left: number; bottom: number } | null>(
+    null
+  );
   const ratioClass =
     {
       "16:9": "aspect-video",
@@ -154,9 +248,36 @@ function TaskCard({
       "3:4": "aspect-[3/4]",
     }[p.ratio as string] ?? "aspect-video";
 
+  const fmtTime = (ts: number) =>
+    new Date(ts).toLocaleString("zh-CN", { hour12: false });
+  // ⓘ 悬停浮层内容
+  const infoRows: [string, string][] = [
+    ["模型", MODELS.find((m) => m.value === p.model)?.label ?? p.model],
+    ["模式", MODE_LABEL[p.mode]],
+    ["比例", RATIOS.find((r) => r.value === p.ratio)?.label ?? p.ratio],
+    ["分辨率", p.resolution],
+    ["时长", p.duration === -1 ? "智能时长" : `${p.duration}s`],
+    ["声音", p.audio ? "含音轨" : "无音轨"],
+    ...(p.seed !== undefined ? [["Seed", String(p.seed)] as [string, string]] : []),
+    ["创建时间", fmtTime(task.createdAt)],
+    ["完成时间", fmtTime(task.updatedAt)],
+    ...(task.error ? [["错误", task.error] as [string, string]] : []),
+  ];
+
   return (
     <div className="group flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm transition hover:shadow-md">
-      {/* 视频区 */}
+      {/* 上部：素材缩略图行 + prompt */}
+      <div className="p-3 pb-2">
+        <MediaThumbs media={p.media} />
+        <p
+          className="whitespace-pre-wrap break-words text-sm leading-6 text-gray-800"
+          title={p.prompt}
+        >
+          <PromptText text={p.prompt} />
+        </p>
+      </div>
+
+      {/* 下部：生成结果区 */}
       <div
         className={`relative w-full ${ratioClass} max-h-72 bg-gray-100 flex items-center justify-center`}
       >
@@ -182,14 +303,61 @@ function TaskCard({
           </div>
         )}
 
-        {/* 悬停操作：下载 + 删除 */}
-        <div className="absolute right-2 top-2 flex gap-2 opacity-0 transition group-hover:opacity-100">
+        {/* ⓘ 详细信息（悬停浮层，portal+fixed 防裁剪） */}
+        <button
+          onMouseEnter={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            setInfoPos({
+              left: Math.max(8, Math.min(r.left, window.innerWidth - 280)),
+              bottom: window.innerHeight - r.top + 6,
+            });
+          }}
+          onMouseLeave={() => setInfoPos(null)}
+          className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-white/90 text-xs text-gray-500 shadow hover:text-gray-800"
+          title="详细信息"
+        >
+          ⓘ
+        </button>
+        {infoPos &&
+          createPortal(
+            <div
+              style={{
+                position: "fixed",
+                left: infoPos.left,
+                bottom: infoPos.bottom,
+                zIndex: 100,
+              }}
+              className="pointer-events-none w-64 rounded-xl border border-gray-200 bg-white p-3 shadow-xl"
+            >
+              {infoRows.map(([k, v]) => (
+                <div key={k} className="flex gap-2 py-0.5 text-xs">
+                  <span className="w-16 shrink-0 text-gray-400">{k}</span>
+                  <span className="break-all text-gray-700">{v}</span>
+                </div>
+              ))}
+            </div>,
+            document.body
+          )}
+      </div>
+
+      {/* 底部操作行：左 重新编辑 / 右 下载+删除 */}
+      <div className="flex items-center justify-between px-3 py-2">
+        {(task.status === "succeeded" || task.status === "failed") && (
+          <button
+            onClick={() => onReEdit(task)}
+            className="rounded-full border border-gray-200 px-3 py-1 text-xs text-gray-600 transition hover:border-gray-400 hover:text-gray-900"
+          >
+            重新编辑
+          </button>
+        )}
+        <StatusBadge status={task.status} />
+        <div className="flex gap-2">
           {task.status === "succeeded" && task.videoPath && (
             <a
               href={task.videoPath}
               download
               title="下载视频"
-              className="rounded-lg bg-white/90 px-2 py-1 text-xs text-gray-700 shadow hover:bg-white"
+              className="rounded-lg bg-gray-100 px-2 py-1 text-xs text-gray-700 hover:bg-gray-200"
             >
               下载
             </a>
@@ -197,40 +365,10 @@ function TaskCard({
           <button
             onClick={() => onDelete(task.id)}
             title="删除任务"
-            className="rounded-lg bg-white/90 px-2 py-1 text-xs text-red-600 shadow hover:bg-white"
+            className="rounded-lg bg-gray-100 px-2 py-1 text-xs text-red-600 hover:bg-gray-200"
           >
             删除
           </button>
-        </div>
-      </div>
-
-      {/* 信息区 */}
-      <div className="flex flex-col gap-2 p-3">
-        <p className="line-clamp-2 text-sm text-gray-800" title={p.prompt}>
-          {p.prompt ?? "（无提示词）"}
-        </p>
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-600">
-            {MODELS.find((m) => m.value === p.model)?.label ?? p.model}
-          </span>
-          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-600">
-            {MODE_LABEL[p.mode]}
-          </span>
-          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-600">
-            {p.resolution}
-          </span>
-          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-600">
-            {RATIOS.find((r) => r.value === p.ratio)?.label ?? p.ratio}
-          </span>
-          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-600">
-            {p.duration === -1 ? "智能时长" : `${p.duration}s`}
-          </span>
-          {p.media.length > 0 && (
-            <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-600">
-              素材×{p.media.length}
-            </span>
-          )}
-          <StatusBadge status={task.status} />
         </div>
       </div>
     </div>
@@ -879,11 +1017,17 @@ export default function Home() {
   }
 
   /** 素材芯片的引用编号：同类素材按加入顺序编号（图1/视频1/音频1），与 API 规则一致 */
-  function chipLabel(chip: Chip): string | null {
+  /** 在给定芯片数组中计算引用编号（同类按加入顺序，与 API 规则一致） */
+  function labelOfChips(chips: Chip[], chip: Chip): string | null {
     if (chip.kind === "doc" || chip.kind === "link") return null;
-    const same = refChips.filter((c) => c.kind === chip.kind);
+    const same = chips.filter((c) => c.kind === chip.kind);
     const idx = same.findIndex((c) => c.key === chip.key) + 1;
     return `${KIND_LABEL[chip.kind]}${idx}`;
+  }
+
+  /** 素材芯片的引用编号（基于当前 refChips） */
+  function chipLabel(chip: Chip): string | null {
+    return labelOfChips(refChips, chip);
   }
 
   /** 可被 @ 引用的素材（有编号的图/视频/音频芯片） */
@@ -900,7 +1044,8 @@ export default function Home() {
   function rebuildEditor(editor: HTMLElement, text: string, chips: Chip[]) {
     const map = new Map<string, Chip>();
     for (const c of chips) {
-      const l = chipLabel(c);
+      // 用传入的芯片数组计算编号（而非闭包 refChips），重新编辑场景才正确
+      const l = labelOfChips(chips, c);
       if (l) map.set(l, c);
     }
     editor.textContent = "";
@@ -1176,9 +1321,7 @@ export default function Home() {
       if (!res.ok) {
         setSubmitError(data.error ?? "提交失败");
       } else {
-        setPrompt("");
-        // 非受控编辑器需手动清空 DOM
-        if (editorRef.current) editorRef.current.innerHTML = "";
+        // 提交成功后保留创作区全部内容（prompt/素材/参数不动）
         await refresh();
       }
     } catch {
@@ -1191,6 +1334,101 @@ export default function Home() {
   async function handleDelete(id: string) {
     await fetch(`/api/generations/${id}`, { method: "DELETE" });
     await refresh();
+  }
+
+  /** 清空 prompt（编辑器 DOM + state），素材芯片与参数不动 */
+  function clearPrompt() {
+    if (editorRef.current) editorRef.current.innerHTML = "";
+    setPrompt("");
+    savedRangeRef.current = null;
+    editorRef.current?.focus();
+  }
+
+  /** 「重新编辑」：把记录的完整参数与素材覆盖回创作区 */
+  async function handleReEdit(task: GenerationTask) {
+    const p = task.params;
+    setMode(p.mode);
+    setModel(p.model);
+    setRatio(p.ratio);
+    setResolution(p.resolution);
+    setSmartDuration(p.duration === -1);
+    if (p.duration !== -1) setDuration(p.duration);
+    setAudio(p.audio);
+    setSeed(p.seed !== undefined ? String(p.seed) : "");
+    setPromptExtend(p.promptExtend);
+    setWatermark(p.watermark);
+
+    // 批量重签 media 的 OSS key（签名 URL 会过期，需现签）
+    const ossKeys = p.media.filter((m) => m.key).map((m) => m.key!);
+    let urls: Record<string, string> = {};
+    if (ossKeys.length > 0) {
+      try {
+        const res = await fetch("/api/assets/sign", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ keys: ossKeys }),
+        });
+        const data = await res.json();
+        urls = data.urls ?? {};
+      } catch {
+        // 签名失败也能恢复结构，仅缩略图缺失
+      }
+    }
+
+    const kindOf = (t: MediaType): UploadKind =>
+      t === "reference_video"
+        ? "video"
+        : t === "reference_audio"
+          ? "audio"
+          : t === "file"
+            ? "doc"
+            : "image";
+    const chips: Chip[] = p.media.map((m) =>
+      m.type === "link"
+        ? {
+            key: `c${++chipSeq}`,
+            kind: "link" as const,
+            status: "ready" as const,
+            linkUrl: m.url,
+          }
+        : {
+            key: `c${++chipSeq}`,
+            kind: kindOf(m.type),
+            status: "ready" as const,
+            record: {
+              key: m.key!,
+              kind: kindOf(m.type),
+              name: m.key!.split("/").pop() ?? m.key!,
+              size: 0,
+              lastModified: "",
+              url: urls[m.key!] ?? "",
+            },
+          }
+    );
+
+    if (p.mode === "frames") {
+      // 首尾帧按 type 回填两个槽位
+      setRefChips([]);
+      const first = p.media.findIndex((m) => m.type === "first_frame");
+      const last = p.media.findIndex((m) => m.type === "last_frame");
+      setFirstFrame(first >= 0 ? chips[first] : null);
+      setLastFrame(last >= 0 ? chips[last] : null);
+    } else {
+      setRefChips(chips);
+      setFirstFrame(null);
+      setLastFrame(null);
+    }
+
+    // prompt 走 rebuildEditor：文本中的 图N 标记变回药丸
+    const text = p.prompt ?? "";
+    setPrompt(text);
+    if (editorRef.current) {
+      rebuildEditor(editorRef.current, text, p.mode === "frames" ? [] : chips);
+    }
+
+    // 平滑滚动到创作区并聚焦编辑器
+    window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+    setTimeout(() => editorRef.current?.focus(), 400);
   }
 
   const toolBtn =
@@ -1911,6 +2149,14 @@ export default function Home() {
               </button>
 
               <div className="ml-auto flex items-center gap-1.5">
+                {/* 清空 prompt（有内容才可点；素材芯片与参数不动） */}
+                <button
+                  onClick={clearPrompt}
+                  disabled={!prompt.trim()}
+                  className="rounded-full border border-gray-200 px-3 py-1.5 text-xs text-gray-500 transition hover:border-gray-400 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  清空
+                </button>
                 {/* 高级参数 */}
                 <div className="relative" data-pop>
                   <button
@@ -1994,7 +2240,12 @@ export default function Home() {
           ) : (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               {tasks.map((t) => (
-                <TaskCard key={t.id} task={t} onDelete={handleDelete} />
+                <TaskCard
+                  key={t.id}
+                  task={t}
+                  onDelete={handleDelete}
+                  onReEdit={(task) => void handleReEdit(task)}
+                />
               ))}
             </div>
           )}
