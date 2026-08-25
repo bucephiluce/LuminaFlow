@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type {
   AssetObject,
   GenerationTask,
@@ -274,43 +275,76 @@ let chipSeq = 0;
 
 /** prompt 叠层中的内嵌引用缩略图（悬停显示大预览） */
 function InlineRef({ chip, label }: { chip: Chip; label: string }) {
+  const anchorRef = useRef<HTMLSpanElement>(null);
+  const [preview, setPreview] = useState<{ left: number; bottom: number } | null>(
+    null
+  );
+
+  // 大预览用 portal + fixed 定位渲染到 body，避免被叠层 overflow-hidden 裁剪
+  function showPreview() {
+    const r = anchorRef.current?.getBoundingClientRect();
+    if (!r) return;
+    const width = 208; // w-52
+    setPreview({
+      left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)),
+      bottom: window.innerHeight - r.top + 6,
+    });
+  }
+
   return (
-    <span className="group pointer-events-auto relative inline-block h-[1.3em] w-[2.4em] overflow-visible rounded-md align-[-0.2em]">
+    <span
+      ref={anchorRef}
+      onMouseEnter={showPreview}
+      onMouseLeave={() => setPreview(null)}
+      className="pointer-events-auto relative inline-block h-[1.3em] w-[1.3em] overflow-visible rounded-md align-[-0.2em]"
+    >
       <span className="absolute inset-0 overflow-hidden rounded-md border border-gray-300 bg-gray-100">
         <ChipThumb chip={chip} />
       </span>
       <span className="absolute bottom-0 left-0 rounded-tr-md bg-black/60 px-0.5 text-[9px] leading-tight text-white">
         {label}
       </span>
-      {/* 悬停大预览（图=封面 / 视频=首帧 / 音频=图标卡） */}
-      <span className="pointer-events-none absolute bottom-full left-0 z-50 mb-1 hidden w-52 group-hover:block">
-        <span className="block overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl">
-          {chip.kind === "image" && chip.record ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={chip.record.url}
-              alt={label}
-              className="w-full object-contain"
-            />
-          ) : chip.kind === "video" && chip.record ? (
-            <video
-              src={chip.record.url}
-              preload="metadata"
-              muted
-              className="w-full object-contain"
-            />
-          ) : (
-            <span className="flex flex-col items-center gap-1 p-4">
-              <span className="text-3xl">
-                {chip.kind === "audio" ? "🎵" : "🎬"}
-              </span>
-              <span className="w-full truncate text-center text-xs text-gray-500">
-                {chip.record?.name ?? label}
-              </span>
+      {/* 悬停大预览（图=封面 / 视频=首帧 / 音频=图标卡），portal 到 body 顶层 */}
+      {preview &&
+        createPortal(
+          <span
+            style={{
+              position: "fixed",
+              left: preview.left,
+              bottom: preview.bottom,
+              zIndex: 100,
+            }}
+            className="pointer-events-none block w-52"
+          >
+            <span className="block overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl">
+              {chip.kind === "image" && chip.record ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={chip.record.url}
+                  alt={label}
+                  className="w-full object-contain"
+                />
+              ) : chip.kind === "video" && chip.record ? (
+                <video
+                  src={chip.record.url}
+                  preload="metadata"
+                  muted
+                  className="w-full object-contain"
+                />
+              ) : (
+                <span className="flex flex-col items-center gap-1 p-4">
+                  <span className="text-3xl">
+                    {chip.kind === "audio" ? "🎵" : "🎬"}
+                  </span>
+                  <span className="w-full truncate text-center text-xs text-gray-500">
+                    {chip.record?.name ?? label}
+                  </span>
+                </span>
+              )}
             </span>
-          )}
-        </span>
-      </span>
+          </span>,
+          document.body
+        )}
     </span>
   );
 }
