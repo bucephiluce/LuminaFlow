@@ -1,0 +1,92 @@
+// 前后端共享的类型定义（不依赖 Node API，可在客户端组件中导入）
+
+/** 本地任务状态 */
+export type TaskStatus = "queued" | "running" | "succeeded" | "failed";
+
+/** 生成模式：文生视频 / 首尾帧 / 全能参考 */
+export type GenMode = "text" | "frames" | "reference";
+
+/** Wan3.0 media 素材类型（首尾帧与 reference 系/file/link 互斥，file 与 link 互斥各最多1个） */
+export type MediaType =
+  | "first_frame"
+  | "last_frame"
+  | "reference_image"
+  | "reference_video"
+  | "reference_audio"
+  | "file"
+  | "link";
+
+export interface MediaInput {
+  type: MediaType;
+  url: string; // 签名公网 URL（submit 时由 key 现签）
+}
+
+/**
+ * 任务记录/请求中的素材引用：
+ * - key：自有 OSS 对象（assets/... 前缀），submit 时现签 6 小时签名 URL
+ * - url：仅 type === "link" 时的公网外链
+ */
+export interface MediaRef {
+  type: MediaType;
+  key?: string;
+  url?: string;
+}
+
+/** 生成参数（与 Wan3.0 对齐，后续 provider 可扩展自己的参数） */
+export interface GenerationParams {
+  mode: GenMode;
+  prompt?: string; // 与 media 必填其一
+  media: MediaRef[]; // 存 OSS key / link 外链，不存临时 URL
+  model: "wan3.0-video" | "wan3.0-video-prime"; // 标准版 / 高速版
+  resolution: "480P" | "720P" | "1080P";
+  ratio: "adaptive" | "16:9" | "9:16" | "1:1" | "4:3" | "3:4";
+  duration: number; // 2-30 秒，-1 为智能时长
+  audio: boolean; // 是否含音轨
+  promptExtend: boolean; // 智能改写
+  watermark: boolean;
+  seed?: number;
+}
+
+/** 一条生成任务记录 */
+export interface GenerationTask {
+  id: string; // 本地任务 id
+  provider: string; // provider 注册名，如 "wan30"
+  providerTaskId?: string; // 远端任务 id（submit 成功后写入）
+  status: TaskStatus;
+  remoteStatus?: string; // 远端原始状态（PENDING/RUNNING/...）
+  params: GenerationParams;
+  videoPath?: string; // 本地视频路径，如 /videos/<id>.mp4
+  error?: string;
+  createdAt: number;
+  updatedAt: number;
+  lastPollAt?: number; // 上次轮询时间，用于控制轮询节奏
+}
+
+/** 队列概览，供前端展示「运行中 x/上限，排队 y」 */
+export interface QueueStats {
+  running: number;
+  queued: number;
+  maxConcurrency: number;
+}
+
+export interface GenerationsResponse {
+  tasks: GenerationTask[];
+  stats: QueueStats;
+}
+
+/** 上传素材的类别（link 网页链接不走上传，仅作素材角色存在） */
+export type UploadKind = "image" | "audio" | "video" | "doc";
+
+/**
+ * 一个 OSS 资产对象（POST /api/uploads 与 GET /api/assets 的返回元素）。
+ * url 为签名 URL（1 小时有效），供前端预览。
+ */
+export interface AssetObject {
+  key: string; // OSS 对象 key，如 assets/images/20260824-ab12cd34.png
+  kind: UploadKind;
+  name: string; // 文件名（key 的最后一段）
+  size: number; // 字节
+  lastModified: string; // ISO 时间
+  url: string; // 签名预览 URL
+}
+

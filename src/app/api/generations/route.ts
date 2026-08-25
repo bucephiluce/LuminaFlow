@@ -1,0 +1,211 @@
+import { NextResponse } from "next/server";
+import { getQueue } from "@/lib/queue";
+import { DEFAULT_PROVIDER } from "@/lib/providers/registry";
+import { isAssetKey } from "@/lib/oss";
+import type {
+  GenerationParams,
+  GenerationsResponse,
+  GenMode,
+  MediaRef,
+  MediaType,
+} from "@/lib/types";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const RESOLUTIONS = ["480P", "720P", "1080P"] as const;
+const RATIOS = ["adaptive", "16:9", "9:16", "1:1", "4:3", "3:4"] as const;
+const MODELS = ["wan3.0-video", "wan3.0-video-prime"] as const;
+const MODES: GenMode[] = ["text", "frames", "reference"];
+const FRAME_TYPES: MediaType[] = ["first_frame", "last_frame"];
+const REF_TYPES: MediaType[] = [
+  "reference_image",
+  "reference_video",
+  "reference_audio",
+  "file",
+  "link",
+];
+/** 全能参考模式各类素材数量上限 */
+const REF_LIMITS: Partial<Record<MediaType, number>> = {
+  reference_image: 10,
+  reference_video: 5,
+  reference_audio: 5,
+  file: 1,
+  link: 1,
+};
+
+/** GET /api/generations — 全部任务（新→旧）+ 队列概览，前端每 4s 轮询 */
+export async function GET() {
+  const queue = getQueue();
+  const body: GenerationsResponse = {
+    tasks: queue.listTasks(),
+    stats: queue.stats(),
+  };
+  return NextResponse.json(body);
+}
+
+/** POST /api/generations — 创建 count 个生成任务 */
+export async function POST(request: Request) {
+  let body: Record<string, unknown>;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "请求体必须是 JSON" }, { status: 400 });
+  }
+
+  // 生成模式（非法值按全能模式处理，其零素材提交等价于文生视频）
+  const mode = MODES.includes(body.mode as GenMode)
+    ? (body.mode as GenMode)
+    : "reference";
+
+  const prompt =
+    typeof body.prompt === "string" && body.prompt.trim()
+      ? body.prompt.trim()
+      : undefined;
+  if (prompt && prompt.length > 20000) {
+    return NextResponse.json(
+      { error: "prompt 不能超过 20000 字符" },
+      { status: 400 }
+    );
+  }
+
+  // 素材：link 直接带 URL；其余传自有 OSS 的 key（任务记录存 key，submit 时现签）
+  const mediaRefs: MediaRef[] = Array.isArray(body.mediaIds)
+    ? (body.mediaIds as MediaRef[])
+    : [];
+  const media: MediaRef[] = [];
+  for (const ref of mediaRefs) {
+    if (ref.type === "link") {
+      if (typeof ref.url !== "string" || !/^https?:\/\//.test(ref.url)) {
+        return NextResponse.json(
+          { error: "link 素材必须是公网 http(s) 链接" },
+          { status: 400 }
+        );
+      }
+      media.push({ type: "link", url: ref.url });
+      continue;
+    }
+    if (!isAssetKey(ref.key)) {
+      return NextResponse.json(
+        { error: `非法的素材 key：${String(ref.key)}` },
+        { status: 400 }
+      );
+    }
+    media.push({ type: ref.type, key: ref.key });
+  }
+
+  // 模式与素材的互斥校验（与 Wan3.0 API 规则一致）
+  const types = media.map((m) => m.type);
+  if (mode === "text" && media.length > 0) {
+    return NextResponse.json(
+      { error: "文生视频模式不支持素材" },
+      { status: 400 }
+    );
+  }
+  if (mode === "frames") {
+    if (types.some((t) => !FRAME_TYPES.includes(t))) {
+      return NextResponse.json(
+        { error: "首尾帧模式只能使用首帧/尾帧图片" },
+        { status: 400 }
+      );
+    }
+    if (!types.includes("first_frame")) {
+      return NextResponse.json(
+        { error: "首尾帧模式必须上传首帧图片" },
+        { status: 400 }
+      );
+    }
+  }
+  if (mode === "reference") {
+    if (types.some((t) => !REF_TYPES.includes(t))) {
+      return NextResponse.json(
+        { error: "全能参考模式只能使用参考图/参考视频/参考音频/文档/网页链接" },
+        { status: 400 }
+      );
+    }
+    // 允许零素材提交（等价于文生视频），有素材时校验互斥与数量上限
+    // file 与 link 互斥（各最多 1 个），其余类型按上限计数
+    if (types.includes("file") && types.includes("link")) {
+      return NextResponse.json(
+        { error: "文档（file）与网页链接（link）不能同时使用" },
+        { status: 400 }
+      );
+    }
+    for (const [t, limit] of Object.entries(REF_LIMITS)) {
+      const n = types.filter((x) => x === t).length;
+      if (limit !== undefined && n > limit) {
+        return NextResponse.json(
+          { error: `素材类型 ${t} 最多 ${limit} 个（当前 ${n} 个）` },
+          { status: 400 }
+        );
+      }
+    }
+  }
+  if (!prompt && media.length === 0) {
+    return NextResponse.json(
+      { error: "prompt 与素材至少填写一项" },
+      { status: 400 }
+    );
+  }
+
+  const model = MODELS.includes(body.model as (typeof MODELS)[number])
+    ? (body.model as GenerationParams["model"])
+    : "wan3.0-video";
+  const resolution = RESOLUTIONS.includes(
+    body.resolution as (typeof RESOLUTIONS)[number]
+  )
+    ? (body.resolution as GenerationParams["resolution"])
+    : "720P";
+  const ratio = RATIOS.includes(body.ratio as (typeof RATIOS)[number])
+    ? (body.ratio as GenerationParams["ratio"])
+    : "adaptive";
+
+  const duration = Number(body.duration);
+  if (
+    !Number.isInteger(duration) ||
+    duration === 0 ||
+    duration < -1 ||
+    duration > 30 ||
+    duration === 1
+  ) {
+    return NextResponse.json(
+      { error: "duration 必须是 2-30 的整数，或 -1（智能时长）" },
+      { status: 400 }
+    );
+  }
+
+  const count = Number(body.count ?? 1);
+  if (!Number.isInteger(count) || count < 1 || count > 4) {
+    return NextResponse.json(
+      { error: "count 必须是 1-4 的整数" },
+      { status: 400 }
+    );
+  }
+
+  const seed =
+    body.seed === undefined || body.seed === null || body.seed === ""
+      ? undefined
+      : Number(body.seed);
+  if (seed !== undefined && !Number.isInteger(seed)) {
+    return NextResponse.json({ error: "seed 必须是整数" }, { status: 400 });
+  }
+
+  const params: GenerationParams = {
+    mode,
+    prompt,
+    media,
+    model,
+    resolution,
+    ratio,
+    duration,
+    audio: body.audio === undefined ? true : Boolean(body.audio),
+    promptExtend:
+      body.promptExtend === undefined ? false : Boolean(body.promptExtend),
+    watermark: Boolean(body.watermark),
+    seed,
+  };
+
+  const queue = getQueue();
+  const tasks = await queue.createTasks(DEFAULT_PROVIDER, params, count);
+  return NextResponse.json({ tasks }, { status: 201 });
+}

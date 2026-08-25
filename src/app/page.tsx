@@ -1,0 +1,1514 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  AssetObject,
+  GenerationTask,
+  GenerationsResponse,
+  GenMode,
+  MediaType,
+  QueueStats,
+  UploadKind,
+} from "@/lib/types";
+
+const RESOLUTIONS = ["480P", "720P", "1080P"] as const;
+const RATIOS: { value: string; label: string }[] = [
+  { value: "adaptive", label: "自动" },
+  { value: "16:9", label: "16:9" },
+  { value: "4:3", label: "4:3" },
+  { value: "1:1", label: "1:1" },
+  { value: "3:4", label: "3:4" },
+  { value: "9:16", label: "9:16" },
+];
+const MODELS = [
+  { value: "wan3.0-video", label: "Wan3.0-Video", desc: "标准版" },
+  { value: "wan3.0-video-prime", label: "Wan3.0-Video-Prime", desc: "高速版" },
+] as const;
+// 全能模式零素材提交即等价文生视频，故不再单列「文生视频」选项
+const MODES: { value: GenMode; label: string; icon: string }[] = [
+  { value: "reference", label: "全能模式", icon: "✦" },
+  { value: "frames", label: "首尾帧", icon: "🎞️" },
+];
+
+/** 素材编号前缀（与 API 引用规则一致） */
+const KIND_LABEL = { image: "图", video: "视频", audio: "音频" } as const;
+const ACCEPT: Record<UploadKind, string> = {
+  image: ".jpg,.jpeg,.png,.bmp,.webp",
+  audio: ".wav,.mp3",
+  video: ".mp4,.mov",
+  doc: ".docx,.doc,.xlsx,.xls,.pptx,.ppt,.pdf,.txt,.key,.pages,.numbers,.md",
+};
+const KIND_ICON: Record<UploadKind, string> = {
+  image: "🖼️",
+  video: "🎬",
+  audio: "🎵",
+  doc: "📄",
+};
+
+const STATUS_TEXT: Record<GenerationTask["status"], string> = {
+  queued: "排队中",
+  running: "生成中",
+  succeeded: "成功",
+  failed: "失败",
+};
+const MODE_LABEL: Record<GenMode, string> = {
+  text: "文生视频",
+  frames: "首尾帧",
+  reference: "全能模式",
+};
+
+type ChipKind = UploadKind | "link";
+
+/** composer 中的一枚素材芯片 */
+interface Chip {
+  key: string; // 本地临时 key
+  kind: ChipKind;
+  status: "uploading" | "ready" | "error";
+  record?: AssetObject; // OSS 资产（含 key 与签名预览 url）
+  linkUrl?: string; // kind === "link" 时
+  error?: string;
+}
+
+type Pop =
+  | "model"
+  | "mode"
+  | "format"
+  | "at"
+  | "uploadMedia"
+  | "uploadFile"
+  | "duration"
+  | "settings"
+  | "link"
+  | "slotFirst"
+  | "slotLast"
+  | null;
+
+/** 资产选择器的目标 */
+interface PickerState {
+  kinds: UploadKind[];
+  target: "reference" | "first" | "last";
+}
+
+function linkDomain(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return url;
+  }
+}
+
+/** 宽高比小矩形线框图标（自动档用虚线框） */
+function RatioIcon({ ratio }: { ratio: string }) {
+  const dims: Record<string, [number, number, boolean]> = {
+    adaptive: [18, 11, true],
+    "16:9": [18, 10, false],
+    "4:3": [14, 10.5, false],
+    "1:1": [12, 12, false],
+    "3:4": [10.5, 14, false],
+    "9:16": [10, 18, false],
+  };
+  const [w, h, dashed] = dims[ratio] ?? [18, 11, true];
+  return (
+    <span
+      className={`inline-block rounded-[2px] border border-current ${
+        dashed ? "border-dashed" : ""
+      }`}
+      style={{ width: w, height: h }}
+    />
+  );
+}
+
+function StatusBadge({ status }: { status: GenerationTask["status"] }) {
+  const color =
+    status === "succeeded"
+      ? "bg-green-100 text-green-700"
+      : status === "failed"
+        ? "bg-red-100 text-red-700"
+        : "bg-blue-100 text-blue-700";
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${color}`}
+    >
+      {(status === "queued" || status === "running") && (
+        <span className="h-2 w-2 animate-ping rounded-full bg-blue-500" />
+      )}
+      {STATUS_TEXT[status]}
+    </span>
+  );
+}
+
+function TaskCard({
+  task,
+  onDelete,
+}: {
+  task: GenerationTask;
+  onDelete: (id: string) => void;
+}) {
+  const p = task.params;
+  const ratioClass =
+    {
+      "16:9": "aspect-video",
+      "9:16": "aspect-[9/16]",
+      "1:1": "aspect-square",
+      "4:3": "aspect-[4/3]",
+      "3:4": "aspect-[3/4]",
+    }[p.ratio as string] ?? "aspect-video";
+
+  return (
+    <div className="group flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm transition hover:shadow-md">
+      {/* 视频区 */}
+      <div
+        className={`relative w-full ${ratioClass} max-h-72 bg-gray-100 flex items-center justify-center`}
+      >
+        {task.status === "succeeded" && task.videoPath ? (
+          <video
+            src={task.videoPath}
+            controls
+            className="h-full w-full object-contain bg-black"
+          />
+        ) : task.status === "failed" ? (
+          <div className="flex flex-col items-center gap-2 p-4 text-center">
+            <span className="text-2xl">⚠️</span>
+            <span className="text-sm text-red-600 break-all">
+              {task.error ?? "生成失败"}
+            </span>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-3">
+            <div className="h-8 w-8 animate-spin rounded-full border-2 border-gray-300 border-t-blue-500" />
+            <span className="text-sm text-gray-500">
+              {STATUS_TEXT[task.status]}…
+            </span>
+          </div>
+        )}
+
+        {/* 悬停操作：下载 + 删除 */}
+        <div className="absolute right-2 top-2 flex gap-2 opacity-0 transition group-hover:opacity-100">
+          {task.status === "succeeded" && task.videoPath && (
+            <a
+              href={task.videoPath}
+              download
+              title="下载视频"
+              className="rounded-lg bg-white/90 px-2 py-1 text-xs text-gray-700 shadow hover:bg-white"
+            >
+              下载
+            </a>
+          )}
+          <button
+            onClick={() => onDelete(task.id)}
+            title="删除任务"
+            className="rounded-lg bg-white/90 px-2 py-1 text-xs text-red-600 shadow hover:bg-white"
+          >
+            删除
+          </button>
+        </div>
+      </div>
+
+      {/* 信息区 */}
+      <div className="flex flex-col gap-2 p-3">
+        <p className="line-clamp-2 text-sm text-gray-800" title={p.prompt}>
+          {p.prompt ?? "（无提示词）"}
+        </p>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-600">
+            {MODELS.find((m) => m.value === p.model)?.label ?? p.model}
+          </span>
+          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-600">
+            {MODE_LABEL[p.mode]}
+          </span>
+          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-600">
+            {p.resolution}
+          </span>
+          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-600">
+            {RATIOS.find((r) => r.value === p.ratio)?.label ?? p.ratio}
+          </span>
+          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-600">
+            {p.duration === -1 ? "智能时长" : `${p.duration}s`}
+          </span>
+          {p.media.length > 0 && (
+            <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-600">
+              素材×{p.media.length}
+            </span>
+          )}
+          <StatusBadge status={task.status} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 素材芯片缩略内容 */
+function ChipThumb({ chip }: { chip: Chip }) {
+  if (chip.status === "uploading") {
+    return (
+      <div className="flex h-full w-full items-center justify-center">
+        <div className="h-4 w-4 animate-spin rounded-full border-2 border-gray-300 border-t-blue-500" />
+      </div>
+    );
+  }
+  if (chip.status === "error") {
+    return (
+      <span className="text-lg" title={chip.error}>
+        ⚠️
+      </span>
+    );
+  }
+  if (chip.kind === "image" && chip.record) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={chip.record.url} // 签名预览 URL（1h）
+        alt={chip.record.name}
+        className="h-full w-full object-cover"
+      />
+    );
+  }
+  return (
+    <span className="text-lg">
+      {chip.kind === "link" ? "🔗" : KIND_ICON[chip.kind]}
+    </span>
+  );
+}
+
+let chipSeq = 0;
+
+/** 自绘时长滑块（2~30s，带可点击刻度与渐变填充，不用原生 range 样式） */
+function DurationSlider({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: number;
+  disabled: boolean;
+  onChange: (v: number) => void;
+}) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const MIN = 2;
+  const MAX = 30;
+
+  const setFromClientX = (clientX: number) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    onChange(Math.round(MIN + ratio * (MAX - MIN)));
+  };
+
+  const pct = ((value - MIN) / (MAX - MIN)) * 100;
+
+  return (
+    <div className={disabled ? "opacity-30" : ""}>
+      {/* 轨道 */}
+      <div
+        ref={trackRef}
+        className="relative h-2 w-64 cursor-pointer rounded-full bg-gray-200"
+        onPointerDown={(e) => {
+          if (disabled) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          setFromClientX(e.clientX);
+        }}
+        onPointerMove={(e) => {
+          if (disabled || e.buttons !== 1) return;
+          setFromClientX(e.clientX);
+        }}
+      >
+        <div
+          className="absolute left-0 top-0 h-full rounded-full bg-gradient-to-r from-cyan-400 to-violet-500"
+          style={{ width: `${pct}%` }}
+        />
+        <div
+          className="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-violet-500 shadow"
+          style={{ left: `${pct}%` }}
+        />
+      </div>
+      {/* 刻度（可点击设定秒数；0 低于有效范围 2，置灰不可选） */}
+      <div className="relative mt-1.5 h-4 w-64 text-[10px]">
+        {[0, 5, 10, 15, 20, 25, 30].map((t) => {
+          const tickDisabled = disabled || t < MIN;
+          return (
+            <button
+              key={t}
+              type="button"
+              disabled={tickDisabled}
+              onClick={() => onChange(Math.max(MIN, t))}
+              className={`absolute -translate-x-1/2 rounded px-0.5 transition ${
+                tickDisabled
+                  ? "cursor-not-allowed text-gray-300"
+                  : Math.abs(value - t) < 1
+                    ? "cursor-pointer font-semibold text-violet-600"
+                    : "cursor-pointer text-gray-400 hover:text-violet-500"
+              }`}
+              style={{ left: `${(t / MAX) * 100}%` }}
+            >
+              {t}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export default function Home() {
+  const [tasks, setTasks] = useState<GenerationTask[]>([]);
+  const [stats, setStats] = useState<QueueStats>({
+    running: 0,
+    queued: 0,
+    maxConcurrency: 10,
+  });
+
+  // composer 状态
+  const [mode, setMode] = useState<GenMode>("reference");
+  const [prompt, setPrompt] = useState("");
+  const [model, setModel] = useState<string>("wan3.0-video");
+  const [resolution, setResolution] = useState<string>("720P");
+  const [ratio, setRatio] = useState<string>("adaptive");
+  const [duration, setDuration] = useState(5);
+  const [smartDuration, setSmartDuration] = useState(false);
+  const [count, setCount] = useState(1);
+  const [audio, setAudio] = useState(true); // 声音默认开启
+  const [seed, setSeed] = useState("");
+  const [promptExtend, setPromptExtend] = useState(false); // 智能改写默认关闭
+  const [watermark, setWatermark] = useState(false);
+
+  // 素材：全能参考用芯片列表；首尾帧用两个固定槽位
+  const [refChips, setRefChips] = useState<Chip[]>([]);
+  const [firstFrame, setFirstFrame] = useState<Chip | null>(null);
+  const [lastFrame, setLastFrame] = useState<Chip | null>(null);
+
+  const [openPop, setOpenPop] = useState<Pop>(null);
+  const [linkInput, setLinkInput] = useState("");
+  const [linkError, setLinkError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
+
+  // 资产选择器状态
+  const [picker, setPicker] = useState<PickerState | null>(null);
+  const [pickerKind, setPickerKind] = useState<UploadKind>("image");
+  const [pickerAssets, setPickerAssets] = useState<AssetObject[]>([]);
+  const [pickerLoading, setPickerLoading] = useState(false);
+  const [pickerError, setPickerError] = useState("");
+  const [pickerSelected, setPickerSelected] = useState<Set<string>>(new Set());
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // @ 弹层是否由「输入 @ 字符」触发（决定选择后是否替换掉该 @）
+  const atTypedRef = useRef(false);
+  // 记录当前文件选择的目标：全能参考某类素材 / 首帧 / 尾帧
+  const uploadTargetRef = useRef<
+    { target: "reference"; kind: UploadKind } | { target: "first" | "last" } | null
+  >(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const res = await fetch("/api/generations", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as GenerationsResponse;
+      setTasks(data.tasks);
+      setStats(data.stats);
+    } catch {
+      // 网络异常时静默，下一轮再试
+    }
+  }, []);
+
+  useEffect(() => {
+    const first = setTimeout(() => void refresh(), 0); // 首次加载
+    const timer = setInterval(() => void refresh(), 4000); // 每 4 秒轮询
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, [refresh]);
+
+  // 各类素材用量（驱动上传菜单「剩余x/y」）
+  const countOf = (k: ChipKind) => refChips.filter((c) => c.kind === k).length;
+  const imgUsed = countOf("image");
+  const vidUsed = countOf("video");
+  const audUsed = countOf("audio");
+  const docUsed = countOf("doc");
+  const linkUsed = countOf("link");
+
+  /** 切换模式：保留可转换的素材（图片可进首尾帧槽位），其余清空 */
+  function switchMode(next: GenMode) {
+    if (next === mode) return;
+    if (next === "frames") {
+      const images = refChips.filter((c) => c.kind === "image");
+      setFirstFrame(images[0] ?? null);
+      setLastFrame(images[1] ?? null);
+      setRefChips([]);
+    } else {
+      const chips = [firstFrame, lastFrame].filter((c): c is Chip => !!c);
+      setRefChips(chips);
+      setFirstFrame(null);
+      setLastFrame(null);
+    }
+    setMode(next);
+    setOpenPop(null);
+  }
+
+  function pickFile(target: NonNullable<typeof uploadTargetRef.current>) {
+    uploadTargetRef.current = target;
+    const input = fileInputRef.current;
+    if (!input) return;
+    input.accept =
+      target.target === "reference" ? ACCEPT[target.kind] : ACCEPT.image;
+    input.value = "";
+    input.click();
+    setOpenPop(null);
+  }
+
+  async function onFileChosen(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    const target = uploadTargetRef.current;
+    if (!file || !target) return;
+
+    const kind: ChipKind = target.target === "reference" ? target.kind : "image";
+    const chip: Chip = { key: `c${++chipSeq}`, kind, status: "uploading" };
+    const place = (updater: (c: Chip) => Chip) => {
+      if (target.target === "first") setFirstFrame((c) => (c ? updater(c) : c));
+      else if (target.target === "last")
+        setLastFrame((c) => (c ? updater(c) : c));
+      else
+        setRefChips((list) =>
+          list.map((c) => (c.key === chip.key ? updater(c) : c))
+        );
+    };
+
+    if (target.target === "first") setFirstFrame(chip);
+    else if (target.target === "last") setLastFrame(chip);
+    else setRefChips((list) => [...list, chip]);
+
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch("/api/uploads", { method: "POST", body: form });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "上传失败");
+      place(() => ({ ...chip, status: "ready", record: data as AssetObject }));
+    } catch (err) {
+      place(() => ({
+        ...chip,
+        status: "error",
+        error: err instanceof Error ? err.message : String(err),
+      }));
+    }
+  }
+
+  /** 打开资产选择器并加载首个类型的资产 */
+  function openPicker(kinds: UploadKind[], target: PickerState["target"]) {
+    setOpenPop(null);
+    setPicker({ kinds, target });
+    setPickerSelected(new Set());
+    void loadPickerAssets(kinds[0]);
+  }
+
+  async function loadPickerAssets(k: UploadKind) {
+    setPickerKind(k);
+    setPickerLoading(true);
+    setPickerError("");
+    try {
+      const res = await fetch(`/api/assets?kind=${k}`, { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "加载失败");
+      setPickerAssets(data.objects as AssetObject[]);
+    } catch (err) {
+      setPickerAssets([]);
+      setPickerError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPickerLoading(false);
+    }
+  }
+
+  function togglePickerSelect(key: string) {
+    setPickerSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        // 首尾帧槽位只能选一个
+        if (picker && picker.target !== "reference") next.clear();
+        next.add(key);
+      }
+      return next;
+    });
+  }
+
+  /** 把选中的资产加入素材（不经上传，直接用 OSS key） */
+  function confirmPicker() {
+    if (!picker) return;
+    const chosen = pickerAssets.filter((a) => pickerSelected.has(a.key));
+    const chips: Chip[] = chosen.map((a) => ({
+      key: `c${++chipSeq}`,
+      kind: a.kind,
+      status: "ready",
+      record: a,
+    }));
+    if (picker.target === "first") setFirstFrame(chips[0] ?? null);
+    else if (picker.target === "last") setLastFrame(chips[0] ?? null);
+    else setRefChips((list) => [...list, ...chips]);
+    setPicker(null);
+  }
+
+  /** 添加网页链接素材（不上传 OSS，media type 为 link） */
+  function addLink() {
+    const url = linkInput.trim();
+    if (!/^https?:\/\//.test(url)) {
+      setLinkError("请输入以 http(s):// 开头的公网链接");
+      return;
+    }
+    setRefChips((list) => [
+      ...list,
+      { key: `c${++chipSeq}`, kind: "link", status: "ready", linkUrl: url },
+    ]);
+    setLinkInput("");
+    setLinkError("");
+    setOpenPop(null);
+  }
+
+  function removeRefChip(key: string) {
+    setRefChips((list) => list.filter((c) => c.key !== key));
+  }
+
+  /** 素材芯片的引用编号：同类素材按加入顺序编号（图1/视频1/音频1），与 API 规则一致 */
+  function chipLabel(chip: Chip): string | null {
+    if (chip.kind === "doc" || chip.kind === "link") return null;
+    const same = refChips.filter((c) => c.kind === chip.kind);
+    const idx = same.findIndex((c) => c.key === chip.key) + 1;
+    return `${KIND_LABEL[chip.kind]}${idx}`;
+  }
+
+  /** 可被 @ 引用的素材（有编号的图/视频/音频芯片） */
+  const referenceableChips = refChips.filter((c) => chipLabel(c) !== null);
+
+  /** 把引用文本（如「图1」）插入 prompt 光标处；若由输入 @ 触发则替换掉该 @ */
+  function insertRef(label: string) {
+    const ta = textareaRef.current;
+    let pos = ta ? ta.selectionStart : prompt.length;
+    let text = prompt;
+    if (atTypedRef.current && text[pos - 1] === "@") {
+      text = text.slice(0, pos - 1) + text.slice(pos);
+      pos -= 1;
+    }
+    atTypedRef.current = false;
+    const next = text.slice(0, pos) + label + text.slice(pos);
+    setPrompt(next);
+    setOpenPop(null);
+    // 插入后保持聚焦并恢复光标
+    requestAnimationFrame(() => {
+      if (ta) {
+        ta.focus();
+        const p = pos + label.length;
+        ta.setSelectionRange(p, p);
+      }
+    });
+  }
+
+  /** 收集提交用 mediaIds（OSS key 或 link url） */
+  function collectMedia(): { key?: string; type: MediaType; url?: string }[] {
+    if (mode === "frames") {
+      const out: { key: string; type: MediaType }[] = [];
+      if (firstFrame?.record)
+        out.push({ key: firstFrame.record.key, type: "first_frame" });
+      if (lastFrame?.record)
+        out.push({ key: lastFrame.record.key, type: "last_frame" });
+      return out;
+    }
+    // 全能模式：允许零素材（等价文生视频）
+    return refChips
+      .filter((c) => c.status === "ready")
+      .map((c) =>
+        c.kind === "link"
+          ? { type: "link" as MediaType, url: c.linkUrl }
+          : {
+              key: c.record!.key,
+              type: (c.kind === "doc"
+                ? "file"
+                : `reference_${c.kind}`) as MediaType,
+            }
+      );
+  }
+
+  const anyUploading =
+    refChips.some((c) => c.status === "uploading") ||
+    firstFrame?.status === "uploading" ||
+    lastFrame?.status === "uploading";
+
+  /** 提交前校验，返回错误提示（null 表示可提交） */
+  function validate(): string | null {
+    const media = collectMedia();
+    if (mode === "frames" && !media.some((m) => m.type === "first_frame"))
+      return "首尾帧模式请先上传首帧图片";
+    if (!prompt.trim() && media.length === 0)
+      return "提示词与素材至少填写一项";
+    return null;
+  }
+
+  async function handleSubmit() {
+    const err = validate();
+    if (err || submitting || anyUploading) {
+      setSubmitError(err ?? "");
+      return;
+    }
+    setSubmitting(true);
+    setSubmitError("");
+    try {
+      const res = await fetch("/api/generations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode,
+          prompt: prompt.trim() || undefined,
+          mediaIds: collectMedia(),
+          model,
+          ratio,
+          resolution,
+          duration: smartDuration ? -1 : duration,
+          audio,
+          count,
+          seed: seed.trim() || undefined,
+          promptExtend,
+          watermark,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setSubmitError(data.error ?? "提交失败");
+      } else {
+        setPrompt("");
+        await refresh();
+      }
+    } catch {
+      setSubmitError("网络错误，提交失败");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleDelete(id: string) {
+    await fetch(`/api/generations/${id}`, { method: "DELETE" });
+    await refresh();
+  }
+
+  const toolBtn =
+    "flex items-center gap-1 rounded-full px-2.5 py-1.5 text-sm text-gray-600 hover:bg-gray-100";
+  const submitBlocked = !!validate() || submitting || anyUploading;
+
+  const currentModel = MODELS.find((m) => m.value === model)!;
+  const currentMode = MODES.find((m) => m.value === mode)!;
+  const currentRatioLabel =
+    RATIOS.find((r) => r.value === ratio)?.label ?? ratio;
+
+  /** 上传菜单单项 */
+  function MenuItem({
+    icon,
+    label,
+    used,
+    limit,
+    desc,
+    disabled,
+    onClick,
+  }: {
+    icon: string;
+    label: string;
+    used?: number;
+    limit?: number;
+    desc: string;
+    disabled?: boolean;
+    onClick: () => void;
+  }) {
+    const full = used !== undefined && limit !== undefined && used >= limit;
+    return (
+      <button
+        disabled={disabled || full}
+        onClick={onClick}
+        className="flex w-full items-start gap-2.5 px-3 py-2 text-left hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        <span className="mt-0.5 text-base">{icon}</span>
+        <span className="flex-1">
+          <span className="flex items-center justify-between">
+            <span className="text-sm text-gray-800">{label}</span>
+            {used !== undefined && limit !== undefined && (
+              <span className="text-xs text-gray-400">
+                剩余{limit - used}/{limit}
+              </span>
+            )}
+          </span>
+          <span className="block text-xs text-gray-400">{desc}</span>
+        </span>
+      </button>
+    );
+  }
+
+  /** 「参考媒体」菜单：图片/视频/音频 + 从资产库选择 */
+  const mediaMenu = (
+    <div className="w-72 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl">
+      <MenuItem
+        icon="🖼️"
+        label="上传图片"
+        used={imgUsed}
+        limit={10}
+        desc="≤20MB · 240x240~8000x8000px · 宽高比1:8~8:1"
+        onClick={() => pickFile({ target: "reference", kind: "image" })}
+      />
+      <MenuItem
+        icon="🎬"
+        label="上传视频"
+        used={vidUsed}
+        limit={5}
+        desc="≤100MB · 时长1s~15s"
+        onClick={() => pickFile({ target: "reference", kind: "video" })}
+      />
+      <MenuItem
+        icon="🎵"
+        label="上传音频"
+        used={audUsed}
+        limit={5}
+        desc="≤15s · ≤15MB"
+        onClick={() => pickFile({ target: "reference", kind: "audio" })}
+      />
+      <div className="mx-2 my-1 border-t border-gray-100" />
+      <MenuItem
+        icon="🗂"
+        label="从资产库选择"
+        desc="复用已上传的图片/视频/音频"
+        onClick={() => openPicker(["image", "video", "audio"], "reference")}
+      />
+    </div>
+  );
+
+  /** 「文件/链接」菜单：文档/网页链接（互斥）+ 从资产库选择 */
+  const fileMenu = (
+    <div className="w-72 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl">
+      <MenuItem
+        icon="📄"
+        label="上传文档"
+        used={docUsed}
+        limit={1}
+        desc={linkUsed > 0 ? "与网页链接互斥" : "≤100MB · docx/pdf/txt/md 等"}
+        disabled={linkUsed > 0}
+        onClick={() => pickFile({ target: "reference", kind: "doc" })}
+      />
+      <MenuItem
+        icon="🔗"
+        label="添加网页链接"
+        used={linkUsed}
+        limit={1}
+        desc={docUsed > 0 ? "与文档互斥" : "粘贴一个公网 URL"}
+        disabled={docUsed > 0}
+        onClick={() => setOpenPop("link")}
+      />
+      <div className="mx-2 my-1 border-t border-gray-100" />
+      <MenuItem
+        icon="🗂"
+        label="从资产库选择"
+        desc="复用已上传的文档"
+        disabled={linkUsed > 0}
+        onClick={() => openPicker(["doc"], "reference")}
+      />
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-gray-50">
+      {/* 顶部细 header */}
+      <header className="sticky top-0 z-30 border-b border-gray-100 bg-white/80 backdrop-blur">
+        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-2.5">
+          <span className="text-base font-bold tracking-tight text-gray-900">
+            LuminaFlow
+          </span>
+          <span className="text-xs text-gray-400">
+            运行中 {stats.running}/{stats.maxConcurrency} · 排队 {stats.queued}
+          </span>
+        </div>
+      </header>
+
+      <main className="mx-auto w-2/3 min-w-[640px] px-4 pb-16">
+        {/* hero 区 */}
+        <div className="mt-14 mb-8 text-center">
+          <h1 className="text-3xl font-bold text-gray-900">
+            <span className="bg-gradient-to-r from-blue-500 to-violet-500 bg-clip-text text-transparent">
+              LuminaFlow
+            </span>
+            ，让我们一起慢慢发光！
+          </h1>
+        </div>
+
+        {/* composer 大圆角卡片（渐变描边光晕） */}
+        <div className="rounded-[28px] bg-gradient-to-r from-cyan-200/70 via-violet-100 to-purple-200/70 p-[1.5px] shadow-[0_8px_40px_-12px_rgba(139,92,246,0.25)]">
+          <div className="rounded-[27px] bg-white p-4">
+            {/* 素材区：全能模式双 tab 芯片 + 已上传素材 */}
+            {mode === "reference" && (
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <button
+                    onClick={() =>
+                      setOpenPop(openPop === "uploadMedia" ? null : "uploadMedia")
+                    }
+                    className="flex h-14 items-center gap-1.5 rounded-xl bg-gray-100 px-4 text-sm text-gray-600 transition hover:bg-gray-200"
+                  >
+                    <span className="text-base leading-none">＋</span> 参考媒体
+                  </button>
+                  {openPop === "uploadMedia" && (
+                    <div className="absolute left-0 top-full z-40 mt-2">
+                      {mediaMenu}
+                    </div>
+                  )}
+                </div>
+                <div className="relative">
+                  <button
+                    onClick={() =>
+                      setOpenPop(openPop === "uploadFile" ? null : "uploadFile")
+                    }
+                    className="flex h-14 items-center gap-1.5 rounded-xl bg-gray-100 px-4 text-sm text-gray-600 transition hover:bg-gray-200"
+                  >
+                    <span className="text-base leading-none">📎</span> 文件/链接
+                  </button>
+                  {openPop === "uploadFile" && (
+                    <div className="absolute left-0 top-full z-40 mt-2">
+                      {fileMenu}
+                    </div>
+                  )}
+                </div>
+                {refChips.map((chip) => {
+                  const wide = chip.kind === "doc" || chip.kind === "link";
+                  const label = chipLabel(chip);
+                  return (
+                    <div
+                      key={chip.key}
+                      className={`relative flex h-14 items-center justify-center overflow-hidden rounded-lg border border-gray-200 bg-gray-50 ${
+                        wide ? "w-32 gap-1.5 px-2" : "w-14"
+                      }`}
+                      title={chip.record?.name ?? chip.linkUrl ?? chip.error}
+                    >
+                      <ChipThumb chip={chip} />
+                      {wide && (
+                        <span className="truncate text-[10px] text-gray-500">
+                          {chip.kind === "doc"
+                            ? (chip.record?.name ?? "上传中…")
+                            : linkDomain(chip.linkUrl ?? "")}
+                        </span>
+                      )}
+                      {label && (
+                        <span className="absolute bottom-0 left-0 rounded-tr-md bg-black/60 px-1 text-[10px] text-white">
+                          {label}
+                        </span>
+                      )}
+                      <button
+                        onClick={() => removeRefChip(chip.key)}
+                        className="absolute right-0 top-0 rounded-bl-md bg-black/60 px-1 text-[10px] text-white hover:bg-black/80"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {mode === "frames" && (
+              <div className="mb-3 flex items-center gap-3">
+                {(
+                  [
+                    ["first", "添加首帧", firstFrame, true],
+                    ["last", "添加尾帧", lastFrame, false],
+                  ] as const
+                ).map(([target, label, chip, required]) => {
+                  const pop: Pop = target === "first" ? "slotFirst" : "slotLast";
+                  return (
+                    <div
+                      key={target}
+                      className="relative flex h-20 w-32 items-center justify-center rounded-xl border border-gray-200 bg-gray-50"
+                    >
+                      {chip ? (
+                        <div className="absolute inset-0 overflow-hidden rounded-xl">
+                          <ChipThumb chip={chip} />
+                          <button
+                            onClick={() =>
+                              target === "first"
+                                ? setFirstFrame(null)
+                                : setLastFrame(null)
+                            }
+                            className="absolute right-0 top-0 z-10 rounded-bl-md bg-black/60 px-1 text-[10px] text-white hover:bg-black/80"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            onClick={() =>
+                              setOpenPop(openPop === pop ? null : pop)
+                            }
+                            className="flex h-full w-full flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-gray-300 text-gray-400 hover:border-gray-400 hover:text-gray-600"
+                          >
+                            <span className="text-lg leading-none">+</span>
+                            <span className="text-xs">
+                              {label}
+                              {required ? "（必选）" : "（可选）"}
+                            </span>
+                          </button>
+                          {openPop === pop && (
+                            <div className="absolute left-0 top-full z-40 mt-2 w-44 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl">
+                              <MenuItem
+                                icon="📤"
+                                label="本地上传"
+                                desc="上传一张新图片"
+                                onClick={() => pickFile({ target })}
+                              />
+                              <MenuItem
+                                icon="🗂"
+                                label="从资产库选择"
+                                desc="复用已上传的图片"
+                                onClick={() => openPicker(["image"], target)}
+                              />
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* prompt 输入 */}
+            <textarea
+              ref={textareaRef}
+              value={prompt}
+              onChange={(e) => {
+                const v = e.target.value;
+                setPrompt(v);
+                // 输入 @ 字符时弹出素材引用列表（仅全能模式）
+                const pos = e.target.selectionStart ?? v.length;
+                if (mode === "reference" && v[pos - 1] === "@") {
+                  atTypedRef.current = true;
+                  setOpenPop("at");
+                }
+              }}
+              rows={3}
+              placeholder={
+                mode === "reference"
+                  ? "输入你的视频创作想法，可用「图1」「视频1」「音频1」引用素材"
+                  : "输入你的内容…"
+              }
+              className="w-full resize-none bg-transparent px-1 py-2 text-[15px] text-gray-800 placeholder:text-gray-400 focus:outline-none"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                  void handleSubmit();
+                }
+              }}
+            />
+
+            {/* 底部工具栏：模型 → 模式 → 格式组合 → @ → 时长 → 声音 → ⚙ → 提交 */}
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              {/* 模型选择 */}
+              <div className="relative">
+                <button
+                  onClick={() => setOpenPop(openPop === "model" ? null : "model")}
+                  className={toolBtn}
+                >
+                  <span className="text-violet-500">✦</span>
+                  {currentModel.label}
+                  <span className="text-xs text-gray-400">▾</span>
+                </button>
+                {openPop === "model" && (
+                  <div className="absolute bottom-full left-0 z-40 mb-2 w-56 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl">
+                    {MODELS.map((m) => (
+                      <button
+                        key={m.value}
+                        onClick={() => {
+                          setModel(m.value);
+                          setOpenPop(null);
+                        }}
+                        className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-gray-50"
+                      >
+                        <span>
+                          <span className="block text-sm text-gray-800">
+                            {m.label}
+                          </span>
+                          <span className="block text-xs text-gray-400">
+                            {m.desc}
+                          </span>
+                        </span>
+                        {model === m.value && (
+                          <span className="text-violet-500">✓</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* 模式切换 */}
+              <div className="relative">
+                <button
+                  onClick={() => setOpenPop(openPop === "mode" ? null : "mode")}
+                  className={toolBtn}
+                >
+                  <span>{currentMode.icon}</span>
+                  {currentMode.label}
+                  <span className="text-xs text-gray-400">▾</span>
+                </button>
+                {openPop === "mode" && (
+                  <div className="absolute bottom-full left-0 z-40 mb-2 w-36 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl">
+                    {MODES.map((m) => (
+                      <button
+                        key={m.value}
+                        onClick={() => switchMode(m.value)}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50"
+                      >
+                        <span>{m.icon}</span>
+                        {m.label}
+                        {mode === m.value && (
+                          <span className="ml-auto text-violet-500">✓</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* 比例+分辨率+数量 组合控件 */}
+              <div className="relative">
+                <button
+                  onClick={() =>
+                    setOpenPop(openPop === "format" ? null : "format")
+                  }
+                  className={toolBtn}
+                  title="比例 / 分辨率 / 数量"
+                >
+                  <RatioIcon ratio={ratio} />
+                  {currentRatioLabel} {resolution} ✦ {count}
+                </button>
+                {openPop === "format" && (
+                  <div className="absolute bottom-full left-0 z-40 mb-2 w-[21rem] rounded-2xl border border-gray-200 bg-white p-4 shadow-xl">
+                    {/* 选择比例 */}
+                    <p className="mb-2 text-xs font-medium text-gray-500">
+                      选择比例
+                    </p>
+                    <div className="mb-4 flex gap-1.5">
+                      {RATIOS.map((r) => (
+                        <button
+                          key={r.value}
+                          onClick={() => setRatio(r.value)}
+                          className={`flex flex-1 flex-col items-center gap-1.5 rounded-xl border py-2 transition ${
+                            ratio === r.value
+                              ? "border-violet-500 bg-violet-50 text-violet-600"
+                              : "border-gray-200 text-gray-500 hover:border-gray-300"
+                          }`}
+                        >
+                          <RatioIcon ratio={r.value} />
+                          <span className="text-xs">{r.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                    {/* 选择分辨率 */}
+                    <p className="mb-2 text-xs font-medium text-gray-500">
+                      选择分辨率
+                    </p>
+                    <div className="mb-4 flex gap-1.5">
+                      {RESOLUTIONS.map((r) => (
+                        <button
+                          key={r}
+                          onClick={() => setResolution(r)}
+                          className={`flex-1 rounded-full border py-1.5 text-xs transition ${
+                            resolution === r
+                              ? "border-violet-500 bg-violet-50 text-violet-600"
+                              : "border-gray-200 text-gray-500 hover:border-gray-300"
+                          }`}
+                        >
+                          {r} ✦
+                        </button>
+                      ))}
+                    </div>
+                    {/* 选择生成数量 */}
+                    <p className="mb-2 text-xs font-medium text-gray-500">
+                      选择生成数量
+                    </p>
+                    <div className="flex gap-1.5">
+                      {[1, 2, 3, 4].map((n) => (
+                        <button
+                          key={n}
+                          onClick={() => setCount(n)}
+                          className={`flex-1 rounded-full border py-1.5 text-xs transition ${
+                            count === n
+                              ? "border-violet-500 bg-violet-50 text-violet-600"
+                              : "border-gray-200 text-gray-500 hover:border-gray-300"
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* @ 引用素材（仅全能模式） */}
+              {mode === "reference" && (
+                <div className="relative">
+                  <button
+                    onClick={() => {
+                      atTypedRef.current = false;
+                      setOpenPop(openPop === "at" ? null : "at");
+                    }}
+                    className={toolBtn}
+                    title="引用素材"
+                  >
+                    @
+                  </button>
+                  {openPop === "at" && (
+                    <div className="absolute bottom-full left-0 z-40 mb-2 w-64 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl">
+                      {referenceableChips.length === 0 ? (
+                        <p className="px-3 py-3 text-sm text-gray-400">
+                          请先添加参考素材
+                        </p>
+                      ) : (
+                        referenceableChips.map((chip) => (
+                          <button
+                            key={chip.key}
+                            onClick={() => insertRef(chipLabel(chip)!)}
+                            className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-gray-50"
+                          >
+                            <span>{KIND_ICON[chip.kind as UploadKind]}</span>
+                            <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-medium text-gray-700">
+                              {chipLabel(chip)}
+                            </span>
+                            <span className="truncate text-xs text-gray-400">
+                              {chip.record?.name}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 时长选择器 */}
+              <div className="relative">
+                <button
+                  onClick={() =>
+                    setOpenPop(openPop === "duration" ? null : "duration")
+                  }
+                  className={toolBtn}
+                  title="时长"
+                >
+                  🕐 {smartDuration ? "智能" : `${duration}s`}
+                </button>
+                {openPop === "duration" && (
+                  <div className="absolute bottom-full left-1/2 z-40 mb-2 w-80 -translate-x-1/2 rounded-2xl border border-gray-200 bg-white p-4 shadow-xl">
+                    <div className="mb-3 flex items-center justify-between">
+                      <span className="text-sm font-medium text-gray-800">
+                        选择视频生成时长
+                      </span>
+                      {/* 智能时长开关 */}
+                      <button
+                        onClick={() => setSmartDuration((v) => !v)}
+                        className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ${
+                          smartDuration
+                            ? "bg-violet-100 text-violet-700"
+                            : "bg-gray-100 text-gray-500"
+                        }`}
+                      >
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            smartDuration ? "bg-violet-500" : "bg-gray-300"
+                          }`}
+                        />
+                        智能时长
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <DurationSlider
+                        value={duration}
+                        disabled={smartDuration}
+                        onChange={setDuration}
+                      />
+                      <div className="flex h-12 w-16 flex-col items-center justify-center rounded-xl bg-gray-50">
+                        <span className="text-lg font-bold leading-none text-gray-900">
+                          {smartDuration ? "智能" : duration}
+                        </span>
+                        {!smartDuration && (
+                          <span className="text-[10px] text-gray-400">s</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 声音开关（默认开启） */}
+              <button
+                onClick={() => setAudio((v) => !v)}
+                className={`flex items-center gap-1 rounded-full px-2.5 py-1.5 text-sm ${
+                  audio
+                    ? "bg-blue-50 text-blue-600"
+                    : "text-gray-500 hover:bg-gray-100"
+                }`}
+                title="是否生成音轨"
+              >
+                {audio ? "🔊" : "🔇"} 声音
+              </button>
+
+              <div className="ml-auto flex items-center gap-1.5">
+                {/* 高级参数 */}
+                <div className="relative">
+                  <button
+                    onClick={() =>
+                      setOpenPop(openPop === "settings" ? null : "settings")
+                    }
+                    className={toolBtn}
+                    title="高级参数"
+                  >
+                    ⚙️
+                  </button>
+                  {openPop === "settings" && (
+                    <div className="absolute bottom-full right-0 z-40 mb-2 w-64 rounded-2xl border border-gray-200 bg-white p-4 shadow-xl">
+                      <div className="flex flex-col gap-3">
+                        <label className="text-xs text-gray-500">
+                          随机种子（可选）
+                          <input
+                            value={seed}
+                            onChange={(e) => setSeed(e.target.value)}
+                            placeholder="整数"
+                            className="mt-1 w-full rounded-lg border border-gray-200 px-2 py-1.5 text-sm text-gray-800 focus:border-gray-400 focus:outline-none"
+                          />
+                        </label>
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-gray-600">
+                          <input
+                            type="checkbox"
+                            checked={promptExtend}
+                            onChange={(e) => setPromptExtend(e.target.checked)}
+                            className="h-4 w-4 accent-violet-600"
+                          />
+                          智能改写（prompt_extend，默认关闭）
+                        </label>
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-gray-600">
+                          <input
+                            type="checkbox"
+                            checked={watermark}
+                            onChange={(e) => setWatermark(e.target.checked)}
+                            className="h-4 w-4 accent-violet-600"
+                          />
+                          添加水印
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 提交按钮 */}
+                <button
+                  onClick={() => void handleSubmit()}
+                  disabled={submitBlocked}
+                  title={validate() ?? "生成"}
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black text-lg text-white shadow transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:bg-gray-300"
+                >
+                  ↑
+                </button>
+              </div>
+            </div>
+
+            {submitError && (
+              <p className="mt-2 text-sm text-red-600">{submitError}</p>
+            )}
+          </div>
+        </div>
+
+        {/* 生成历史 */}
+        <div className="mt-10">
+          <h2 className="mb-4 text-sm font-semibold text-gray-500">
+            生成历史
+            <span className="ml-2 text-xs font-normal text-gray-400">
+              运行 {stats.running}/{stats.maxConcurrency} · 排队 {stats.queued}
+            </span>
+          </h2>
+          {tasks.length === 0 ? (
+            <div className="flex h-48 flex-col items-center justify-center gap-2 text-gray-400">
+              <span className="text-4xl">🎬</span>
+              <p className="text-sm">还没有生成记录</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {tasks.map((t) => (
+                <TaskCard key={t.id} task={t} onDelete={handleDelete} />
+              ))}
+            </div>
+          )}
+        </div>
+      </main>
+
+      {/* 添加网页链接弹层 */}
+      {openPop === "link" && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/20">
+          <div className="w-96 rounded-2xl bg-white p-5 shadow-2xl">
+            <h3 className="mb-3 text-sm font-semibold text-gray-800">
+              添加网页链接
+            </h3>
+            <input
+              autoFocus
+              value={linkInput}
+              onChange={(e) => {
+                setLinkInput(e.target.value);
+                setLinkError("");
+              }}
+              onKeyDown={(e) => e.key === "Enter" && addLink()}
+              placeholder="https://example.com/page"
+              className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-violet-400 focus:outline-none"
+            />
+            {linkError && (
+              <p className="mt-1.5 text-xs text-red-600">{linkError}</p>
+            )}
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                onClick={() => {
+                  setOpenPop(null);
+                  setLinkInput("");
+                  setLinkError("");
+                }}
+                className="rounded-full px-4 py-1.5 text-sm text-gray-500 hover:bg-gray-100"
+              >
+                取消
+              </button>
+              <button
+                onClick={addLink}
+                className="rounded-full bg-black px-4 py-1.5 text-sm text-white hover:bg-gray-800"
+              >
+                添加
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 资产选择器弹层 */}
+      {picker && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/20">
+          <div className="flex max-h-[80vh] w-[36rem] flex-col rounded-2xl bg-white p-5 shadow-2xl">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-gray-800">
+                从资产库选择
+                {picker.target !== "reference" && (
+                  <span className="ml-2 text-xs font-normal text-gray-400">
+                    （单选）
+                  </span>
+                )}
+              </h3>
+              <button
+                onClick={() => setPicker(null)}
+                className="text-gray-400 hover:text-gray-600"
+              >
+                ✕
+              </button>
+            </div>
+            {/* 类型 tab（按入口限定种类） */}
+            {picker.kinds.length > 1 && (
+              <div className="mb-3 flex rounded-full bg-gray-100 p-0.5">
+                {picker.kinds.map((k) => (
+                  <button
+                    key={k}
+                    onClick={() => void loadPickerAssets(k)}
+                    className={`flex-1 rounded-full px-3 py-1 text-xs font-medium transition ${
+                      pickerKind === k
+                        ? "bg-white text-gray-900 shadow-sm"
+                        : "text-gray-500"
+                    }`}
+                  >
+                    {KIND_ICON[k]}{" "}
+                    {k === "image" ? "图片" : k === "video" ? "视频" : k === "audio" ? "音频" : "文档"}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="min-h-40 flex-1 overflow-y-auto">
+              {pickerLoading ? (
+                <div className="flex h-40 items-center justify-center">
+                  <div className="h-6 w-6 animate-spin rounded-full border-2 border-gray-300 border-t-blue-500" />
+                </div>
+              ) : pickerError ? (
+                <div className="flex h-40 items-center justify-center text-sm text-red-600">
+                  {pickerError}
+                </div>
+              ) : pickerAssets.length === 0 ? (
+                <div className="flex h-40 items-center justify-center text-sm text-gray-400">
+                  该类型暂无资产
+                </div>
+              ) : (
+                <div className="grid grid-cols-4 gap-2">
+                  {pickerAssets.map((a) => {
+                    const selected = pickerSelected.has(a.key);
+                    return (
+                      <button
+                        key={a.key}
+                        onClick={() => togglePickerSelect(a.key)}
+                        className={`relative flex aspect-square items-center justify-center overflow-hidden rounded-lg border-2 bg-gray-50 transition ${
+                          selected
+                            ? "border-violet-500"
+                            : "border-transparent hover:border-gray-300"
+                        }`}
+                        title={a.name}
+                      >
+                        {a.kind === "image" ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={a.url}
+                            alt={a.name}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <span className="text-2xl">{KIND_ICON[a.kind]}</span>
+                        )}
+                        {selected && (
+                          <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-violet-500 text-xs text-white">
+                            ✓
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            <div className="mt-4 flex items-center justify-between">
+              <span className="text-xs text-gray-400">
+                已选 {pickerSelected.size} 项
+              </span>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setPicker(null)}
+                  className="rounded-full px-4 py-1.5 text-sm text-gray-500 hover:bg-gray-100"
+                >
+                  取消
+                </button>
+                <button
+                  onClick={confirmPicker}
+                  disabled={pickerSelected.size === 0}
+                  className="rounded-full bg-black px-4 py-1.5 text-sm text-white hover:bg-gray-800 disabled:bg-gray-300"
+                >
+                  添加
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 点击空白处关闭弹层的遮罩 */}
+      {openPop !== null && openPop !== "link" && (
+        <div
+          className="fixed inset-0 z-20"
+          onClick={() => setOpenPop(null)}
+        />
+      )}
+
+      {/* 隐藏的文件选择框 */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        className="hidden"
+        onChange={(e) => void onFileChosen(e)}
+      />
+    </div>
+  );
+}

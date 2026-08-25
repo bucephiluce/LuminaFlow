@@ -1,0 +1,113 @@
+import type {
+  GenerationProvider,
+  PollResult,
+  SubmitInput,
+  SubmitResult,
+} from "./types";
+
+const BASE_URL =
+  process.env.DASHSCOPE_BASE_URL ?? "https://dashscope.aliyuncs.com";
+
+export function getApiKey(): string {
+  const key = process.env.DASHSCOPE_API_KEY;
+  if (!key) {
+    throw new Error("缺少环境变量 DASHSCOPE_API_KEY");
+  }
+  return key;
+}
+
+export function getBaseUrl(): string {
+  return BASE_URL;
+}
+
+/** DashScope 异步任务原始状态 */
+type RemoteStatus =
+  | "PENDING"
+  | "RUNNING"
+  | "SUCCEEDED"
+  | "FAILED"
+  | "CANCELED"
+  | "UNKNOWN";
+
+/**
+ * 通义万相 Wan3.0 视频生成（阿里云百炼 / DashScope，HTTP 异步协议）。
+ * - 模型：wan3.0-video（标准版）/ wan3.0-video-prime（高速版）
+ * - 创建任务必须带 X-DashScope-Async: enable
+ * - input.media 支持首帧/尾帧/参考图/参考视频/参考音频/文档/网页链接
+ *   （首尾帧与其余类型互斥；素材 URL 为自有 OSS 的签名公网 URL，submit 前现签）
+ * - 任务成功后 output.video_url 为 MP4 链接（24 小时有效）
+ */
+export const wan30Provider: GenerationProvider = {
+  name: "wan30",
+  label: "通义万相 Wan3.0",
+
+  async submit(input: SubmitInput): Promise<SubmitResult> {
+    const res = await fetch(
+      `${BASE_URL}/api/v1/services/aigc/video-generation/video-synthesis`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${getApiKey()}`,
+          "Content-Type": "application/json",
+          "X-DashScope-Async": "enable", // 必须，异步协议要求
+        },
+        body: JSON.stringify({
+          model: input.model,
+          input: {
+            ...(input.prompt ? { prompt: input.prompt } : {}),
+            ...(input.media.length > 0 ? { media: input.media } : {}),
+          },
+          parameters: {
+            resolution: input.resolution,
+            ratio: input.ratio,
+            duration: input.duration,
+            audio: input.audio,
+            prompt_extend: input.promptExtend,
+            watermark: input.watermark,
+            ...(input.seed !== undefined ? { seed: input.seed } : {}),
+          },
+        }),
+      }
+    );
+
+    const data = await res.json().catch(() => ({}));
+    const taskId = data?.output?.task_id;
+    if (!res.ok || !taskId) {
+      // 失败响应含 code / message
+      const msg = data?.message ?? data?.code ?? `HTTP ${res.status}`;
+      throw new Error(`Wan3.0 提交失败：${msg}`);
+    }
+    return { taskId };
+  },
+
+  async poll(taskId: string): Promise<PollResult> {
+    const res = await fetch(`${BASE_URL}/api/v1/tasks/${taskId}`, {
+      headers: { Authorization: `Bearer ${getApiKey()}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data?.message ?? data?.code ?? `HTTP ${res.status}`;
+      throw new Error(`Wan3.0 查询失败：${msg}`);
+    }
+
+    const status = data?.output?.task_status as RemoteStatus | undefined;
+    switch (status) {
+      case "PENDING":
+      case "RUNNING":
+        return { status: "running" };
+      case "SUCCEEDED":
+        return { status: "succeeded", videoUrl: data.output.video_url };
+      case "FAILED":
+      case "CANCELED":
+      case "UNKNOWN":
+      default:
+        return {
+          status: "failed",
+          error:
+            data?.output?.message ??
+            data?.output?.code ??
+            `远端状态异常：${status ?? "未知"}`,
+        };
+    }
+  },
+};
