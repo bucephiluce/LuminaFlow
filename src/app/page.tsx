@@ -1247,7 +1247,9 @@ export default function Home() {
                             onClick={() => insertRef(chipLabel(chip)!)}
                             className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-gray-50"
                           >
-                            <span>{KIND_ICON[chip.kind as UploadKind]}</span>
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-md border border-gray-200 bg-gray-50">
+                              <ChipThumb chip={chip} />
+                            </span>
                             <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-medium text-gray-700">
                               {chipLabel(chip)}
                             </span>
