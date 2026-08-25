@@ -298,12 +298,12 @@ function InlineRef({ chip, label }: { chip: Chip; label: string }) {
       ref={anchorRef}
       onMouseEnter={showPreview}
       onMouseLeave={() => setPreview(null)}
-      className="pointer-events-auto relative inline-block h-[1.3em] w-[1.3em] overflow-visible rounded-md align-[-0.2em]"
+      className="pointer-events-auto relative mx-[0.2em] inline-flex h-[1.5em] items-center gap-[0.25em] overflow-visible whitespace-nowrap rounded-md border border-violet-200 bg-violet-50 px-[0.15em] align-[-0.3em]"
     >
-      <span className="absolute inset-0 overflow-hidden rounded-md border border-gray-300 bg-gray-100">
+      <span className="inline-block h-[1.2em] w-[1.2em] shrink-0 overflow-hidden rounded border border-gray-200 bg-gray-100">
         <ChipThumb chip={chip} />
       </span>
-      <span className="absolute bottom-0 left-0 rounded-tr-md bg-black/60 px-0.5 text-[9px] leading-tight text-white">
+      <span className="text-[0.92em] font-medium leading-none text-violet-600">
         {label}
       </span>
       {/* 悬停大预览（图=封面 / 视频=首帧 / 音频=图标卡），portal 到 body 顶层 */}
@@ -520,6 +520,18 @@ export default function Home() {
     const t = setTimeout(() => void refreshConversations(), 0); // 首次加载对话
     return () => clearTimeout(t);
   }, [refreshConversations]);
+
+  // 弹层打开时，点击页面任意弹层外区域即关闭（弹层与触发按钮均在 data-pop 容器内）
+  useEffect(() => {
+    if (openPop === null || openPop === "link") return;
+    const onDown = (e: PointerEvent) => {
+      if (!(e.target as Element | null)?.closest?.("[data-pop]")) {
+        setOpenPop(null);
+      }
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    return () => document.removeEventListener("pointerdown", onDown, true);
+  }, [openPop]);
 
   useEffect(() => {
     const first = setTimeout(() => void refresh(), 0); // 首次/切换对话后加载
@@ -882,14 +894,18 @@ export default function Home() {
       pos -= 1;
     }
     atTypedRef.current = false;
-    const next = text.slice(0, pos) + label + text.slice(pos);
+    // 引用标记前后补空格，与文字留出间隙
+    const needLead = pos > 0 && !/\s/.test(text[pos - 1]);
+    const needTrail = pos < text.length && !/\s/.test(text[pos]);
+    const insertion = (needLead ? " " : "") + label + (needTrail ? " " : "");
+    const next = text.slice(0, pos) + insertion + text.slice(pos);
     setPrompt(next);
     setOpenPop(null);
     // 插入后保持聚焦并恢复光标
     requestAnimationFrame(() => {
       if (ta) {
         ta.focus();
-        const p = pos + label.length;
+        const p = pos + insertion.length;
         ta.setSelectionRange(p, p);
       }
     });
@@ -1202,7 +1218,7 @@ export default function Home() {
             {/* 素材区：全能模式双 tab 芯片 + 已上传素材 */}
             {mode === "reference" && (
               <div className="mb-3 flex flex-wrap items-center gap-2">
-                <div className="relative">
+                <div className="relative" data-pop>
                   <button
                     onClick={() =>
                       setOpenPop(openPop === "uploadMedia" ? null : "uploadMedia")
@@ -1217,7 +1233,7 @@ export default function Home() {
                     </div>
                   )}
                 </div>
-                <div className="relative">
+                <div className="relative" data-pop>
                   <button
                     onClick={() =>
                       setOpenPop(openPop === "uploadFile" ? null : "uploadFile")
@@ -1280,7 +1296,7 @@ export default function Home() {
                   return (
                     <div
                       key={target}
-                      className="relative flex h-20 w-32 items-center justify-center rounded-xl border border-gray-200 bg-gray-50"
+                      data-pop className="relative flex h-20 w-32 items-center justify-center rounded-xl border border-gray-200 bg-gray-50"
                     >
                       {chip ? (
                         <div className="absolute inset-0 overflow-hidden rounded-xl">
@@ -1381,7 +1397,7 @@ export default function Home() {
             {/* 底部工具栏：模型 → 模式 → 格式组合 → @ → 时长 → 声音 → ⚙ → 提交 */}
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
               {/* 模型选择 */}
-              <div className="relative">
+              <div className="relative" data-pop>
                 <button
                   onClick={() => setOpenPop(openPop === "model" ? null : "model")}
                   className={toolBtn}
@@ -1419,7 +1435,7 @@ export default function Home() {
               </div>
 
               {/* 模式切换 */}
-              <div className="relative">
+              <div className="relative" data-pop>
                 <button
                   onClick={() => setOpenPop(openPop === "mode" ? null : "mode")}
                   className={toolBtn}
@@ -1448,7 +1464,7 @@ export default function Home() {
               </div>
 
               {/* 比例+分辨率+数量 组合控件 */}
-              <div className="relative">
+              <div className="relative" data-pop>
                 <button
                   onClick={() =>
                     setOpenPop(openPop === "format" ? null : "format")
@@ -1525,7 +1541,7 @@ export default function Home() {
 
               {/* @ 引用素材（仅全能模式） */}
               {mode === "reference" && (
-                <div className="relative">
+                <div className="relative" data-pop>
                   <button
                     onClick={() => {
                       atTypedRef.current = false;
@@ -1567,7 +1583,7 @@ export default function Home() {
               )}
 
               {/* 时长选择器 */}
-              <div className="relative">
+              <div className="relative" data-pop>
                 <button
                   onClick={() =>
                     setOpenPop(openPop === "duration" ? null : "duration")
@@ -1634,7 +1650,7 @@ export default function Home() {
 
               <div className="ml-auto flex items-center gap-1.5">
                 {/* 高级参数 */}
-                <div className="relative">
+                <div className="relative" data-pop>
                   <button
                     onClick={() =>
                       setOpenPop(openPop === "settings" ? null : "settings")
@@ -1880,14 +1896,6 @@ export default function Home() {
             </div>
           </div>
         </div>
-      )}
-
-      {/* 点击空白处关闭弹层的遮罩 */}
-      {openPop !== null && openPop !== "link" && (
-        <div
-          className="fixed inset-0 z-20"
-          onClick={() => setOpenPop(null)}
-        />
       )}
 
       {/* 隐藏的文件选择框 */}
