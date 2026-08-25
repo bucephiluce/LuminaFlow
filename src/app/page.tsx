@@ -14,6 +14,11 @@ import type {
   UploadKind,
 } from "@/lib/types";
 import { extractPromptText } from "@/lib/promptText";
+import {
+  composerStore,
+  type ChipKind,
+  type ComposerChip,
+} from "@/lib/composerStore";
 
 const RESOLUTIONS = ["480P", "720P", "1080P"] as const;
 const RATIOS: { value: string; label: string }[] = [
@@ -61,17 +66,8 @@ const MODE_LABEL: Record<GenMode, string> = {
   reference: "全能模式",
 };
 
-type ChipKind = UploadKind | "link";
-
-/** composer 中的一枚素材芯片 */
-interface Chip {
-  key: string; // 本地临时 key
-  kind: ChipKind;
-  status: "uploading" | "ready" | "error";
-  record?: AssetObject; // OSS 资产（含 key 与签名预览 url）
-  linkUrl?: string; // kind === "link" 时
-  error?: string;
-}
+/** composer 中的一枚素材芯片（定义在 composerStore，供快照复用） */
+type Chip = ComposerChip;
 
 type Pop =
   | "model"
@@ -452,24 +448,35 @@ export default function Home() {
     maxConcurrency: 10,
   });
 
-  // composer 状态
-  const [mode, setMode] = useState<GenMode>("reference");
-  const [prompt, setPrompt] = useState("");
-  const [model, setModel] = useState<string>("wan3.0-video");
-  const [resolution, setResolution] = useState<string>("720P");
-  const [ratio, setRatio] = useState<string>("adaptive");
-  const [duration, setDuration] = useState(5);
-  const [smartDuration, setSmartDuration] = useState(false);
-  const [count, setCount] = useState(1);
-  const [audio, setAudio] = useState(true); // 声音默认开启
-  const [seed, setSeed] = useState("");
-  const [promptExtend, setPromptExtend] = useState(false); // 智能改写默认关闭
-  const [watermark, setWatermark] = useState(false);
+  // composer 状态（useState 初始化时从模块级快照恢复，客户端路由切换不丢）
+  const snap = composerStore.snapshot;
+  const [mode, setMode] = useState<GenMode>(snap?.mode ?? "reference");
+  const [prompt, setPrompt] = useState(snap?.prompt ?? "");
+  const [model, setModel] = useState<string>(snap?.model ?? "wan3.0-video");
+  const [resolution, setResolution] = useState<string>(
+    snap?.resolution ?? "720P"
+  );
+  const [ratio, setRatio] = useState<string>(snap?.ratio ?? "adaptive");
+  const [duration, setDuration] = useState(snap?.duration ?? 5);
+  const [smartDuration, setSmartDuration] = useState(
+    snap?.smartDuration ?? false
+  );
+  const [count, setCount] = useState(snap?.count ?? 1);
+  const [audio, setAudio] = useState(snap?.audio ?? true); // 声音默认开启
+  const [seed, setSeed] = useState(snap?.seed ?? "");
+  const [promptExtend, setPromptExtend] = useState(
+    snap?.promptExtend ?? false
+  ); // 智能改写默认关闭
+  const [watermark, setWatermark] = useState(snap?.watermark ?? false);
 
   // 素材：全能参考用芯片列表；首尾帧用两个固定槽位
-  const [refChips, setRefChips] = useState<Chip[]>([]);
-  const [firstFrame, setFirstFrame] = useState<Chip | null>(null);
-  const [lastFrame, setLastFrame] = useState<Chip | null>(null);
+  const [refChips, setRefChips] = useState<Chip[]>(snap?.refChips ?? []);
+  const [firstFrame, setFirstFrame] = useState<Chip | null>(
+    snap?.firstFrame ?? null
+  );
+  const [lastFrame, setLastFrame] = useState<Chip | null>(
+    snap?.lastFrame ?? null
+  );
 
   const [openPop, setOpenPop] = useState<Pop>(null);
   const [linkInput, setLinkInput] = useState("");
@@ -513,7 +520,9 @@ export default function Home() {
 
   // 对话状态（左侧二级对话栏）
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [currentConvId, setCurrentConvId] = useState<number | null>(null);
+  const [currentConvId, setCurrentConvId] = useState<number | null>(
+    snap?.currentConvId ?? null
+  );
   const [convPanelOpen, setConvPanelOpen] = useState(true);
 
   const refresh = useCallback(async () => {
@@ -886,6 +895,93 @@ export default function Home() {
     if (!editor) return;
     setPrompt(extractPromptText(editor));
   }
+
+  /** 用快照文本 + 芯片重建编辑器内容（引用标记重新变回药丸节点） */
+  function rebuildEditor(editor: HTMLElement, text: string, chips: Chip[]) {
+    const map = new Map<string, Chip>();
+    for (const c of chips) {
+      const l = chipLabel(c);
+      if (l) map.set(l, c);
+    }
+    editor.textContent = "";
+    const re = /(图\d+|视频\d+|音频\d+)/g;
+    text.split("\n").forEach((line, li) => {
+      if (li > 0) editor.appendChild(document.createElement("br"));
+      let last = 0;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(line)) !== null) {
+        if (m.index > last) {
+          editor.appendChild(document.createTextNode(line.slice(last, m.index)));
+        }
+        const chip = map.get(m[0]);
+        // 素材还在 → 药丸；已不在 → 保留纯文本标记
+        editor.appendChild(
+          chip ? makePill(chip, m[0]) : document.createTextNode(m[0])
+        );
+        last = m.index + m[0].length;
+      }
+      if (last < line.length) {
+        editor.appendChild(document.createTextNode(line.slice(last)));
+      }
+    });
+  }
+
+  // 挂载时：从快照重建编辑器内容；并把 chipSeq 推到已用最大编号之后防 key 冲突
+  const restoredRef = useRef(false);
+  useEffect(() => {
+    if (restoredRef.current) return;
+    restoredRef.current = true;
+    const s = composerStore.snapshot;
+    if (s && editorRef.current && s.prompt) {
+      rebuildEditor(editorRef.current, s.prompt, refChips);
+    }
+    let max = 0;
+    for (const c of [...refChips, firstFrame, lastFrame]) {
+      const m = c?.key.match(/^c(\d+)$/);
+      if (m) max = Math.max(max, Number(m[1]));
+    }
+    chipSeq = Math.max(chipSeq, max);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 状态变化时聚合写回快照（客户端路由来回切换后完整恢复创作区）
+  useEffect(() => {
+    composerStore.snapshot = {
+      mode,
+      prompt,
+      model,
+      resolution,
+      ratio,
+      duration,
+      smartDuration,
+      count,
+      audio,
+      seed,
+      promptExtend,
+      watermark,
+      refChips,
+      firstFrame,
+      lastFrame,
+      currentConvId,
+    };
+  }, [
+    mode,
+    prompt,
+    model,
+    resolution,
+    ratio,
+    duration,
+    smartDuration,
+    count,
+    audio,
+    seed,
+    promptExtend,
+    watermark,
+    refChips,
+    firstFrame,
+    lastFrame,
+    currentConvId,
+  ]);
 
   /** 把引用药丸插入编辑器；若由键入 @ 触发则替换掉该 @，光标落在药丸右侧 */
   function insertRef(label: string) {
