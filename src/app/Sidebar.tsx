@@ -39,7 +39,6 @@ export default function Sidebar() {
           );
         })}
       </nav>
-      <div className="mt-auto text-[10px] text-gray-300">LuminaFlow</div>
     </aside>
   );
 }

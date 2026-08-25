@@ -67,6 +67,10 @@ const MODE_LABEL: Record<GenMode, string> = {
   reference: "全能模式",
 };
 
+/** 全站胶囊按钮统一配色：默认淡蓝底蓝字，hover 淡橙底橙字 */
+const pillCls =
+  "inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-1.5 text-sm text-blue-600 transition hover:bg-orange-50 hover:text-orange-600";
+
 /** composer 中的一枚素材芯片（定义在 composerStore，供快照复用） */
 type Chip = ComposerChip;
 
@@ -135,6 +139,42 @@ function StatusBadge({ status }: { status: GenerationTask["status"] }) {
       )}
       {STATUS_TEXT[status]}
     </span>
+  );
+}
+
+/** 对话封面：视频路径用 <video> 抓首帧；无封面/加载失败显示默认可爱图 */
+function CoverThumb({ url }: { url: string | null }) {
+  const [err, setErr] = useState(false);
+  if (!url || err) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src="/default-cover.svg"
+        alt=""
+        className="h-full w-full object-cover"
+      />
+    );
+  }
+  if (/\.mp4(\?|$)/i.test(url)) {
+    return (
+      <video
+        src={url}
+        preload="metadata" // 抓首帧做封面
+        muted
+        playsInline
+        className="h-full w-full object-cover"
+        onError={() => setErr(true)}
+      />
+    );
+  }
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={url}
+      alt=""
+      className="h-full w-full object-cover"
+      onError={() => setErr(true)}
+    />
   );
 }
 
@@ -266,15 +306,62 @@ function TaskCard({
 
   return (
     <div className="group flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm transition hover:shadow-md">
-      {/* 上部：素材缩略图行 + prompt */}
-      <div className="p-3 pb-2">
-        <MediaThumbs media={p.media} />
+      {/* 上部：左素材缩略图行 + 右 prompt（最多 2 行截断） */}
+      <div className="flex gap-2.5 p-3 pb-0">
+        {p.media.length > 0 && (
+          <div className="shrink-0">
+            <MediaThumbs media={p.media} />
+          </div>
+        )}
         <p
-          className="whitespace-pre-wrap break-words text-sm leading-6 text-gray-800"
+          className="line-clamp-2 flex-1 whitespace-pre-wrap break-words text-sm leading-6 text-gray-800"
           title={p.prompt}
         >
           <PromptText text={p.prompt} />
         </p>
+      </div>
+      {/* meta 行：模型 | 时长 | 比例 | 分辨率 | 详细信息 ⓘ */}
+      <div className="flex items-center gap-1 px-3 py-1.5 text-xs text-gray-400">
+        <span>{MODELS.find((m) => m.value === p.model)?.label ?? p.model}</span>
+        <span>|</span>
+        <span>{p.duration === -1 ? "智能时长" : `${p.duration}s`}</span>
+        <span>|</span>
+        <span>{RATIOS.find((r) => r.value === p.ratio)?.label ?? p.ratio}</span>
+        <span>|</span>
+        <span>{p.resolution}</span>
+        <button
+          onMouseEnter={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            setInfoPos({
+              left: Math.max(8, Math.min(r.left, window.innerWidth - 280)),
+              bottom: window.innerHeight - r.top + 6,
+            });
+          }}
+          onMouseLeave={() => setInfoPos(null)}
+          className="ml-auto flex items-center gap-1 rounded-full px-1.5 py-0.5 transition hover:bg-blue-50 hover:text-blue-600"
+        >
+          详细信息 ⓘ
+        </button>
+        {infoPos &&
+          createPortal(
+            <div
+              style={{
+                position: "fixed",
+                left: infoPos.left,
+                bottom: infoPos.bottom,
+                zIndex: 100,
+              }}
+              className="pointer-events-none w-64 rounded-xl border border-gray-200 bg-white p-3 shadow-xl"
+            >
+              {infoRows.map(([k, v]) => (
+                <div key={k} className="flex gap-2 py-0.5 text-xs">
+                  <span className="w-16 shrink-0 text-gray-400">{k}</span>
+                  <span className="break-all text-gray-700">{v}</span>
+                </div>
+              ))}
+            </div>,
+            document.body
+          )}
       </div>
 
       {/* 下部：生成结果区 */}
@@ -302,42 +389,6 @@ function TaskCard({
             </span>
           </div>
         )}
-
-        {/* ⓘ 详细信息（悬停浮层，portal+fixed 防裁剪） */}
-        <button
-          onMouseEnter={(e) => {
-            const r = e.currentTarget.getBoundingClientRect();
-            setInfoPos({
-              left: Math.max(8, Math.min(r.left, window.innerWidth - 280)),
-              bottom: window.innerHeight - r.top + 6,
-            });
-          }}
-          onMouseLeave={() => setInfoPos(null)}
-          className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-white/90 text-xs text-gray-500 shadow hover:text-gray-800"
-          title="详细信息"
-        >
-          ⓘ
-        </button>
-        {infoPos &&
-          createPortal(
-            <div
-              style={{
-                position: "fixed",
-                left: infoPos.left,
-                bottom: infoPos.bottom,
-                zIndex: 100,
-              }}
-              className="pointer-events-none w-64 rounded-xl border border-gray-200 bg-white p-3 shadow-xl"
-            >
-              {infoRows.map(([k, v]) => (
-                <div key={k} className="flex gap-2 py-0.5 text-xs">
-                  <span className="w-16 shrink-0 text-gray-400">{k}</span>
-                  <span className="break-all text-gray-700">{v}</span>
-                </div>
-              ))}
-            </div>,
-            document.body
-          )}
       </div>
 
       {/* 底部操作行：左 重新编辑 / 右 下载+删除 */}
@@ -345,7 +396,7 @@ function TaskCard({
         {(task.status === "succeeded" || task.status === "failed") && (
           <button
             onClick={() => onReEdit(task)}
-            className="rounded-full border border-gray-200 px-3 py-1 text-xs text-gray-600 transition hover:border-gray-400 hover:text-gray-900"
+            className={`${pillCls} text-xs`}
           >
             重新编辑
           </button>
@@ -355,9 +406,9 @@ function TaskCard({
           {task.status === "succeeded" && task.videoPath && (
             <a
               href={task.videoPath}
-              download
+              download={`${task.id}.mp4`}
               title="下载视频"
-              className="rounded-lg bg-gray-100 px-2 py-1 text-xs text-gray-700 hover:bg-gray-200"
+              className={`${pillCls} text-xs`}
             >
               下载
             </a>
@@ -365,7 +416,7 @@ function TaskCard({
           <button
             onClick={() => onDelete(task.id)}
             title="删除任务"
-            className="rounded-lg bg-gray-100 px-2 py-1 text-xs text-red-600 hover:bg-gray-200"
+            className={`${pillCls} text-xs`}
           >
             删除
           </button>
@@ -730,7 +781,7 @@ export default function Home() {
         void fetch(`/api/conversations/${current.id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title: first.params.prompt.slice(0, 20) }),
+          body: JSON.stringify({ title: first.params.prompt.slice(0, 6) }),
         }).then(() => refreshConversations());
       }
     }
@@ -1369,9 +1420,15 @@ export default function Home() {
           body: JSON.stringify({ keys: ossKeys }),
         });
         const data = await res.json();
+        if (!res.ok) {
+          // 签名失败不阻断恢复（芯片结构仍在），但要可见
+          console.error("[重新编辑] 素材重签失败：", data);
+          setSubmitError("素材预览图重签失败，参数与 prompt 已恢复，缩略图可能缺失");
+        }
         urls = data.urls ?? {};
-      } catch {
-        // 签名失败也能恢复结构，仅缩略图缺失
+      } catch (err) {
+        console.error("[重新编辑] 素材重签异常：", err);
+        setSubmitError("素材预览图重签异常，参数与 prompt 已恢复，缩略图可能缺失");
       }
     }
 
@@ -1431,8 +1488,7 @@ export default function Home() {
     setTimeout(() => editorRef.current?.focus(), 400);
   }
 
-  const toolBtn =
-    "flex items-center gap-1 rounded-full px-2.5 py-1.5 text-sm text-gray-600 hover:bg-gray-100";
+  const toolBtn = pillCls; // 工具栏胶囊统一配色
   const submitBlocked = !!validate() || submitting || anyUploading;
 
   const currentModel = MODELS.find((m) => m.value === model)!;
@@ -1463,7 +1519,7 @@ export default function Home() {
       <button
         disabled={disabled || full}
         onClick={onClick}
-        className="flex w-full items-start gap-2.5 px-3 py-2 text-left hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+        className="flex w-full items-start gap-2.5 px-3 py-2 text-left transition hover:bg-orange-50 disabled:cursor-not-allowed disabled:opacity-40"
       >
         <span className="mt-0.5 text-base">{icon}</span>
         <span className="flex-1">
@@ -1569,18 +1625,9 @@ export default function Home() {
                     : "hover:bg-gray-50"
                 }`}
               >
-                {/* 封面小图（最新成功视频），无封面用占位图标 */}
+                {/* 封面：视频用 video 抓首帧；无封面或加载失败显示默认图 */}
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-100 text-sm">
-                  {c.coverUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={c.coverUrl}
-                      alt=""
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    "🎬"
-                  )}
+                  <CoverThumb url={c.coverUrl} />
                 </span>
                 <span className="flex-1 truncate text-sm text-gray-700">
                   {c.title}
@@ -1639,14 +1686,15 @@ export default function Home() {
       </main>
 
       {/* composer 固定在视口底部（带透明→背景色渐变衬底，宽度与主列一致） */}
+      {/* 外层与衬底 pointer-events-none：否则覆盖在历史卡片上方会拦截卡片点击；仅卡片本体可交互 */}
       <div
-        className={`fixed bottom-0 right-0 z-30 ${
+        className={`pointer-events-none fixed bottom-0 right-0 z-30 ${
           convPanelOpen ? "left-72" : "left-16"
         }`}
       >
-        <div className="mx-auto w-2/3 min-w-[640px] bg-gradient-to-t from-gray-50 via-gray-50/95 to-transparent px-4 pb-4 pt-12">
+        <div className="pointer-events-none mx-auto w-2/3 min-w-[640px] bg-gradient-to-t from-gray-50 via-gray-50/95 to-transparent px-4 pb-4 pt-12">
         {/* composer 大圆角卡片（渐变描边光晕） */}
-        <div className="rounded-[28px] bg-gradient-to-r from-cyan-200/70 via-violet-100 to-purple-200/70 p-[1.5px] shadow-[0_8px_40px_-12px_rgba(139,92,246,0.25)] transition-shadow duration-200 focus-within:shadow-[0_10px_48px_-8px_rgba(139,92,246,0.5)]">
+        <div className="pointer-events-auto rounded-[28px] bg-gradient-to-r from-cyan-200/70 via-violet-100 to-purple-200/70 p-[1.5px] shadow-[0_8px_40px_-12px_rgba(139,92,246,0.25)] transition-shadow duration-200 focus-within:shadow-[0_10px_48px_-8px_rgba(139,92,246,0.5)]">
           <div className="rounded-[27px] bg-white p-4">
             {/* 素材区：全能模式双 tab 芯片 + 已上传素材 */}
             {mode === "reference" && (
@@ -1656,7 +1704,7 @@ export default function Home() {
                     onClick={() =>
                       setOpenPop(openPop === "uploadMedia" ? null : "uploadMedia")
                     }
-                    className="flex h-14 items-center gap-1.5 rounded-xl bg-gray-100 px-4 text-sm text-gray-600 transition hover:bg-gray-200"
+                    className="flex h-14 items-center gap-1.5 rounded-xl bg-blue-50 px-4 text-sm text-blue-600 transition hover:bg-orange-50 hover:text-orange-600"
                   >
                     <span className="text-base leading-none">＋</span> 参考媒体
                   </button>
@@ -1671,7 +1719,7 @@ export default function Home() {
                     onClick={() =>
                       setOpenPop(openPop === "uploadFile" ? null : "uploadFile")
                     }
-                    className="flex h-14 items-center gap-1.5 rounded-xl bg-gray-100 px-4 text-sm text-gray-600 transition hover:bg-gray-200"
+                    className="flex h-14 items-center gap-1.5 rounded-xl bg-blue-50 px-4 text-sm text-blue-600 transition hover:bg-orange-50 hover:text-orange-600"
                   >
                     <span className="text-base leading-none">📎</span> 文件/链接
                   </button>
@@ -2138,11 +2186,7 @@ export default function Home() {
               {/* 声音开关（默认开启） */}
               <button
                 onClick={() => setAudio((v) => !v)}
-                className={`flex items-center gap-1 rounded-full px-2.5 py-1.5 text-sm ${
-                  audio
-                    ? "bg-blue-50 text-blue-600"
-                    : "text-gray-500 hover:bg-gray-100"
-                }`}
+                className={toolBtn}
                 title="是否生成音轨"
               >
                 {audio ? "🔊" : "🔇"} 声音
@@ -2153,7 +2197,7 @@ export default function Home() {
                 <button
                   onClick={clearPrompt}
                   disabled={!prompt.trim()}
-                  className="rounded-full border border-gray-200 px-3 py-1.5 text-xs text-gray-500 transition hover:border-gray-400 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-40"
+                  className={`${pillCls} text-xs disabled:cursor-not-allowed disabled:opacity-40`}
                 >
                   清空
                 </button>
