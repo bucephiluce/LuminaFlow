@@ -1837,10 +1837,7 @@ export default function Home() {
       {/* hero 区（非 main：页面唯一的 main 是底部生成历史） */}
       <div className="mx-auto w-full max-w-5xl px-6">
         <div className="mb-8 mt-10">
-          <p className="font-mono text-[11px] uppercase tracking-[0.3em] text-faint">
-            Wan 3.0 · AI 视频工作台
-          </p>
-          <h1 className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h1 className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <span className="spectrum-text font-display text-4xl leading-none">LuminaFlow</span>
             <span className="text-sm text-muted">让我们一起，慢慢发光</span>
           </h1>
