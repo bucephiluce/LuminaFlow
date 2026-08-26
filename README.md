@@ -2,6 +2,8 @@
 
 AI 视频生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格）。当前接入 **通义万相 Wan3.0 视频生成**（阿里云百炼 / DashScope），架构上通过 provider 抽象 + 注册表支持后续接入生图模型和其他视频生成模型。
 
+> 维护者请先读 [AGENTS.md](AGENTS.md)：工作流、约定与已踩过的坑都在那里。
+
 ## 功能
 
 - 登录认证：用户名/密码登录（httpOnly 会话 cookie，7 天），未登录访问一律跳转 /login（API 返回 401）
@@ -132,20 +134,24 @@ users 1 ──── n conversations 1 ──── n generation_records
 - `GET /api/conversations` — 当前用户对话（updated_at 倒序）
 - `POST /api/conversations` — 新建（`{title?}`）
 - `PATCH /api/conversations/[id]` — 改标题/封面 `{title?, coverUrl?}`
-- `DELETE /api/conversations/[id]` — 删除对话，生成记录级联删除，本地视频文件一并清理
+- `DELETE /api/conversations/[id]` — 删除对话，生成记录级联删除，OSS 产物对象一并清理
 
 ### 生成 / 素材 / 资产
 
 - `POST /api/generations` — body 增加必填 `conversationId`，其余同前（mode/prompt/mediaIds/model/ratio/resolution/duration/audio/count/seed/promptExtend/watermark）
 - `GET /api/generations?conversationId=` — 当前用户任务（可按对话过滤）+ 队列概览（OSS key 现签 6 小时签名 URL 下发）
-- `DELETE /api/generations/[id]` — 删除任务（限本人）及产物（OSS 对象或历史本地文件）
-- `POST /api/uploads` / `GET /api/assets?kind=` / `DELETE /api/assets` — 同前（自有 OSS；图片/视频列表含生成产物）
+- `DELETE /api/generations/[id]` — 删除任务（限本人）及产物 OSS 对象
+- `POST /api/uploads` — 上传素材到自有 OSS（按用户隔离目录）
+- `GET /api/assets?kind=` / `DELETE /api/assets` — 资产列表（按用户过滤，图片/视频含生成产物）/ 删除（限本人资产）
+- `POST /api/assets/sign` — 批量重签 1 小时预览 URL（body `{keys: string[]}`，仅本人资产）
 
 ## 目录结构
 
 ```
 src/
 ├── middleware.ts                  # 登录守卫（未登录跳 /login，API 401）
+├── components/
+│   └── LazyVideo.tsx              # 懒加载视频（进视口才挂 src、出视口暂停，省 OSS 流量）
 ├── app/
 │   ├── page.tsx                   # 生成页（对话栏 + hero + composer + 历史流）
 │   ├── login/page.tsx             # 登录页
@@ -156,16 +162,21 @@ src/
 │       ├── conversations/...      # 对话 CRUD
 │       ├── generations/...        # 任务列表 / 创建 / 删除（限本人）
 │       ├── uploads/route.ts       # 上传素材 → 自有 OSS
-│       └── assets/route.ts        # OSS 资产列表 / 删除
+│       └── assets/...             # OSS 资产列表 / 删除 / 批量重签（sign/）
 ├── lib/
 │   ├── config.ts                  # luminaflow.config.json 读取 + 缓存（LUMINAFLOW_CONFIG 可覆盖路径）
 │   ├── db.ts                      # mysql2 连接池单例
 │   ├── auth.ts                    # scrypt 密码哈希 + HMAC 会话签发/校验 + getCurrentUser
 │   ├── queue.ts                   # 任务队列（MySQL 持久层）+ 轮询 worker
-│   ├── oss.ts / uploads.ts        # OSS 客户端与上传
+│   ├── oss.ts                     # OSS 客户端 + signUrl（带缓存）+ isOwnAssetKey 归属校验
+│   ├── uploads.ts                 # 上传校验与 OSS 直传（按用户隔离目录）
+│   ├── promptText.ts              # contentEditable prompt 纯文本提取（纯函数）
+│   ├── composerStore.ts           # 创作区状态快照（模块级，切页保留 / F5 丢失）
 │   └── providers/                 # provider 抽象 + 注册表 + wan30 实现
 scripts/migrate.mjs                # 数据库迁移脚本（幂等）
-scripts/migrate-videos-to-oss.mjs  # 历史本地视频迁移到 OSS（幂等）
+scripts/migrate-videos-to-oss.mjs  # 历史本地视频迁移到 OSS（已执行，留档）
+scripts/randomize-generated-names.mjs # 产物顺序名改随机码（已执行，留档）
+scripts/test-prompt-text.mjs       # promptText 单测
 luminaflow.config.json             # 真实资源配置（.gitignore，不入库）
 luminaflow.config.example.json     # 配置模板（提交进 git）
 ```
@@ -179,7 +190,10 @@ luminaflow.config.example.json     # 配置模板（提交进 git）
 ## 已知限制
 
 - 单进程内存 worker：任务终态在库中，但轮询循环在单进程内；多实例部署需把 worker 外置（或加分布式锁）
+- running 任务无超时/失败次数上限：远端任务消亡或持续查询失败时会一直占并发槽（待加 reaper）
+- 21:9 比例为变通实现：UI/DB 记 21:9，submit 时转 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（见 `src/lib/providers/wan30.ts`），新增非官方比例照此办理
 - 会话 cookie 为自签 HMAC（无服务端会话表），签发后到期前无法单独吊销；改 SESSION_SECRET 可全部失效
+- 注册接口 `POST /api/auth/register` 无鉴权无限流（预留未暴露 UI），对外开放前需先加防护；登录接口无防爆破限流
 - 素材签名预览 URL 1 小时过期，页面停留过久缩略图可能失效（刷新重签）
 - 资产列表 `max-keys=1000` 未分页
 - 参考视频/音频「总时长 ≤15s」、图片尺寸/宽高比限制未做服务端预校验，不符合时由百炼在生成阶段报错并展示在卡片上
