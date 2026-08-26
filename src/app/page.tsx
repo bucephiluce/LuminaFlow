@@ -747,6 +747,15 @@ export default function Home() {
   const [linkError, setLinkError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  /** 轻提示：2.5s 自动消失 */
+  function showToast(msg: string) {
+    setToast(msg);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2500);
+  }
 
   // 资产选择器状态
   const [picker, setPicker] = useState<PickerState | null>(null);
@@ -1471,7 +1480,15 @@ export default function Home() {
         setSubmitError(data.error ?? "提交失败");
       } else {
         // 提交成功后保留创作区全部内容（prompt/素材/参数不动）
+        showToast(count > 1 ? `已提交 ${count} 个生成任务` : "任务提交成功");
         await refresh();
+        // 最新任务在历史流最底部，滚动过去让用户看到排队/生成状态
+        setTimeout(() => {
+          window.scrollTo({
+            top: document.documentElement.scrollHeight,
+            behavior: "smooth",
+          });
+        }, 100);
       }
     } catch {
       setSubmitError("网络错误，提交失败");
@@ -2425,7 +2442,8 @@ export default function Home() {
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {tasks.map((t) => (
+              {/* API 返回新→旧，展示按旧→新：最新任务排在最底部，提交后一眼可见 */}
+              {[...tasks].reverse().map((t) => (
                 <TaskCard
                   key={t.id}
                   task={t}
@@ -2483,6 +2501,13 @@ export default function Home() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* 轻提示（提交成功等，2.5s 自动消失，浮在 composer 上方） */}
+      {toast && (
+        <div className="fixed bottom-44 left-1/2 z-50 -translate-x-1/2 rounded-full bg-gray-900/90 px-4 py-2 text-sm text-white shadow-lg animate-pop">
+          {toast}
         </div>
       )}
 
