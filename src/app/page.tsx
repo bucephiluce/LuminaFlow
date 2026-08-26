@@ -1818,7 +1818,7 @@ export default function Home() {
         <button
           onClick={() => setConvPanelOpen(true)}
           title="展开对话栏"
-          className="fixed left-[4.75rem] top-2.5 z-20 flex h-7 w-7 items-center justify-center rounded-lg border border-hairline bg-surface text-faint shadow-sm transition hover:text-accent"
+          className="fixed left-[4.75rem] top-2.5 z-40 flex h-7 w-7 items-center justify-center rounded-lg border border-hairline bg-surface text-faint shadow-sm transition hover:text-accent"
         >
           <ExpandIcon width={14} height={14} />
         </button>
