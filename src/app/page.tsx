@@ -1851,6 +1851,16 @@ export default function Home() {
           convPanelOpen ? "left-72" : "left-16"
         }`}
       >
+        {/* 回到底部：吸附在 composer 卡片右侧外沿（calc 锚定内容列右缘，跟随对话栏开合） */}
+        {showToBottom && (
+          <button
+            onClick={() => scrollToBottom()}
+            className="spectrum animate-pop pointer-events-auto absolute bottom-[23rem] right-[calc(50%_-_31rem)] z-40 flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium text-white shadow-md shadow-accent/30 transition hover:scale-105 active:scale-95"
+          >
+            <ArrowUpIcon width={12} height={12} className="rotate-180" />
+            回到底部
+          </button>
+        )}
         <div className="pointer-events-none mx-auto w-full max-w-5xl bg-gradient-to-t from-paper via-paper/95 to-transparent px-6 pb-4 pt-12">
         {/* composer 大圆角卡片（光谱渐变描边光晕） */}
         <div className="pointer-events-auto rounded-[28px] spectrum-border p-[1.5px] shadow-[0_8px_40px_-12px_rgba(124,99,242,0.25)] transition-shadow duration-200 focus-within:shadow-[0_10px_48px_-8px_rgba(124,99,242,0.5)]">
@@ -2557,17 +2567,6 @@ export default function Home() {
         <div className="fixed bottom-44 left-1/2 z-50 -translate-x-1/2 rounded-full bg-ink/90 px-4 py-2 text-sm text-white shadow-lg animate-pop">
           {toast}
         </div>
-      )}
-
-      {/* 回到底部（离开底部时显示）：右侧与 composer 顶部持平，光谱渐变底保证可感知 */}
-      {showToBottom && (
-        <button
-          onClick={() => scrollToBottom()}
-          className="spectrum animate-pop fixed bottom-[23rem] right-8 z-40 flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium text-white shadow-md shadow-accent/30 transition hover:scale-105 active:scale-95"
-        >
-          <ArrowUpIcon width={12} height={12} className="rotate-180" />
-          回到底部
-        </button>
       )}
 
       {/* 视频详情弹窗（左大视频 + 右信息面板，背板/✕/Esc 关闭） */}
