@@ -24,11 +24,15 @@ const MAX_CONCURRENCY = Math.max(
 const TICK_MS = 4_000; // worker 循环节拍
 // 单个任务的轮询间隔：10 并发下串行轮询，总 RPS ≈ 1，远低于远端 20 RPS 上限
 const POLL_INTERVAL_MS = 10_000;
+// 任务兜底：超过 2 小时未完成、或连续 20 次轮询失败，置为 failed 释放并发槽
+const MAX_TASK_AGE_MS = 2 * 3_600_000;
+const MAX_POLL_FAILURES = 20;
 
 /** generation_records 行结构（仅本文件使用的字段） */
 interface TaskRow {
   id: number;
   user_id: number;
+  conversation_id: number;
   provider: string;
   provider_task_id: string | null;
   status: TaskStatus;
@@ -57,6 +61,7 @@ function rowToTask(row: TaskRow): GenerationTask {
   return {
     id: String(row.id),
     userId: row.user_id,
+    conversationId: row.conversation_id,
     provider: row.provider,
     providerTaskId: row.provider_task_id ?? undefined,
     status: row.status,
@@ -175,6 +180,7 @@ class QueueManager {
       const task: GenerationTask = {
         id: String(id),
         userId,
+        conversationId,
         provider: providerName,
         status: "queued",
         params,
@@ -216,7 +222,7 @@ class QueueManager {
     return { running, queued, maxConcurrency: MAX_CONCURRENCY };
   }
 
-  /** 删除任务（限本人）及产物（OSS 对象或历史本地文件） */
+  /** 删除任务（限本人）及产物 OSS 对象 */
   async removeTask(id: string, userId: number): Promise<boolean> {
     const db = getDb();
     const [rows] = await db.query(
@@ -237,6 +243,22 @@ class QueueManager {
         .catch(() => {});
     }
     return true;
+  }
+
+  /**
+   * 驱逐指定对话的内存任务（删除对话时调用）。
+   * queued 任务不再被提交；已提交远端的 running 任务无法取消（百炼无 cancel API，
+   * 计费在 submit 时已发生），本地停止跟进、产物不再转存，避免成为孤儿对象。
+   */
+  evictConversation(conversationId: number): number {
+    let n = 0;
+    for (const [id, task] of this.tasks) {
+      if (task.conversationId === conversationId) {
+        this.tasks.delete(id);
+        n++;
+      }
+    }
+    return n;
   }
 
   private update(task: GenerationTask, patch: Partial<GenerationTask>) {
@@ -289,6 +311,8 @@ class QueueManager {
   }
 
   private async submitTask(task: GenerationTask) {
+    // 删除/驱逐竞态：tick 快照后任务可能已被移除，不再提交（避免已删任务被计费）
+    if (this.tasks.get(task.id) !== task) return;
     try {
       const provider = getProvider(task.provider);
       // 任务里 media 存 OSS key，提交时现签 6 小时签名 URL（百炼需在有效期内取到）
@@ -300,6 +324,8 @@ class QueueManager {
         })),
       };
       const { taskId } = await provider.submit(input);
+      // submit 期间任务被删除：远端已提交（计费已发生，无法取消），本地不再跟进
+      if (this.tasks.get(task.id) !== task) return;
       this.update(task, {
         providerTaskId: taskId,
         status: "running",
@@ -307,6 +333,7 @@ class QueueManager {
         lastPollAt: Date.now(),
       });
     } catch (err) {
+      if (this.tasks.get(task.id) !== task) return;
       this.update(task, {
         status: "failed",
         error: err instanceof Error ? err.message : String(err),
@@ -315,11 +342,21 @@ class QueueManager {
   }
 
   private async pollTask(task: GenerationTask) {
+    if (this.tasks.get(task.id) !== task) return; // 已被删除/驱逐
     if (!task.providerTaskId) return;
+    // 兜底超时：远端任务永远不完结时置 failed，释放并发槽
+    if (Date.now() - task.createdAt > MAX_TASK_AGE_MS) {
+      this.update(task, {
+        status: "failed",
+        error: "任务超时（超过 2 小时未完成）",
+      });
+      return;
+    }
     task.lastPollAt = Date.now(); // 轮询节奏仅内存态，不落库
     try {
       const provider = getProvider(task.provider);
       const result = await provider.poll(task.providerTaskId);
+      task.pollFailures = 0; // 查询成功，连续失败计数清零
       if (result.status === "running") {
         this.update(task, { remoteStatus: "RUNNING" });
       } else if (result.status === "failed") {
@@ -329,6 +366,8 @@ class QueueManager {
           error: result.error ?? "生成失败",
         });
       } else if (result.videoUrl) {
+        // 轮询期间任务被删除：不再转存，避免产物成为孤儿对象
+        if (this.tasks.get(task.id) !== task) return;
         // 成功后立即转存到自有 OSS（远端链接仅 24 小时有效）
         try {
           const key = await this.saveVideo(task, result.videoUrl);
@@ -352,10 +391,18 @@ class QueueManager {
         });
       }
     } catch (err) {
-      // 查询本身失败（网络抖动等）：先记录错误，任务保持 running 等待下次轮询
-      this.update(task, {
-        error: err instanceof Error ? err.message : String(err),
-      });
+      // 查询本身失败（网络抖动、远端任务消亡等）：累计连续失败，超限置 failed
+      const failures = (task.pollFailures ?? 0) + 1;
+      task.pollFailures = failures;
+      const message = err instanceof Error ? err.message : String(err);
+      if (failures >= MAX_POLL_FAILURES) {
+        this.update(task, {
+          status: "failed",
+          error: `连续 ${failures} 次查询失败，任务终止：${message}`,
+        });
+      } else {
+        this.update(task, { error: message });
+      }
     }
   }
 

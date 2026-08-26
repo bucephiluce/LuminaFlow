@@ -51,6 +51,7 @@ export interface GenerationParams {
 export interface GenerationTask {
   id: string; // 本地任务 id
   userId: number; // 属主用户（OSS 产物按用户隔离目录）
+  conversationId: number; // 所属对话
   provider: string; // provider 注册名，如 "wan30"
   providerTaskId?: string; // 远端任务 id（submit 成功后写入）
   status: TaskStatus;
@@ -61,6 +62,7 @@ export interface GenerationTask {
   createdAt: number;
   updatedAt: number;
   lastPollAt?: number; // 上次轮询时间，用于控制轮询节奏
+  pollFailures?: number; // 连续轮询失败次数（仅内存态，超限置 failed）
 }
 
 /** 队列概览，供前端展示「运行中 x/上限，排队 y」 */

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import { getOss, resignAssetUrl } from "@/lib/oss";
+import { getQueue } from "@/lib/queue";
 import { getCurrentUser } from "@/lib/auth";
 import type { Conversation } from "@/lib/types";
 
@@ -78,7 +79,7 @@ export async function PATCH(
   return NextResponse.json({ conversation: rowToConversation(row!) });
 }
 
-/** DELETE /api/conversations/[id] — 删除对话、级联删除生成记录，并清理产物（OSS 对象或历史本地文件） */
+/** DELETE /api/conversations/[id] — 删除对话、级联删除生成记录，并清理产物 OSS 对象与队列内存任务 */
 export async function DELETE(
   _req: Request,
   ctx: RouteContext<"/api/conversations/[id]">
@@ -92,6 +93,9 @@ export async function DELETE(
   if (!(await findOwnConversation(id, user.id))) {
     return NextResponse.json({ error: "对话不存在" }, { status: 404 });
   }
+
+  // 先驱逐队列内存任务：queued 不再提交，running 停止跟进（远端无 cancel API）
+  getQueue().evictConversation(id);
 
   const db = getDb();
   // 先取该对话所有产物的 OSS key 并删除对象

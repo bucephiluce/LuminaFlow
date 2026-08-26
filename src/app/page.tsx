@@ -801,12 +801,17 @@ export default function Home() {
   );
   const [convPanelOpen, setConvPanelOpen] = useState(true);
 
+  // 请求序号：切换对话后丢弃迟到的旧响应，避免旧对话数据覆盖新对话
+  const refreshSeq = useRef(0);
+
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeq.current;
     try {
       const qs = currentConvId ? `?conversationId=${currentConvId}` : "";
       const res = await fetch(`/api/generations${qs}`, { cache: "no-store" });
       if (!res.ok) return;
       const data = (await res.json()) as GenerationsResponse;
+      if (seq !== refreshSeq.current) return; // 已有更新的请求发出，本响应作废
       setTasks(data.tasks);
       setStats(data.stats);
     } catch {
@@ -856,10 +861,12 @@ export default function Home() {
     };
   }, [refresh]);
 
-  // 对话自动命名与封面：仍叫「新对话」时取首条 prompt 前 20 字；封面取最新成功记录
+  // 对话自动命名与封面：仍叫「新对话」时取首条 prompt 前 6 字；封面取最新成功记录
   useEffect(() => {
     const current = conversations.find((c) => c.id === currentConvId);
     if (!current || tasks.length === 0) return;
+    // 防御：tasks 不属于当前对话（切换对话的迟到响应）时不写标题/封面
+    if (tasks.some((t) => t.conversationId !== currentConvId)) return;
     if (current.title === "新对话") {
       const first = [...tasks]
         .sort((a, b) => a.createdAt - b.createdAt)
