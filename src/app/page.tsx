@@ -2559,13 +2559,14 @@ export default function Home() {
         </div>
       )}
 
-      {/* 回到底部（离开底部时显示） */}
+      {/* 回到底部（离开底部时显示）：水平居中悬浮于 composer 正上方，实心胶囊保证可感知 */}
       {showToBottom && (
         <button
           onClick={() => scrollToBottom()}
-          className="fixed bottom-44 right-8 z-40 rounded-full border border-hairline bg-surface px-3.5 py-1.5 text-xs font-medium text-muted shadow-md transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
+          className="animate-pop fixed bottom-[25rem] left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-ink px-4 py-2 text-xs font-medium text-surface shadow-lg transition hover:bg-ink/85"
         >
-          回到底部 ↓
+          <ArrowUpIcon width={12} height={12} className="rotate-180" />
+          回到底部
         </button>
       )}
 
