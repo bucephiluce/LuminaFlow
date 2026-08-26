@@ -757,6 +757,27 @@ export default function Home() {
     toastTimer.current = setTimeout(() => setToast(null), 2500);
   }
 
+  // 「回到底部」胶囊：离开底部超过一屏多时显示
+  const [showToBottom, setShowToBottom] = useState(false);
+  useEffect(() => {
+    const onScroll = () => {
+      const doc = document.documentElement;
+      const nearBottom =
+        window.scrollY + window.innerHeight >= doc.scrollHeight - 200;
+      setShowToBottom(!nearBottom);
+    };
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  function scrollToBottom(smooth = true) {
+    window.scrollTo({
+      top: document.documentElement.scrollHeight,
+      behavior: smooth ? "smooth" : "auto",
+    });
+  }
+
   // 资产选择器状态
   const [picker, setPicker] = useState<PickerState | null>(null);
   const [pickerAssets, setPickerAssets] = useState<AssetObject[]>([]);
@@ -812,6 +833,11 @@ export default function Home() {
 
   // 请求序号：切换对话后丢弃迟到的旧响应，避免旧对话数据覆盖新对话
   const refreshSeq = useRef(0);
+  // 进入页面/切换对话后，首次数据到位即滚动到底部（最新记录在最底部）
+  const scrollBottomOnce = useRef(true);
+  useEffect(() => {
+    scrollBottomOnce.current = true;
+  }, [currentConvId]);
 
   const refresh = useCallback(async () => {
     const seq = ++refreshSeq.current;
@@ -823,6 +849,10 @@ export default function Home() {
       if (seq !== refreshSeq.current) return; // 已有更新的请求发出，本响应作废
       setTasks(data.tasks);
       setStats(data.stats);
+      if (scrollBottomOnce.current) {
+        scrollBottomOnce.current = false;
+        setTimeout(() => scrollToBottom(false), 50);
+      }
     } catch {
       // 网络异常时静默，下一轮再试
     }
@@ -1483,12 +1513,7 @@ export default function Home() {
         showToast(count > 1 ? `已提交 ${count} 个生成任务` : "任务提交成功");
         await refresh();
         // 最新任务在历史流最底部，滚动过去让用户看到排队/生成状态
-        setTimeout(() => {
-          window.scrollTo({
-            top: document.documentElement.scrollHeight,
-            behavior: "smooth",
-          });
-        }, 100);
+        setTimeout(() => scrollToBottom(), 100);
       }
     } catch {
       setSubmitError("网络错误，提交失败");
@@ -2509,6 +2534,16 @@ export default function Home() {
         <div className="fixed bottom-44 left-1/2 z-50 -translate-x-1/2 rounded-full bg-gray-900/90 px-4 py-2 text-sm text-white shadow-lg animate-pop">
           {toast}
         </div>
+      )}
+
+      {/* 回到底部（离开底部时显示） */}
+      {showToBottom && (
+        <button
+          onClick={() => scrollToBottom()}
+          className="fixed bottom-44 right-8 z-40 rounded-full border border-blue-200 bg-blue-50 px-3.5 py-1.5 text-xs font-medium text-blue-600 shadow-md transition hover:border-orange-200 hover:bg-orange-50 hover:text-orange-600"
+        >
+          回到底部 ↓
+        </button>
       )}
 
       {/* 视频详情弹窗（左大视频 + 右信息面板，背板/✕/Esc 关闭） */}
