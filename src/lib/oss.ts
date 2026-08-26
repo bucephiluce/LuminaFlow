@@ -20,6 +20,8 @@ export function getOss(): OSS {
     accessKeyId,
     accessKeySecret,
     bucket,
+    secure: true, // 强制 https（http 上传易被中间网络 reset）
+    timeout: 120_000, // 大文件上传放宽到 120s
   });
   return client;
 }

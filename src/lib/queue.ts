@@ -406,15 +406,32 @@ class QueueManager {
     }
   }
 
-  /** 下载远端视频并上传 OSS（按用户隔离 + 32 位随机码命名防遍历：assets/generated/videos/<userId>/<rand32>.mp4），返回 OSS key */
+  /**
+   * 下载远端视频并上传 OSS（按用户隔离 + 32 位随机码命名防遍历：
+   * assets/generated/videos/<userId>/<rand32>.mp4），返回 OSS key。
+   * 网络抖动常见，失败按 2s/4s 退避重试 3 次再判死。
+   */
   private async saveVideo(task: GenerationTask, url: string): Promise<string> {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const buf = Buffer.from(await res.arrayBuffer());
-    const rand = randomBytes(16).toString("hex"); // 32 位随机码
-    const key = `${generatedDir("video")}/${task.userId}/${rand}.mp4`;
-    await getOss().put(key, buf);
-    return key;
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const res = await fetch(url, {
+          signal: AbortSignal.timeout(120_000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const buf = Buffer.from(await res.arrayBuffer());
+        const rand = randomBytes(16).toString("hex"); // 32 位随机码
+        const key = `${generatedDir("video")}/${task.userId}/${rand}.mp4`;
+        await getOss().put(key, buf);
+        return key;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 3) {
+          await new Promise((r) => setTimeout(r, attempt * 2000));
+        }
+      }
+    }
+    throw lastErr;
   }
 }
 
