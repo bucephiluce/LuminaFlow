@@ -1816,7 +1816,7 @@ export default function Home() {
         </div>
       </header>
 
-      <main className="mx-auto w-2/3 min-w-[640px] px-4">
+      <main className="mx-auto w-5/6 min-w-[720px] px-4">
         {/* hero 区 */}
         <div className="mt-14 mb-8 text-center">
           <h1 className="text-3xl font-bold text-gray-900">
@@ -1834,7 +1834,7 @@ export default function Home() {
           convPanelOpen ? "left-72" : "left-16"
         }`}
       >
-        <div className="pointer-events-none mx-auto w-2/3 min-w-[640px] bg-gradient-to-t from-gray-50 via-gray-50/95 to-transparent px-4 pb-4 pt-12">
+        <div className="pointer-events-none mx-auto w-5/6 min-w-[720px] bg-gradient-to-t from-gray-50 via-gray-50/95 to-transparent px-4 pb-4 pt-12">
         {/* composer 大圆角卡片（渐变描边光晕） */}
         <div className="pointer-events-auto rounded-[28px] bg-gradient-to-r from-cyan-200/70 via-violet-100 to-purple-200/70 p-[1.5px] shadow-[0_8px_40px_-12px_rgba(139,92,246,0.25)] transition-shadow duration-200 focus-within:shadow-[0_10px_48px_-8px_rgba(139,92,246,0.5)]">
           <div className="rounded-[27px] bg-white p-4">
@@ -2452,7 +2452,7 @@ export default function Home() {
       </div>
 
       {/* 生成历史（底部留白约 340px，避免被固定 composer 遮挡） */}
-      <main className="mx-auto w-2/3 min-w-[640px] px-4 pb-[340px]">
+      <main className="mx-auto w-5/6 min-w-[720px] px-4 pb-[340px]">
         <div className="mt-10">
           <h2 className="mb-4 text-sm font-semibold text-gray-500">
             生成历史
