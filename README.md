@@ -15,7 +15,7 @@ AI 视频生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格）。当
 - 资产库页（/assets）：类型 tab + 排序，按日期分组，缩略图/首帧/图标卡，悬停删除，点击预览；图片/视频 tab 同列上传素材与生成产物（产物带「生成」徽标）；列表按用户过滤
 - composer：固定视口底部（渐变衬底），工具栏含创作类型/模型/模式/比例+分辨率+数量+时长组合控件/@ 引用/⚙ 高级参数（含声音开关）
 - 历史卡片：MP4 懒加载播放（进入视口才挂载 src、离开自动暂停，省 OSS 流量）、参数徽标、状态实时更新、失败错误展示、删除、悬停下载
-- 服务端任务队列：并发上限默认 **10**（单任务轮询间隔 10s，总 RPS ≈ 1）；**任务持久化在 MySQL `generation_records` 表**（原 `data/tasks.json` 方案已废弃）；成功后立即把远端视频转存到自有 OSS（`assets/generated/videos/<userId>/<id>.mp4`）；重启后从库中恢复 queued/running 任务继续流程
+- 服务端任务队列：并发上限默认 **10**（单任务轮询间隔 10s，总 RPS ≈ 1）；**任务持久化在 MySQL `generation_records` 表**（原 `data/tasks.json` 方案已废弃）；成功后立即把远端视频转存到自有 OSS（`assets/generated/videos/<userId>/<随机32位>.mp4`）；重启后从库中恢复 queued/running 任务继续流程
 - 前端每 4 秒轮询 `GET /api/generations?conversationId=` 刷新状态
 
 ## 技术栈
@@ -111,7 +111,7 @@ users 1 ──── n conversations 1 ──── n generation_records
 | seed | INT NULL | 随机种子 |
 | status | VARCHAR(16) NOT NULL DEFAULT 'queued' | queued/running/succeeded/failed |
 | provider_task_id | VARCHAR(64) NULL | 百炼远端任务 id |
-| video_path | VARCHAR(512) NULL | 产物 OSS key（assets/generated/videos/&lt;userId&gt;/&lt;id&gt;.mp4） |
+| video_path | VARCHAR(512) NULL | 产物 OSS key（assets/generated/videos/&lt;userId&gt;/&lt;随机32位&gt;.mp4） |
 | error | VARCHAR(1024) NULL | 失败原因 |
 | created_at / updated_at | DATETIME | 创建/更新时间 |
 | 索引 | INDEX(conversation_id, created_at)、INDEX(status) | 按对话查记录 / 启动恢复未完成 |

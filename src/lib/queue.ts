@@ -1,3 +1,4 @@
+import { randomBytes } from "crypto";
 import type {
   GenerationParams,
   GenerationTask,
@@ -358,12 +359,13 @@ class QueueManager {
     }
   }
 
-  /** 下载远端视频并上传 OSS（按用户隔离：assets/generated/videos/<userId>/<taskId>.mp4），返回 OSS key */
+  /** 下载远端视频并上传 OSS（按用户隔离 + 32 位随机码命名防遍历：assets/generated/videos/<userId>/<rand32>.mp4），返回 OSS key */
   private async saveVideo(task: GenerationTask, url: string): Promise<string> {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const buf = Buffer.from(await res.arrayBuffer());
-    const key = `${generatedDir("video")}/${task.userId}/${task.id}.mp4`;
+    const rand = randomBytes(16).toString("hex"); // 32 位随机码
+    const key = `${generatedDir("video")}/${task.userId}/${rand}.mp4`;
     await getOss().put(key, buf);
     return key;
   }
