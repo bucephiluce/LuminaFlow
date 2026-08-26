@@ -29,7 +29,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const record = await saveUpload(file);
+    const record = await saveUpload(file, user.id);
     return NextResponse.json(record, { status: 201 });
   } catch (err) {
     return NextResponse.json(

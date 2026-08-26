@@ -33,9 +33,10 @@ export function detectKind(ext: string): UploadKind | null {
 
 /**
  * 处理一次上传：校验类型/大小 → 直接 put 到自有 OSS。
- * key 规则：assets/<images|videos|audios|docs>/<原名>-<yyyymmdd>-<随机8位>.<ext>
+ * key 规则：assets/<images|videos|audios|docs>/<userId>/<原名>-<yyyymmdd>-<随机8位>.<ext>
+ * （按用户隔离目录，多用户场景不会互相覆盖）
  */
-export async function saveUpload(file: File): Promise<AssetObject> {
+export async function saveUpload(file: File, userId: number): Promise<AssetObject> {
   const ext = (file.name.split(".").pop() ?? "").toLowerCase();
   const kind = detectKind(ext);
   if (!kind) {
@@ -61,7 +62,7 @@ export async function saveUpload(file: File): Promise<AssetObject> {
     String(now.getDate()).padStart(2, "0");
   const rand = randomBytes(4).toString("hex"); // 随机 8 位防重名
   const name = `${base}-${ymd}-${rand}.${ext}`;
-  const key = `assets/${rule.dir}/${name}`;
+  const key = `assets/${rule.dir}/${userId}/${name}`;
 
   const buf = Buffer.from(await file.arrayBuffer());
   await getOss().put(key, buf);

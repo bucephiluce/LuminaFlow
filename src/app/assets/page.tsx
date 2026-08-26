@@ -189,6 +189,11 @@ export default function AssetsPage() {
                   >
                     <div className="relative flex aspect-square items-center justify-center bg-gray-100">
                       <AssetThumb asset={a} />
+                      {a.generated && (
+                        <span className="absolute left-1.5 top-1.5 rounded-full bg-blue-100/90 px-1.5 py-0.5 text-[10px] font-medium text-blue-600">
+                          生成
+                        </span>
+                      )}
                       <button
                         onClick={(e) => {
                           e.stopPropagation();

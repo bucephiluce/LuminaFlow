@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { signUrl, isAssetKey } from "@/lib/oss";
+import { signUrl, isOwnAssetKey } from "@/lib/oss";
 import { getCurrentUser } from "@/lib/auth";
 
 export const runtime = "nodejs";
@@ -22,7 +22,7 @@ export async function POST(request: Request) {
   const keys = Array.isArray(body.keys) ? body.keys : [];
   const urls: Record<string, string> = {};
   for (const k of keys) {
-    if (isAssetKey(k)) urls[k] = signUrl(k, 3600);
+    if (isOwnAssetKey(k, user.id)) urls[k] = signUrl(k, 3600);
   }
   return NextResponse.json({ urls });
 }

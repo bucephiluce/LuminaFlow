@@ -11,11 +11,11 @@ AI 视频生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格）。当
   - **全能模式**：参考图 ≤10、参考视频 ≤5、参考音频 ≤5、文档 `file` ≤1、网页链接 `link` ≤1（file 与 link 互斥），prompt 中可用「图1」「视频1」「音频1」按同类素材顺序引用（@ 按钮或输入 @ 触发，输入框内内嵌缩略图渲染）；**零素材只填 prompt 也可提交（即文生视频）**
   - **首尾帧**：首帧图必传 + 尾帧图可选
 - 模型选择（工具栏）：**Wan3.0-Video（标准版）/ Wan3.0-Video-Prime（高速版）**
-- 素材体系（自有阿里云 OSS）：上传直传自有 bucket（key 规则 `assets/<images|videos|audios|docs>/<yyyymmdd>-<随机8位>.<ext>`）；预览签名 URL 1 小时、提交生成时现签 6 小时；可从资产库复用素材不重复上传；任务记录的 media 只存 OSS key
-- 资产库页（/assets）：类型 tab + 排序，按日期分组，缩略图/首帧/图标卡，悬停删除，点击预览
+- 素材体系（自有阿里云 OSS）：上传直传自有 bucket（key 规则 `assets/<images|videos|audios|docs>/<yyyymmdd>-<随机8位>.<ext>`）；预览签名 URL 1 小时、提交生成时现签 6 小时；可从资产库复用素材不重复上传；任务记录的 media 只存 OSS key；生成产物上传 `assets/generated/<videos|images>/`，DB 只存 key、响应层现签 6 小时签名 URL
+- 资产库页（/assets）：类型 tab + 排序，按日期分组，缩略图/首帧/图标卡，悬停删除，点击预览；图片/视频 tab 同列上传素材与生成产物（产物带「生成」徽标）
 - composer：固定视口底部（渐变衬底），工具栏含模式/模型/比例+分辨率+数量组合控件/自绘时长选择器/声音/⚙ 高级参数
-- 历史卡片：本地 MP4 播放、参数徽标、状态实时更新、失败错误展示、删除、悬停下载
-- 服务端任务队列：并发上限默认 **10**（单任务轮询间隔 10s，总 RPS ≈ 1）；**任务持久化在 MySQL `generation_records` 表**（原 `data/tasks.json` 方案已废弃）；成功后立即下载远端视频到本地 `public/videos/`；重启后从库中恢复 queued/running 任务继续流程
+- 历史卡片：MP4 播放（OSS 签名 URL）、参数徽标、状态实时更新、失败错误展示、删除、悬停下载
+- 服务端任务队列：并发上限默认 **10**（单任务轮询间隔 10s，总 RPS ≈ 1）；**任务持久化在 MySQL `generation_records` 表**（原 `data/tasks.json` 方案已废弃）；成功后立即把远端视频转存到自有 OSS（`assets/generated/videos/<id>.mp4`）；重启后从库中恢复 queued/running 任务继续流程
 - 前端每 4 秒轮询 `GET /api/generations?conversationId=` 刷新状态
 
 ## 技术栈
@@ -111,7 +111,7 @@ users 1 ──── n conversations 1 ──── n generation_records
 | seed | INT NULL | 随机种子 |
 | status | VARCHAR(16) NOT NULL DEFAULT 'queued' | queued/running/succeeded/failed |
 | provider_task_id | VARCHAR(64) NULL | 百炼远端任务 id |
-| video_path | VARCHAR(512) NULL | 本地视频路径（/videos/<id>.mp4） |
+| video_path | VARCHAR(512) NULL | 产物 OSS key（assets/generated/videos/&lt;id&gt;.mp4；迁移前历史数据为本地路径 /videos/&lt;id&gt;.mp4） |
 | error | VARCHAR(1024) NULL | 失败原因 |
 | created_at / updated_at | DATETIME | 创建/更新时间 |
 | 索引 | INDEX(conversation_id, created_at)、INDEX(status) | 按对话查记录 / 启动恢复未完成 |
@@ -137,9 +137,9 @@ users 1 ──── n conversations 1 ──── n generation_records
 ### 生成 / 素材 / 资产
 
 - `POST /api/generations` — body 增加必填 `conversationId`，其余同前（mode/prompt/mediaIds/model/ratio/resolution/duration/audio/count/seed/promptExtend/watermark）
-- `GET /api/generations?conversationId=` — 当前用户任务（可按对话过滤）+ 队列概览
-- `DELETE /api/generations/[id]` — 删除任务（限本人）及本地视频
-- `POST /api/uploads` / `GET /api/assets?kind=` / `DELETE /api/assets` — 同前（自有 OSS）
+- `GET /api/generations?conversationId=` — 当前用户任务（可按对话过滤）+ 队列概览（OSS key 现签 6 小时签名 URL 下发）
+- `DELETE /api/generations/[id]` — 删除任务（限本人）及产物（OSS 对象或历史本地文件）
+- `POST /api/uploads` / `GET /api/assets?kind=` / `DELETE /api/assets` — 同前（自有 OSS；图片/视频列表含生成产物）
 
 ## 目录结构
 
@@ -165,22 +165,23 @@ src/
 │   ├── oss.ts / uploads.ts        # OSS 客户端与上传
 │   └── providers/                 # provider 抽象 + 注册表 + wan30 实现
 scripts/migrate.mjs                # 数据库迁移脚本（幂等）
+scripts/migrate-videos-to-oss.mjs  # 历史本地视频迁移到 OSS（幂等）
 luminaflow.config.json             # 真实资源配置（.gitignore，不入库）
 luminaflow.config.example.json     # 配置模板（提交进 git）
-public/videos/                     # 生成视频的本地存储
+public/videos/                     # 历史本地视频（新产物已改存 OSS assets/generated/videos/）
 ```
 
 ## 如何新增一个 provider（接生图 / 其他视频模型）
 
 1. 在 `src/lib/providers/` 下新建文件，实现 `GenerationProvider` 接口（`submit(input) -> {taskId}`、`poll(taskId) -> {status, videoUrl?, error?}`）。
 2. 在 `src/lib/providers/registry.ts` 中注册。
-3. 队列、轮询、签名 URL 解析、视频落盘、前端历史流全部复用；新创作类型可复用 `generation_records.creation_type` 字段区分。
+3. 队列、轮询、签名 URL 解析、产物转存 OSS、前端历史流全部复用；新创作类型可复用 `generation_records.creation_type` 字段区分。
 
 ## 已知限制
 
 - 单进程内存 worker：任务终态在库中，但轮询循环在单进程内；多实例部署需把 worker 外置（或加分布式锁）
 - 会话 cookie 为自签 HMAC（无服务端会话表），签发后到期前无法单独吊销；改 SESSION_SECRET 可全部失效
-- 生成的视频仍在本地 `public/videos/`（未迁移 OSS），多实例需共享存储
+- 生成产物已存 OSS；历史本地视频在 `public/videos/`（可用 `node scripts/migrate-videos-to-oss.mjs` 迁移到 OSS）
 - 素材签名预览 URL 1 小时过期，页面停留过久缩略图可能失效（刷新重签）
 - 资产列表 `max-keys=1000` 未分页
 - 参考视频/音频「总时长 ≤15s」、图片尺寸/宽高比限制未做服务端预校验，不符合时由百炼在生成阶段报错并展示在卡片上

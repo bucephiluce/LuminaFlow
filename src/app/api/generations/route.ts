@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getQueue } from "@/lib/queue";
 import { DEFAULT_PROVIDER } from "@/lib/providers/registry";
-import { isAssetKey } from "@/lib/oss";
+import { isAssetKey, isOwnAssetKey, signUrl } from "@/lib/oss";
 import { getDb } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
 import type {
@@ -43,8 +43,16 @@ export async function GET(request: Request) {
   const convParam = new URL(request.url).searchParams.get("conversationId");
   const conversationId = convParam ? Number(convParam) : undefined;
   const queue = getQueue();
+  const tasks = await queue.listTasks(user.id, conversationId);
+  // video_path 存 OSS key，响应层现签 6 小时签名 URL 供前端播放/下载；DB 里仍存 key
+  // （/videos/ 开头的历史本地路径原样返回）
+  for (const t of tasks) {
+    if (t.videoPath && isAssetKey(t.videoPath)) {
+      t.videoPath = signUrl(t.videoPath, 21600);
+    }
+  }
   const body: GenerationsResponse = {
-    tasks: await queue.listTasks(user.id, conversationId),
+    tasks,
     stats: queue.stats(),
   };
   return NextResponse.json(body);
@@ -106,7 +114,7 @@ export async function POST(request: Request) {
       media.push({ type: "link", url: ref.url });
       continue;
     }
-    if (!isAssetKey(ref.key)) {
+    if (!isOwnAssetKey(ref.key, user.id)) {
       return NextResponse.json(
         { error: `非法的素材 key：${String(ref.key)}` },
         { status: 400 }

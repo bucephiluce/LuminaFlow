@@ -50,12 +50,13 @@ export interface GenerationParams {
 /** 一条生成任务记录 */
 export interface GenerationTask {
   id: string; // 本地任务 id
+  userId: number; // 属主用户（OSS 产物按用户隔离目录）
   provider: string; // provider 注册名，如 "wan30"
   providerTaskId?: string; // 远端任务 id（submit 成功后写入）
   status: TaskStatus;
   remoteStatus?: string; // 远端原始状态（PENDING/RUNNING/...）
   params: GenerationParams;
-  videoPath?: string; // 本地视频路径，如 /videos/<id>.mp4
+  videoPath?: string; // OSS key（assets/generated/videos/<userId>/<id>.mp4）；历史数据为 /videos/<id>.mp4；API 响应层签名后下发
   error?: string;
   createdAt: number;
   updatedAt: number;
@@ -97,5 +98,6 @@ export interface AssetObject {
   size: number; // 字节
   lastModified: string; // ISO 时间
   url: string; // 签名预览 URL
+  generated?: boolean; // 生成产物（assets/generated/ 前缀），资产页显示「生成」徽标
 }
 

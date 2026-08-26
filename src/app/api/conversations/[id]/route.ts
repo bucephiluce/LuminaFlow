@@ -2,6 +2,7 @@ import { promises as fs } from "fs";
 import path from "path";
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { getOss, resignAssetUrl } from "@/lib/oss";
 import { getCurrentUser } from "@/lib/auth";
 import type { Conversation } from "@/lib/types";
 
@@ -22,7 +23,7 @@ function rowToConversation(row: ConvRow): Conversation {
   return {
     id: row.id,
     title: row.title,
-    coverUrl: row.cover_url,
+    coverUrl: resignAssetUrl(row.cover_url), // OSS 封面去 query 存储，响应层重签
     createdAt: new Date(row.created_at).getTime(),
     updatedAt: new Date(row.updated_at).getTime(),
   };
@@ -81,7 +82,7 @@ export async function PATCH(
   return NextResponse.json({ conversation: rowToConversation(row!) });
 }
 
-/** DELETE /api/conversations/[id] — 删除对话、级联删除生成记录，并清理本地视频文件 */
+/** DELETE /api/conversations/[id] — 删除对话、级联删除生成记录，并清理产物（OSS 对象或历史本地文件） */
 export async function DELETE(
   _req: Request,
   ctx: RouteContext<"/api/conversations/[id]">
@@ -97,15 +98,21 @@ export async function DELETE(
   }
 
   const db = getDb();
-  // 先取该对话所有本地视频路径，删文件（防路径穿越只取文件名）
+  // 先取该对话所有产物路径：OSS key 删对象，历史 /videos/ 路径删本地文件（防路径穿越只取文件名）
   const [rows] = await db.query(
     "SELECT video_path FROM generation_records WHERE conversation_id = ? AND video_path IS NOT NULL",
     [id]
   );
   for (const row of rows as { video_path: string }[]) {
-    await fs
-      .unlink(path.join(VIDEOS_DIR, path.basename(row.video_path)))
-      .catch(() => {});
+    if (row.video_path.startsWith("assets/")) {
+      await getOss()
+        .delete(row.video_path)
+        .catch(() => {});
+    } else if (row.video_path.startsWith("/videos/")) {
+      await fs
+        .unlink(path.join(VIDEOS_DIR, path.basename(row.video_path)))
+        .catch(() => {});
+    }
   }
   // generation_records 有 ON DELETE CASCADE，随对话一并删除
   await db.query(

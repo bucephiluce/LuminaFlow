@@ -9,11 +9,16 @@ import type {
 } from "@/lib/types";
 import { getProvider } from "@/lib/providers/registry";
 import type { SubmitInput } from "@/lib/providers/types";
-import { signUrl } from "@/lib/oss";
+import { getOss, signUrl } from "@/lib/oss";
 import { getDb } from "@/lib/db";
 import { getConfig } from "@/lib/config";
 
 const VIDEOS_DIR = path.join(process.cwd(), "public", "videos");
+
+/** 生成产物在 OSS 的目录（video → assets/generated/videos，为后续生图预留 images） */
+function generatedDir(type: "video" | "image"): string {
+  return `assets/generated/${type === "video" ? "videos" : "images"}`;
+}
 
 const MAX_CONCURRENCY = Math.max(
   1,
@@ -26,6 +31,7 @@ const POLL_INTERVAL_MS = 10_000;
 /** generation_records 行结构（仅本文件使用的字段） */
 interface TaskRow {
   id: number;
+  user_id: number;
   provider: string;
   provider_task_id: string | null;
   status: TaskStatus;
@@ -53,6 +59,7 @@ function toMs(d: Date | string): number {
 function rowToTask(row: TaskRow): GenerationTask {
   return {
     id: String(row.id),
+    userId: row.user_id,
     provider: row.provider,
     providerTaskId: row.provider_task_id ?? undefined,
     status: row.status,
@@ -170,6 +177,7 @@ class QueueManager {
       const now = Date.now();
       const task: GenerationTask = {
         id: String(id),
+        userId,
         provider: providerName,
         status: "queued",
         params,
@@ -211,7 +219,7 @@ class QueueManager {
     return { running, queued, maxConcurrency: MAX_CONCURRENCY };
   }
 
-  /** 删除任务（限本人）及本地视频文件 */
+  /** 删除任务（限本人）及产物（OSS 对象或历史本地文件） */
   async removeTask(id: string, userId: number): Promise<boolean> {
     const db = getDb();
     const [rows] = await db.query(
@@ -225,7 +233,13 @@ class QueueManager {
       [Number(id), userId]
     );
     this.tasks.delete(id);
-    if (row.video_path) {
+    if (row.video_path?.startsWith("assets/")) {
+      // OSS 产物对象（assets/generated/...）
+      await getOss()
+        .delete(row.video_path)
+        .catch(() => {});
+    } else if (row.video_path?.startsWith("/videos/")) {
+      // 历史本地文件（迁移前的旧数据）
       const file = path.join(
         VIDEOS_DIR,
         path.basename(row.video_path) // 防路径穿越，只取文件名
@@ -325,13 +339,13 @@ class QueueManager {
           error: result.error ?? "生成失败",
         });
       } else if (result.videoUrl) {
-        // 成功后立即下载到本地（远端链接仅 24 小时有效）
+        // 成功后立即转存到自有 OSS（远端链接仅 24 小时有效）
         try {
-          const localPath = await this.downloadVideo(task.id, result.videoUrl);
+          const key = await this.saveVideo(task, result.videoUrl);
           this.update(task, {
             status: "succeeded",
             remoteStatus: "SUCCEEDED",
-            videoPath: localPath,
+            videoPath: key,
           });
         } catch (err) {
           this.update(task, {
@@ -355,14 +369,14 @@ class QueueManager {
     }
   }
 
-  /** 下载远端视频到 public/videos/<taskId>.mp4，返回可访问路径 */
-  private async downloadVideo(taskId: string, url: string): Promise<string> {
+  /** 下载远端视频并上传 OSS（按用户隔离：assets/generated/videos/<userId>/<taskId>.mp4），返回 OSS key */
+  private async saveVideo(task: GenerationTask, url: string): Promise<string> {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const buf = Buffer.from(await res.arrayBuffer());
-    await fs.mkdir(VIDEOS_DIR, { recursive: true });
-    await fs.writeFile(path.join(VIDEOS_DIR, `${taskId}.mp4`), buf);
-    return `/videos/${taskId}.mp4`;
+    const key = `${generatedDir("video")}/${task.userId}/${task.id}.mp4`;
+    await getOss().put(key, buf);
+    return key;
   }
 }
 

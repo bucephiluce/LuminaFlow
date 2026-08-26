@@ -319,6 +319,18 @@ function buildInfoRows(task: GenerationTask): [string, string][] {
   ];
 }
 
+/** 下载视频：OSS 签名 URL 跨域时 <a download> 会失效，需 fetch 成 blob 再触发下载 */
+async function downloadVideo(url: string, filename: string) {
+  const res = await fetch(url);
+  if (!res.ok) return;
+  const blob = await res.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
 function TaskCard({
   task,
   onDelete,
@@ -465,14 +477,13 @@ function TaskCard({
         )}
         <div className="flex gap-2">
           {task.status === "succeeded" && task.videoPath && (
-            <a
-              href={task.videoPath}
-              download={`${task.id}.mp4`}
+            <button
+              onClick={() => void downloadVideo(task.videoPath!, `${task.id}.mp4`)}
               title="下载视频"
               className={`${pillCls} text-xs`}
             >
               下载
-            </a>
+            </button>
           )}
           <button
             onClick={() => onDelete(task.id)}
@@ -864,11 +875,13 @@ export default function Home() {
     const latestOk = tasks.find(
       (t) => t.status === "succeeded" && t.videoPath
     );
-    if (latestOk?.videoPath && current.coverUrl !== latestOk.videoPath) {
+    // 签名 URL 每次轮询都会变，比较与存储都去掉 query（响应层重签）
+    const cover = latestOk?.videoPath?.split("?")[0];
+    if (cover && current.coverUrl?.split("?")[0] !== cover) {
       void fetch(`/api/conversations/${current.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ coverUrl: latestOk.videoPath }),
+        body: JSON.stringify({ coverUrl: cover }),
       }).then(() => refreshConversations());
     }
   }, [tasks, conversations, currentConvId, refreshConversations]);
@@ -2522,13 +2535,17 @@ export default function Home() {
                   >
                     重新编辑
                   </button>
-                  <a
-                    href={detailTask.videoPath}
-                    download={`${detailTask.id}.mp4`}
+                  <button
+                    onClick={() =>
+                      void downloadVideo(
+                        detailTask.videoPath!,
+                        `${detailTask.id}.mp4`
+                      )
+                    }
                     className={`${pillCls} flex-1 justify-center text-xs`}
                   >
                     下载
-                  </a>
+                  </button>
                 </div>
               </div>
             </div>

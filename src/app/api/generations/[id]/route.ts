@@ -5,7 +5,7 @@ import { getCurrentUser } from "@/lib/auth";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** DELETE /api/generations/[id] — 删除任务（限本人）及本地视频文件 */
+/** DELETE /api/generations/[id] — 删除任务（限本人）及产物（OSS 对象或历史本地文件） */
 export async function DELETE(
   _req: Request,
   ctx: RouteContext<"/api/generations/[id]">

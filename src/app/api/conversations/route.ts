@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { resignAssetUrl } from "@/lib/oss";
 import { getCurrentUser } from "@/lib/auth";
 import type { Conversation } from "@/lib/types";
 
@@ -18,7 +19,7 @@ function rowToConversation(row: ConvRow): Conversation {
   return {
     id: row.id,
     title: row.title,
-    coverUrl: row.cover_url,
+    coverUrl: resignAssetUrl(row.cover_url), // OSS 封面去 query 存储，响应层重签
     createdAt: new Date(row.created_at).getTime(),
     updatedAt: new Date(row.updated_at).getTime(),
   };
