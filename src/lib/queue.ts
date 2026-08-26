@@ -24,8 +24,8 @@ const MAX_CONCURRENCY = Math.max(
 const TICK_MS = 4_000; // worker 循环节拍
 // 单个任务的轮询间隔：10 并发下串行轮询，总 RPS ≈ 1，远低于远端 20 RPS 上限
 const POLL_INTERVAL_MS = 10_000;
-// 任务兜底：超过 2 小时未完成、或连续 20 次轮询失败，置为 failed 释放并发槽
-const MAX_TASK_AGE_MS = 2 * 3_600_000;
+// 任务兜底：超过 30 分钟未完成、或连续 20 次轮询失败，置为 failed 释放并发槽
+const MAX_TASK_AGE_MS = 30 * 60_000;
 const MAX_POLL_FAILURES = 20;
 
 /** generation_records 行结构（仅本文件使用的字段） */
@@ -348,7 +348,7 @@ class QueueManager {
     if (Date.now() - task.createdAt > MAX_TASK_AGE_MS) {
       this.update(task, {
         status: "failed",
-        error: "任务超时（超过 2 小时未完成）",
+        error: "任务超时（超过 30 分钟未完成）",
       });
       return;
     }

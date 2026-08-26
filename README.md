@@ -190,7 +190,7 @@ luminaflow.config.example.json     # 配置模板（提交进 git）
 ## 已知限制
 
 - 单进程内存 worker：任务终态在库中，但轮询循环在单进程内；多实例部署需把 worker 外置（或加分布式锁）
-- running 任务无超时/失败次数上限：远端任务消亡或持续查询失败时会一直占并发槽（待加 reaper）
+- running 任务兜底：超 30 分钟未完成或连续 20 次轮询失败自动置 failed（释放并发槽）
 - 21:9 比例为变通实现：UI/DB 记 21:9，submit 时转 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（见 `src/lib/providers/wan30.ts`），新增非官方比例照此办理
 - 会话 cookie 为自签 HMAC（无服务端会话表），签发后到期前无法单独吊销；改 SESSION_SECRET 可全部失效
 - 注册接口 `POST /api/auth/register` 无鉴权无限流（预留未暴露 UI），对外开放前需先加防护；登录接口无防爆破限流
