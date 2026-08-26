@@ -1,5 +1,3 @@
-import { promises as fs } from "fs";
-import path from "path";
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import { getOss, resignAssetUrl } from "@/lib/oss";
@@ -8,8 +6,6 @@ import type { Conversation } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const VIDEOS_DIR = path.join(process.cwd(), "public", "videos");
 
 interface ConvRow {
   id: number;
@@ -98,7 +94,7 @@ export async function DELETE(
   }
 
   const db = getDb();
-  // 先取该对话所有产物路径：OSS key 删对象，历史 /videos/ 路径删本地文件（防路径穿越只取文件名）
+  // 先取该对话所有产物的 OSS key 并删除对象
   const [rows] = await db.query(
     "SELECT video_path FROM generation_records WHERE conversation_id = ? AND video_path IS NOT NULL",
     [id]
@@ -107,10 +103,6 @@ export async function DELETE(
     if (row.video_path.startsWith("assets/")) {
       await getOss()
         .delete(row.video_path)
-        .catch(() => {});
-    } else if (row.video_path.startsWith("/videos/")) {
-      await fs
-        .unlink(path.join(VIDEOS_DIR, path.basename(row.video_path)))
         .catch(() => {});
     }
   }

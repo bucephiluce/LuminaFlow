@@ -24,9 +24,21 @@ export function getOss(): OSS {
   return client;
 }
 
-/** 生成签名 URL（默认 1 小时有效；submit 组装 media 时用 6 小时） */
+/**
+ * 生成签名 URL（默认 1 小时有效；submit 组装 media 时用 6 小时）。
+ * 带缓存：同一 key 在临近过期前（余量 5 分钟）反复调用返回同一个 URL，
+ * 避免前端轮询时 <video>/<img> 的 src 每次都变导致媒体反复重新加载。
+ */
+const urlCache = new Map<string, { url: string; expiresAt: number }>();
+
 export function signUrl(key: string, expires = 3600): string {
-  return getOss().signatureUrl(key, { expires });
+  const cacheKey = `${expires}:${key}`;
+  const now = Date.now();
+  const hit = urlCache.get(cacheKey);
+  if (hit && hit.expiresAt - now > 5 * 60 * 1000) return hit.url;
+  const url = getOss().signatureUrl(key, { expires });
+  urlCache.set(cacheKey, { url, expiresAt: now + expires * 1000 });
+  return url;
 }
 
 /** 校验 key 是否属于素材空间，防越权访问/删除任意对象（文件名可含中文等 Unicode 字符） */
@@ -46,7 +58,7 @@ export function isOwnAssetKey(key: unknown, userId: number): key is string {
   return /^assets\/(?:images|videos|audios|docs)\/[^/]+$/.test(key);
 }
 
-/** 去 query 的 OSS 对象地址（如对话封面 cover_url）在响应层重签；/videos/ 等其他路径原样返回 */
+/** 去 query 的 OSS 对象地址（如对话封面 cover_url）在响应层重签；其他路径原样返回 */
 export function resignAssetUrl(url: string | null, expires = 3600): string | null {
   if (!url) return url;
   const m = /^https?:\/\/[^/]+\/(assets\/[^\s?#]+)$/.exec(url);

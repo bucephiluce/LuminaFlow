@@ -1,5 +1,3 @@
-import { promises as fs } from "fs";
-import path from "path";
 import type {
   GenerationParams,
   GenerationTask,
@@ -12,8 +10,6 @@ import type { SubmitInput } from "@/lib/providers/types";
 import { getOss, signUrl } from "@/lib/oss";
 import { getDb } from "@/lib/db";
 import { getConfig } from "@/lib/config";
-
-const VIDEOS_DIR = path.join(process.cwd(), "public", "videos");
 
 /** 生成产物在 OSS 的目录（video → assets/generated/videos，为后续生图预留 images） */
 function generatedDir(type: "video" | "image"): string {
@@ -238,13 +234,6 @@ class QueueManager {
       await getOss()
         .delete(row.video_path)
         .catch(() => {});
-    } else if (row.video_path?.startsWith("/videos/")) {
-      // 历史本地文件（迁移前的旧数据）
-      const file = path.join(
-        VIDEOS_DIR,
-        path.basename(row.video_path) // 防路径穿越，只取文件名
-      );
-      await fs.unlink(file).catch(() => {});
     }
     return true;
   }

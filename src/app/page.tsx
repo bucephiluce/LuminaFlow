@@ -15,6 +15,7 @@ import type {
   UploadKind,
 } from "@/lib/types";
 import { extractPromptText } from "@/lib/promptText";
+import LazyVideo from "@/components/LazyVideo";
 import {
   composerStore,
   type ChipKind,
@@ -191,9 +192,8 @@ function CoverThumb({ url }: { url: string | null }) {
   }
   if (/\.mp4(\?|$)/i.test(url)) {
     return (
-      <video
+      <LazyVideo
         src={url}
-        preload="metadata" // 抓首帧做封面
         muted
         playsInline
         className="h-full w-full object-cover"
@@ -434,7 +434,7 @@ function TaskCard({
         }
       >
         {task.status === "succeeded" && task.videoPath ? (
-          <video
+          <LazyVideo
             src={task.videoPath}
             controls
             className="h-full w-full object-contain bg-black"

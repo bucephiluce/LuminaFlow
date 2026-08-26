@@ -56,7 +56,7 @@ export interface GenerationTask {
   status: TaskStatus;
   remoteStatus?: string; // 远端原始状态（PENDING/RUNNING/...）
   params: GenerationParams;
-  videoPath?: string; // OSS key（assets/generated/videos/<userId>/<id>.mp4）；历史数据为 /videos/<id>.mp4；API 响应层签名后下发
+  videoPath?: string; // OSS key（assets/generated/videos/<userId>/<id>.mp4）；API 响应层签名后下发
   error?: string;
   createdAt: number;
   updatedAt: number;

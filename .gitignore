@@ -40,10 +40,5 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# 任务持久化数据与生成产物
-/data
-/public/videos
-/public/uploads
-
 # 真实资源配置（不入库）
 /luminaflow.config.json

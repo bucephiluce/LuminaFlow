@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { AssetObject, UploadKind } from "@/lib/types";
+import LazyVideo from "@/components/LazyVideo";
 
 const KIND_TABS: { value: UploadKind; label: string; icon: string }[] = [
   { value: "image", label: "图片", icon: "🖼️" },
@@ -41,10 +42,10 @@ function AssetThumb({ asset }: { asset: AssetObject }) {
   }
   if (asset.kind === "video") {
     return (
-      <video
+      <LazyVideo
         src={asset.url}
-        preload="metadata" // 抓首帧做缩略图
         muted
+        playsInline
         className="h-full w-full object-cover"
       />
     );
