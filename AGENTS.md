@@ -26,6 +26,14 @@
 5. **21:9 等非官方比例是变通实现**：Wan3.0 ratio 官方仅支持 adaptive/16:9/4:3/1:1/3:4/9:16，直接传 21:9 会报 InvalidParameter。现在的做法：UI/DB 记 "21:9"，provider submit 时转成 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（`src/lib/providers/wan30.ts`）。新增比例照此办理。
 6. **Edge middleware 不能读配置文件**：`src/middleware.ts` 只做会话 cookie 存在性检查，验签在 Node 侧 `getCurrentUser`（所有受保护 API 都过它）。
 
+## UI 规范
+
+- 配色只用 `src/app/globals.css` `@theme` 里的语义色（paper/surface/ink/muted/faint/hairline/accent*/success*/danger*），禁止新引入 gray-/blue-/violet- 等原始色值类。
+- 光谱渐变（`.spectrum` / `.spectrum-text` / `.spectrum-border`）是签名元素，只用于三处：字标、composer 光晕描边、提交按钮。
+- 图标统一用 `src/components/icons.tsx` 的线性图标，禁止 emoji；DOM API 场景（contentEditable 药丸）用其中的 `KIND_SVG` 字符串。
+- 圆角：卡片/弹层 rounded-2xl，胶囊按钮 rounded-full，素材芯片 rounded-xl，composer 28px 是特例。
+- 机器数据（队列数、耗时、文件尺寸）用 `font-mono`；拉丁字标用 `.font-display`（斜体衬线）。
+
 ## 架构关键点
 
 - **任务持久层是 MySQL `generation_records` 表**，内存 Map 只持有跃任务（queued/running）；重启后从库恢复。任务状态机改动以 `src/lib/queue.ts` 为准。

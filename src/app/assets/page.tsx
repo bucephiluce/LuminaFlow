@@ -1,15 +1,24 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import type { AssetObject, UploadKind } from "@/lib/types";
 import LazyVideo from "@/components/LazyVideo";
+import {
+  AudioIcon,
+  DocIcon,
+  FolderIcon,
+  ImageIcon,
+  VideoIcon,
+} from "@/components/icons";
 
-const KIND_TABS: { value: UploadKind; label: string; icon: string }[] = [
-  { value: "image", label: "图片", icon: "🖼️" },
-  { value: "video", label: "视频", icon: "🎬" },
-  { value: "audio", label: "音频", icon: "🎵" },
-  { value: "doc", label: "文档", icon: "📄" },
-];
+const KIND_TABS: { value: UploadKind; label: string; icon: typeof ImageIcon }[] =
+  [
+    { value: "image", label: "图片", icon: ImageIcon },
+    { value: "video", label: "视频", icon: VideoIcon },
+    { value: "audio", label: "音频", icon: AudioIcon },
+    { value: "doc", label: "文档", icon: DocIcon },
+  ];
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -50,9 +59,8 @@ function AssetThumb({ asset }: { asset: AssetObject }) {
       />
     );
   }
-  return (
-    <span className="text-3xl">{asset.kind === "audio" ? "🎵" : "📄"}</span>
-  );
+  const Icon = asset.kind === "audio" ? AudioIcon : DocIcon;
+  return <Icon width={28} height={28} className="text-faint" />;
 }
 
 export default function AssetsPage() {
@@ -110,26 +118,25 @@ export default function AssetsPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <header className="sticky top-0 z-30 border-b border-gray-100 bg-white/80 backdrop-blur">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-2.5">
-          <span className="text-base font-bold tracking-tight text-gray-900">
-            资产库
-          </span>
+    <div className="min-h-screen bg-paper">
+      <header className="sticky top-0 z-30 border-b border-hairline bg-paper/80 backdrop-blur">
+        <div className="mx-auto flex h-12 max-w-5xl items-center justify-between px-6">
+          <span className="text-sm font-semibold text-ink">资产库</span>
           <div className="flex items-center gap-2">
             {/* 类型筛选 */}
-            <div className="flex rounded-full bg-gray-100 p-0.5">
+            <div className="flex rounded-full border border-hairline bg-surface p-0.5">
               {KIND_TABS.map((t) => (
                 <button
                   key={t.value}
                   onClick={() => setKind(t.value)}
-                  className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                  className={`flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition ${
                     kind === t.value
-                      ? "bg-white text-gray-900 shadow-sm"
-                      : "text-gray-500 hover:text-gray-700"
+                      ? "bg-accent-soft text-accent"
+                      : "text-muted hover:text-ink"
                   }`}
                 >
-                  {t.icon} {t.label}
+                  <t.icon width={13} height={13} />
+                  {t.label}
                 </button>
               ))}
             </div>
@@ -137,7 +144,7 @@ export default function AssetsPage() {
             <select
               value={order}
               onChange={(e) => setOrder(e.target.value as "desc" | "asc")}
-              className="rounded-full border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-600 focus:outline-none"
+              className="rounded-full border border-hairline bg-surface px-2.5 py-1 text-xs text-muted focus:border-accent focus:outline-none"
             >
               <option value="desc">最新优先</option>
               <option value="asc">最早优先</option>
@@ -146,52 +153,56 @@ export default function AssetsPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl px-4 py-6">
+      <main className="mx-auto max-w-5xl px-6 py-6">
         {loading ? (
           <div className="flex h-64 items-center justify-center">
-            <div className="h-8 w-8 animate-spin rounded-full border-2 border-gray-300 border-t-blue-500" />
+            <div className="h-8 w-8 animate-spin rounded-full border-2 border-hairline border-t-accent" />
           </div>
         ) : error ? (
           <div className="flex h-64 items-center justify-center">
-            <div className="flex w-96 flex-col items-center gap-2 rounded-2xl border border-gray-200 bg-white p-8 text-center shadow-sm">
-              <span className="text-3xl">🗂</span>
-              <p className="text-sm font-semibold text-gray-800">
+            <div className="flex w-96 flex-col items-center gap-2 rounded-2xl border border-hairline bg-surface p-8 text-center shadow-sm">
+              <FolderIcon width={32} height={32} className="text-faint" />
+              <p className="text-sm font-semibold text-ink">
                 资产库暂时不可用
               </p>
-              <p className="text-xs break-all text-gray-400">{error}</p>
-              <p className="text-xs text-gray-500">
+              <p className="text-xs break-all text-faint">{error}</p>
+              <p className="text-xs text-muted">
                 请检查 OSS bucket 名称与 AccessKey 权限，详见 README
               </p>
               <button
                 onClick={() => void load(kind)}
-                className="mt-2 rounded-full bg-black px-4 py-1.5 text-sm text-white hover:bg-gray-800"
+                className="mt-2 rounded-full bg-ink px-4 py-1.5 text-sm text-surface transition hover:bg-ink/85"
               >
                 重试
               </button>
             </div>
           </div>
         ) : objects.length === 0 ? (
-          <div className="flex h-64 flex-col items-center justify-center gap-2 text-gray-400">
-            <span className="text-4xl">🗂</span>
-            <p className="text-sm">还没有资产，去生成页上传素材吧</p>
+          <div className="flex h-64 flex-col items-center justify-center gap-3">
+            <FolderIcon width={40} height={40} className="text-hairline" />
+            <p className="text-sm text-muted">还没有资产</p>
+            <Link
+              href="/"
+              className="rounded-full border border-hairline bg-surface px-3.5 py-1.5 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
+            >
+              去生成页上传素材
+            </Link>
           </div>
         ) : (
           groupByDate(sorted).map(([date, list]) => (
             <section key={date} className="mb-6">
-              <h2 className="mb-2 text-sm font-semibold text-gray-500">
-                {date}
-              </h2>
+              <h2 className="mb-2 text-xs font-semibold text-muted">{date}</h2>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
                 {list.map((a) => (
                   <div
                     key={a.key}
-                    className="group cursor-pointer overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm transition hover:shadow-md"
+                    className="group cursor-pointer overflow-hidden rounded-2xl border border-hairline bg-surface shadow-sm transition hover:shadow-md"
                     onClick={() => setPreview(a)}
                   >
-                    <div className="relative flex aspect-square items-center justify-center bg-gray-100">
+                    <div className="relative flex aspect-square items-center justify-center bg-paper">
                       <AssetThumb asset={a} />
                       {a.generated && (
-                        <span className="absolute left-1.5 top-1.5 rounded-full bg-blue-100/90 px-1.5 py-0.5 text-[10px] font-medium text-blue-600">
+                        <span className="absolute left-1.5 top-1.5 rounded-full bg-accent-soft/90 px-1.5 py-0.5 text-[10px] font-medium text-accent">
                           生成
                         </span>
                       )}
@@ -200,16 +211,16 @@ export default function AssetsPage() {
                           e.stopPropagation();
                           void handleDelete(a);
                         }}
-                        className="absolute right-1.5 top-1.5 rounded-md bg-white/90 px-1.5 py-0.5 text-xs text-red-600 opacity-0 shadow transition group-hover:opacity-100"
+                        className="absolute right-1.5 top-1.5 rounded-md bg-surface/90 px-1.5 py-0.5 text-xs text-danger opacity-0 shadow transition group-hover:opacity-100"
                       >
                         删除
                       </button>
                     </div>
                     <div className="px-2 py-1.5">
-                      <p className="truncate text-xs text-gray-700" title={a.name}>
+                      <p className="truncate text-xs text-ink/80" title={a.name}>
                         {a.name}
                       </p>
-                      <p className="text-[10px] text-gray-400">
+                      <p className="font-mono text-[10px] text-faint">
                         {formatSize(a.size)}
                       </p>
                     </div>
@@ -236,7 +247,7 @@ export default function AssetsPage() {
               <img
                 src={preview.url}
                 alt={preview.name}
-                className="max-h-[80vh] rounded-xl object-contain"
+                className="max-h-[80vh] rounded-2xl object-contain"
               />
             )}
             {preview.kind === "video" && (
@@ -244,24 +255,31 @@ export default function AssetsPage() {
                 src={preview.url}
                 controls
                 autoPlay
-                className="max-h-[80vh] rounded-xl"
+                className="max-h-[80vh] rounded-2xl"
               />
             )}
             {preview.kind === "audio" && (
-              <div className="rounded-xl bg-white p-6">
-                <p className="mb-3 text-sm text-gray-700">🎵 {preview.name}</p>
+              <div className="rounded-2xl bg-surface p-6">
+                <p className="mb-3 flex items-center gap-2 text-sm text-ink">
+                  <AudioIcon width={16} height={16} className="text-faint" />
+                  {preview.name}
+                </p>
                 <audio src={preview.url} controls autoPlay className="w-80" />
               </div>
             )}
             {preview.kind === "doc" && (
-              <div className="rounded-xl bg-white p-6 text-center">
-                <span className="text-4xl">📄</span>
-                <p className="mt-2 text-sm text-gray-700">{preview.name}</p>
+              <div className="rounded-2xl bg-surface p-6 text-center">
+                <DocIcon
+                  width={40}
+                  height={40}
+                  className="mx-auto text-faint"
+                />
+                <p className="mt-2 text-sm text-ink">{preview.name}</p>
                 <a
                   href={preview.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="mt-3 inline-block rounded-full bg-black px-4 py-1.5 text-sm text-white"
+                  className="mt-3 inline-block rounded-full bg-ink px-4 py-1.5 text-sm text-surface transition hover:bg-ink/85"
                 >
                   打开 / 下载
                 </a>

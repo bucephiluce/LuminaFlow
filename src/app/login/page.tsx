@@ -35,19 +35,19 @@ export default function LoginPage() {
   }
 
   const inputCls =
-    "w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm text-gray-800 focus:border-violet-400 focus:outline-none";
+    "w-full rounded-xl border border-hairline bg-paper px-3 py-2.5 text-sm text-ink transition placeholder:text-faint focus:border-accent focus:bg-surface focus:outline-none";
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gray-50">
-      {/* 渐变描边卡片，与主站 composer 风格一致 */}
-      <div className="w-96 rounded-[28px] bg-gradient-to-r from-cyan-200/70 via-violet-100 to-purple-200/70 p-[1.5px] shadow-[0_8px_40px_-12px_rgba(139,92,246,0.25)]">
-        <div className="rounded-[27px] bg-white p-8">
-          <h1 className="mb-1 text-center text-2xl font-bold">
-            <span className="bg-gradient-to-r from-blue-500 to-violet-500 bg-clip-text text-transparent">
+    <div className="flex min-h-screen items-center justify-center bg-paper">
+      {/* 光谱描边卡片，与主站 composer 光晕同属签名元素 */}
+      <div className="spectrum-border w-96 rounded-[28px] p-[1.5px] shadow-[0_8px_40px_-12px_rgba(124,99,242,0.25)]">
+        <div className="rounded-[27px] bg-surface p-8">
+          <h1 className="mb-1 text-center">
+            <span className="spectrum-text font-display text-3xl">
               LuminaFlow
             </span>
           </h1>
-          <p className="mb-6 text-center text-sm text-gray-400">
+          <p className="mb-6 text-center text-sm text-faint">
             登录后开始你的视频创作
           </p>
           <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3">
@@ -66,11 +66,11 @@ export default function LoginPage() {
               autoComplete="current-password"
               className={inputCls}
             />
-            {error && <p className="text-sm text-red-600">{error}</p>}
+            {error && <p className="text-sm text-danger">{error}</p>}
             <button
               type="submit"
               disabled={loading || !username.trim() || !password}
-              className="mt-1 rounded-xl bg-black py-2.5 text-sm font-semibold text-white transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:bg-gray-300"
+              className="mt-1 rounded-xl bg-ink py-2.5 text-sm font-semibold text-surface transition hover:bg-ink/85 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {loading ? "登录中…" : "登录"}
             </button>

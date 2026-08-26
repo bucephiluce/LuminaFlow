@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { useRouter } from "next/navigation";
 import type {
   AssetObject,
   Conversation,
@@ -21,6 +21,27 @@ import {
   type ChipKind,
   type ComposerChip,
 } from "@/lib/composerStore";
+import {
+  ArrowUpIcon,
+  AudioIcon,
+  CloseIcon,
+  CollapseIcon,
+  DocIcon,
+  ExpandIcon,
+  FilmIcon,
+  FolderIcon,
+  ImageIcon,
+  InfoIcon,
+  KIND_SVG,
+  LinkIcon,
+  PaperclipIcon,
+  PlusIcon,
+  SettingsIcon,
+  SparkIcon,
+  UploadIcon,
+  VideoIcon,
+  WarningIcon,
+} from "@/components/icons";
 
 const RESOLUTIONS = ["480P", "720P", "1080P"] as const;
 const RATIOS: { value: string; label: string }[] = [
@@ -33,17 +54,15 @@ const RATIOS: { value: string; label: string }[] = [
   { value: "9:16", label: "9:16" },
 ];
 // 创作类型（目前仅视频生成，后续扩展生图等）
-const CREATION_TYPES = [
-  { value: "video", label: "视频生成", icon: "🎬" },
-] as const;
+const CREATION_TYPES = [{ value: "video", label: "视频生成" }] as const;
 const MODELS = [
   { value: "wan3.0-video", label: "Wan3.0-Video", desc: "标准版" },
   { value: "wan3.0-video-prime", label: "Wan3.0-Video-Prime", desc: "高速版" },
 ] as const;
 // 全能模式零素材提交即等价文生视频，故不再单列「文生视频」选项
-const MODES: { value: GenMode; label: string; icon: string }[] = [
-  { value: "reference", label: "全能模式", icon: "✦" },
-  { value: "frames", label: "首尾帧", icon: "🎞️" },
+const MODES: { value: GenMode; label: string }[] = [
+  { value: "reference", label: "全能模式" },
+  { value: "frames", label: "首尾帧" },
 ];
 
 /** 素材编号前缀（与 API 引用规则一致） */
@@ -53,12 +72,6 @@ const ACCEPT: Record<UploadKind, string> = {
   audio: ".wav,.mp3",
   video: ".mp4,.mov",
   doc: ".docx,.doc,.xlsx,.xls,.pptx,.ppt,.pdf,.txt,.key,.pages,.numbers,.md",
-};
-const KIND_ICON: Record<UploadKind, string> = {
-  image: "🖼️",
-  video: "🎬",
-  audio: "🎵",
-  doc: "📄",
 };
 
 const STATUS_TEXT: Record<GenerationTask["status"], string> = {
@@ -84,9 +97,9 @@ const MODE_LABEL: Record<GenMode, string> = {
   reference: "全能模式",
 };
 
-/** 全站胶囊按钮统一配色：默认淡蓝底蓝字，hover 淡橙底橙字 */
+/** 全站胶囊按钮统一配色：hairline 描边，hover 转流光紫 */
 const pillCls =
-  "inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-1.5 text-sm text-blue-600 transition hover:bg-orange-50 hover:text-orange-600";
+  "inline-flex items-center gap-1.5 rounded-full border border-hairline bg-surface px-3 py-1.5 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent";
 
 /** composer 中的一枚素材芯片（定义在 composerStore，供快照复用） */
 type Chip = ComposerChip;
@@ -142,13 +155,13 @@ function RatioIcon({ ratio }: { ratio: string }) {
   );
 }
 
-/** 蓝橙渐变虚线分隔（参数模块之间用） */
+/** 单紫色渐变虚线分隔（参数模块之间用） */
 function GradientDash() {
   return (
     <div
       className="mb-4 h-px w-full"
       style={{
-        background: "linear-gradient(to right, #93c5fd, #fdba74)",
+        background: "linear-gradient(to right, #d9d2fb, #b7a7f7)",
         WebkitMaskImage:
           "repeating-linear-gradient(to right, black 0 6px, transparent 6px 11px)",
         maskImage:
@@ -161,16 +174,16 @@ function GradientDash() {
 function StatusBadge({ status }: { status: GenerationTask["status"] }) {
   const color =
     status === "succeeded"
-      ? "bg-green-100 text-green-700"
+      ? "bg-success-soft text-success"
       : status === "failed"
-        ? "bg-red-100 text-red-700"
-        : "bg-blue-100 text-blue-700";
+        ? "bg-danger-soft text-danger"
+        : "bg-accent-soft text-accent";
   return (
     <span
       className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${color}`}
     >
       {(status === "queued" || status === "running") && (
-        <span className="h-2 w-2 animate-ping rounded-full bg-blue-500" />
+        <span className="h-2 w-2 animate-ping rounded-full bg-accent" />
       )}
       {STATUS_TEXT[status]}
     </span>
@@ -244,20 +257,21 @@ function MediaThumbs({ media }: { media: MediaRef[] }) {
           m.type === "first_frame" ||
           m.type === "last_frame" ||
           m.type === "reference_image";
-        const icon =
+        // 非图片素材按类型渲染线性图标
+        const ThumbIcon =
           m.type === "reference_video"
-            ? "🎬"
+            ? VideoIcon
             : m.type === "reference_audio"
-              ? "🎵"
+              ? AudioIcon
               : m.type === "file"
-                ? "📄"
+                ? DocIcon
                 : m.type === "link"
-                  ? "🔗"
-                  : "🖼️";
+                  ? LinkIcon
+                  : ImageIcon;
         return (
           <span
             key={m.key ?? m.url ?? i}
-            className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-md border border-gray-200 bg-gray-50 text-sm"
+            className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-md border border-hairline bg-paper text-sm"
             title={m.key ?? m.url}
           >
             {isImage && m.key && urls[m.key] ? (
@@ -268,7 +282,7 @@ function MediaThumbs({ media }: { media: MediaRef[] }) {
                 className="h-full w-full object-cover"
               />
             ) : (
-              icon
+              <ThumbIcon width={16} height={16} className="text-faint" />
             )}
           </span>
         );
@@ -277,9 +291,9 @@ function MediaThumbs({ media }: { media: MediaRef[] }) {
   );
 }
 
-/** prompt 文本渲染：引用标记显示为紫色药丸样式小标签（纯文本，无悬停预览） */
+/** prompt 文本渲染：引用标记显示为流光紫药丸样式小标签（纯文本，无悬停预览） */
 function PromptText({ text }: { text?: string }) {
-  if (!text) return <span className="text-gray-400">（无提示词）</span>;
+  if (!text) return <span className="text-faint">（无提示词）</span>;
   const parts: React.ReactNode[] = [];
   const re = /(图\d+|视频\d+|音频\d+)/g;
   let last = 0;
@@ -289,7 +303,7 @@ function PromptText({ text }: { text?: string }) {
     parts.push(
       <span
         key={m.index}
-        className="mx-0.5 rounded bg-violet-50 px-1 py-0.5 text-[0.85em] font-medium text-violet-600"
+        className="mx-0.5 rounded bg-accent-soft px-1 py-0.5 text-[0.85em] font-medium text-accent"
       >
         {m[0]}
       </span>
@@ -358,7 +372,7 @@ function TaskCard({
   const infoRows = buildInfoRows(task);
 
   return (
-    <div className="group flex flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm transition hover:shadow-md">
+    <div className="group flex flex-col overflow-hidden rounded-2xl border border-hairline bg-surface shadow-sm transition hover:shadow-md">
       {/* 上部：左素材缩略图行 + 右 prompt（最多 2 行截断） */}
       <div className="flex gap-2.5 p-3 pb-0">
         {p.media.length > 0 && (
@@ -367,20 +381,20 @@ function TaskCard({
           </div>
         )}
         <p
-          className="line-clamp-2 flex-1 whitespace-pre-wrap break-words text-sm leading-6 text-gray-800"
+          className="line-clamp-2 flex-1 whitespace-pre-wrap break-words text-sm leading-6 text-ink"
           title={p.prompt}
         >
           <PromptText text={p.prompt} />
         </p>
       </div>
-      {/* meta 行：模型 | 时长 | 比例 | 分辨率 | 详细信息 ⓘ */}
-      <div className="flex items-center gap-1 px-3 py-1.5 text-xs text-gray-400">
+      {/* meta 行：模型 · 时长 · 比例 · 分辨率 · 详细信息 */}
+      <div className="flex items-center gap-1 px-3 py-1.5 text-xs text-faint">
         <span>{MODELS.find((m) => m.value === p.model)?.label ?? p.model}</span>
-        <span>|</span>
+        <span className="text-faint/60">·</span>
         <span>{p.duration === -1 ? "智能时长" : `${p.duration}s`}</span>
-        <span>|</span>
+        <span className="text-faint/60">·</span>
         <span>{RATIOS.find((r) => r.value === p.ratio)?.label ?? p.ratio}</span>
-        <span>|</span>
+        <span className="text-faint/60">·</span>
         <span>{p.resolution}</span>
         <button
           onMouseEnter={(e) => {
@@ -391,9 +405,10 @@ function TaskCard({
             });
           }}
           onMouseLeave={() => setInfoPos(null)}
-          className="ml-auto flex items-center gap-1 rounded-full px-1.5 py-0.5 transition hover:bg-blue-50 hover:text-blue-600"
+          className="ml-auto flex items-center gap-1 rounded-full px-1.5 py-0.5 transition hover:bg-accent-soft hover:text-accent"
         >
-          详细信息 ⓘ
+          详细信息
+          <InfoIcon width={12} height={12} />
         </button>
         {infoPos &&
           createPortal(
@@ -404,12 +419,12 @@ function TaskCard({
                 bottom: infoPos.bottom,
                 zIndex: 100,
               }}
-              className="pointer-events-none w-64 rounded-xl border border-gray-200 bg-white p-3 shadow-xl"
+              className="pointer-events-none w-64 rounded-2xl border border-hairline bg-surface p-3 shadow-xl"
             >
               {infoRows.map(([k, v]) => (
                 <div key={k} className="flex gap-2 py-0.5 text-xs">
-                  <span className="w-16 shrink-0 text-gray-400">{k}</span>
-                  <span className="break-all text-gray-700">{v}</span>
+                  <span className="w-16 shrink-0 text-faint">{k}</span>
+                  <span className="break-all text-muted">{v}</span>
                 </div>
               ))}
             </div>,
@@ -419,7 +434,7 @@ function TaskCard({
 
       {/* 下部：生成结果区（成功视频可点击打开详情弹窗） */}
       <div
-        className={`relative w-full ${ratioClass} max-h-72 bg-gray-100 flex items-center justify-center ${
+        className={`relative w-full ${ratioClass} max-h-72 bg-paper flex items-center justify-center ${
           task.status === "succeeded" && task.videoPath
             ? "cursor-pointer"
             : ""
@@ -441,15 +456,15 @@ function TaskCard({
           />
         ) : task.status === "failed" ? (
           <div className="flex flex-col items-center gap-2 p-4 text-center">
-            <span className="text-2xl">⚠️</span>
-            <span className="text-sm text-red-600 break-all">
+            <WarningIcon width={24} height={24} className="text-danger" />
+            <span className="text-sm text-danger break-all">
               {task.error ?? "生成失败"}
             </span>
           </div>
         ) : (
           <div className="flex flex-col items-center gap-3">
-            <div className="h-8 w-8 animate-spin rounded-full border-2 border-gray-300 border-t-blue-500" />
-            <span className="text-sm text-gray-500">
+            <div className="h-8 w-8 animate-spin rounded-full border-2 border-faint border-t-accent" />
+            <span className="text-sm text-muted">
               {STATUS_TEXT[task.status]}…
             </span>
           </div>
@@ -469,7 +484,7 @@ function TaskCard({
         <StatusBadge status={task.status} />
         {task.status === "succeeded" && (
           <span
-            className="text-xs text-gray-400"
+            className="font-mono text-xs text-faint"
             title={`开始于 ${new Date(task.createdAt).toLocaleString()}`}
           >
             耗时 {formatElapsed(task.updatedAt - task.createdAt)}
@@ -488,7 +503,7 @@ function TaskCard({
           <button
             onClick={() => onDelete(task.id)}
             title="删除任务"
-            className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2.5 py-1.5 text-xs text-red-600 transition hover:bg-red-100"
+            className="inline-flex items-center gap-1 rounded-full bg-danger-soft px-2.5 py-1.5 text-xs text-danger transition hover:bg-danger hover:text-white"
           >
             删除
           </button>
@@ -503,14 +518,15 @@ function ChipThumb({ chip }: { chip: Chip }) {
   if (chip.status === "uploading") {
     return (
       <div className="flex h-full w-full items-center justify-center">
-        <div className="h-4 w-4 animate-spin rounded-full border-2 border-gray-300 border-t-blue-500" />
+        <div className="h-4 w-4 animate-spin rounded-full border-2 border-faint border-t-accent" />
       </div>
     );
   }
   if (chip.status === "error") {
+    // 悬停显示失败原因
     return (
-      <span className="text-lg" title={chip.error}>
-        ⚠️
+      <span title={chip.error}>
+        <WarningIcon width={20} height={20} className="text-danger" />
       </span>
     );
   }
@@ -524,43 +540,48 @@ function ChipThumb({ chip }: { chip: Chip }) {
       />
     );
   }
-  return (
-    <span className="text-lg">
-      {chip.kind === "link" ? "🔗" : KIND_ICON[chip.kind]}
-    </span>
-  );
+  // 链接用 LinkIcon，其余按素材类型取对应线性图标
+  const KindIcon =
+    chip.kind === "link"
+      ? LinkIcon
+      : (
+          {
+            image: ImageIcon,
+            video: VideoIcon,
+            audio: AudioIcon,
+            doc: DocIcon,
+          } as const
+        )[chip.kind];
+  return <KindIcon width={20} height={20} className="text-faint" />;
 }
 
 let chipSeq = 0;
 
 /** 药丸节点的基础 class（内嵌于 contentEditable，contenteditable=false） */
 const PILL_CLS =
-  "mx-[0.2em] inline-flex h-[1.5em] items-center gap-[0.25em] whitespace-nowrap rounded-md border border-violet-200 bg-violet-50 px-[0.15em] align-[-0.3em]";
+  "mx-[0.2em] inline-flex h-[1.5em] items-center gap-[0.25em] whitespace-nowrap rounded-md border border-accent/25 bg-accent-soft px-[0.15em] align-[-0.3em]";
 
-/** 用 DOM API 填充电丸内容（缩略图 + 紫色编号文字），供创建与刷新复用 */
+/** 用 DOM API 填充药丸内容（缩略图 + 流光紫编号文字），供创建与刷新复用 */
 function updatePillContent(el: HTMLElement, chip: Chip, label: string) {
   el.textContent = "";
   const thumb = document.createElement("span");
   thumb.className =
-    "inline-block h-[1.2em] w-[1.2em] shrink-0 overflow-hidden rounded border border-gray-200 bg-gray-100 text-center text-[0.9em] leading-[1.2em]";
+    "inline-block h-[1.2em] w-[1.2em] shrink-0 overflow-hidden rounded border border-hairline bg-paper text-center text-[0.9em] leading-[1.2em] text-faint";
   if (chip.kind === "image" && chip.record) {
     const img = document.createElement("img");
     img.src = chip.record.url;
     img.alt = label;
     img.className = "h-full w-full object-cover";
     thumb.appendChild(img);
+  } else if (chip.status === "uploading") {
+    // 上传中：小加载圈（DOM 场景无法用 React 组件）
+    thumb.innerHTML =
+      '<span class="inline-block h-[0.9em] w-[0.9em] animate-spin rounded-full border border-faint border-t-accent"></span>';
   } else {
-    thumb.textContent =
-      chip.status === "uploading"
-        ? "⏳"
-        : chip.kind === "video"
-          ? "🎬"
-          : chip.kind === "audio"
-            ? "🎵"
-            : "🖼️";
+    thumb.innerHTML = KIND_SVG[chip.kind] ?? KIND_SVG.image;
   }
   const text = document.createElement("span");
-  text.className = "text-[0.92em] font-medium leading-none text-violet-600";
+  text.className = "text-[0.92em] font-medium leading-none text-accent";
   text.textContent = label;
   el.append(thumb, text);
 }
@@ -592,7 +613,7 @@ function PillPreview({
       style={{ position: "fixed", left, bottom: anchor.bottom, zIndex: 100 }}
       className="pointer-events-none block w-52"
     >
-      <span className="block overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl">
+      <span className="block overflow-hidden rounded-2xl border border-hairline bg-surface shadow-xl">
         {chip.kind === "image" && chip.record ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
@@ -609,10 +630,14 @@ function PillPreview({
           />
         ) : (
           <span className="flex flex-col items-center gap-1 p-4">
-            <span className="text-3xl">
-              {chip.kind === "audio" ? "🎵" : "🎬"}
+            <span className="text-faint">
+              {chip.kind === "audio" ? (
+                <AudioIcon width={28} height={28} />
+              ) : (
+                <VideoIcon width={28} height={28} />
+              )}
             </span>
-            <span className="w-full truncate text-center text-xs text-gray-500">
+            <span className="w-full truncate text-center text-xs text-muted">
               {chip.record?.name ?? label}
             </span>
           </span>
@@ -652,7 +677,7 @@ function DurationSlider({
       {/* 轨道 */}
       <div
         ref={trackRef}
-        className="relative h-2 w-64 cursor-pointer rounded-full bg-gray-200"
+        className="relative h-2 w-64 cursor-pointer rounded-full bg-hairline"
         onPointerDown={(e) => {
           if (disabled) return;
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -664,11 +689,11 @@ function DurationSlider({
         }}
       >
         <div
-          className="absolute left-0 top-0 h-full rounded-full bg-gradient-to-r from-cyan-400 to-violet-500"
+          className="absolute left-0 top-0 h-full rounded-full bg-gradient-to-r from-accent/50 to-accent"
           style={{ width: `${pct}%` }}
         />
         <div
-          className="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-violet-500 shadow"
+          className="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-surface bg-accent shadow"
           style={{ left: `${pct}%` }}
         />
       </div>
@@ -684,10 +709,10 @@ function DurationSlider({
               onClick={() => onChange(Math.max(MIN, t))}
               className={`absolute -translate-x-1/2 rounded px-0.5 transition ${
                 tickDisabled
-                  ? "cursor-not-allowed text-gray-300"
+                  ? "cursor-not-allowed text-faint/40"
                   : Math.abs(value - t) < 1
-                    ? "cursor-pointer font-semibold text-violet-600"
-                    : "cursor-pointer text-gray-400 hover:text-violet-500"
+                    ? "cursor-pointer font-semibold text-accent"
+                    : "cursor-pointer text-faint hover:text-accent"
               }`}
               style={{ left: `${(t / MAX) * 100}%` }}
             >
@@ -701,7 +726,6 @@ function DurationSlider({
 }
 
 export default function Home() {
-  const router = useRouter();
   const [tasks, setTasks] = useState<GenerationTask[]>([]);
   const [stats, setStats] = useState<QueueStats>({
     running: 0,
@@ -951,11 +975,6 @@ export default function Home() {
     if (!window.confirm("确定删除该对话及其全部生成记录吗？")) return;
     await fetch(`/api/conversations/${id}`, { method: "DELETE" });
     await refreshConversations();
-  }
-
-  async function handleLogout() {
-    await fetch("/api/auth/logout", { method: "POST" });
-    router.push("/login");
   }
 
   // 各类素材用量（驱动上传菜单「剩余x/y」）
@@ -1648,7 +1667,7 @@ export default function Home() {
     disabled,
     onClick,
   }: {
-    icon: string;
+    icon: ReactNode;
     label: string;
     used?: number;
     limit?: number;
@@ -1661,19 +1680,19 @@ export default function Home() {
       <button
         disabled={disabled || full}
         onClick={onClick}
-        className="flex w-full items-start gap-2.5 px-3 py-2 text-left transition hover:bg-orange-50 disabled:cursor-not-allowed disabled:opacity-40"
+        className="flex w-full items-start gap-2.5 px-3 py-2 text-left transition hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-40"
       >
-        <span className="mt-0.5 text-base">{icon}</span>
+        <span className="mt-0.5 text-faint">{icon}</span>
         <span className="flex-1">
           <span className="flex items-center justify-between">
-            <span className="text-sm text-gray-800">{label}</span>
+            <span className="text-sm text-ink">{label}</span>
             {used !== undefined && limit !== undefined && (
-              <span className="text-xs text-gray-400">
+              <span className="text-xs text-faint">
                 剩余{limit - used}/{limit}
               </span>
             )}
           </span>
-          <span className="block text-xs text-gray-400">{desc}</span>
+          <span className="block text-xs text-faint">{desc}</span>
         </span>
       </button>
     );
@@ -1681,16 +1700,16 @@ export default function Home() {
 
   /** 「参考媒体」菜单：混选上传 + 从资产库选择 */
   const mediaMenu = (
-    <div className="w-72 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl animate-pop">
+    <div className="w-72 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop">
       <MenuItem
-        icon="🖼️"
+        icon={<UploadIcon width={16} height={16} />}
         label="上传图片/视频/音频"
         desc={`可多选混选 · 图${10 - imgUsed}/10 · 视频${5 - vidUsed}/5 · 音频${5 - audUsed}/5`}
         onClick={() => pickFile({ target: "reference", kind: "mixed" })}
       />
-      <div className="mx-2 my-1 border-t border-gray-100" />
+      <div className="mx-2 my-1 border-t border-hairline" />
       <MenuItem
-        icon="🗂"
+        icon={<FolderIcon width={16} height={16} />}
         label="从资产库选择"
         desc="复用已上传的图片/视频/音频"
         onClick={() => openPicker(["image", "video", "audio"], "reference")}
@@ -1700,9 +1719,9 @@ export default function Home() {
 
   /** 「文件/链接」菜单：文档/网页链接（互斥）+ 从资产库选择 */
   const fileMenu = (
-    <div className="w-72 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl animate-pop">
+    <div className="w-72 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop">
       <MenuItem
-        icon="📄"
+        icon={<DocIcon width={16} height={16} />}
         label="上传文档"
         used={docUsed}
         limit={1}
@@ -1711,7 +1730,7 @@ export default function Home() {
         onClick={() => pickFile({ target: "reference", kind: "doc" })}
       />
       <MenuItem
-        icon="🔗"
+        icon={<LinkIcon width={16} height={16} />}
         label="添加网页链接"
         used={linkUsed}
         limit={1}
@@ -1719,9 +1738,9 @@ export default function Home() {
         disabled={docUsed > 0}
         onClick={() => setOpenPop("link")}
       />
-      <div className="mx-2 my-1 border-t border-gray-100" />
+      <div className="mx-2 my-1 border-t border-hairline" />
       <MenuItem
-        icon="🗂"
+        icon={<FolderIcon width={16} height={16} />}
         label="从资产库选择"
         desc="复用已上传的文档"
         disabled={linkUsed > 0}
@@ -1732,46 +1751,52 @@ export default function Home() {
 
   return (
     <div
-      className={`min-h-screen bg-gray-50 transition-[padding] ${
+      className={`min-h-screen bg-paper transition-[padding] ${
         convPanelOpen ? "pl-56" : ""
       }`}
     >
       {/* 左侧二级对话栏（生成页专用，可收起） */}
       {convPanelOpen ? (
-        <aside className="fixed left-16 top-0 z-20 flex h-full w-56 flex-col border-r border-gray-100 bg-white pt-14">
-          <div className="flex items-center justify-between px-3 py-2">
-            <span className="text-sm font-semibold text-gray-800">开启创作</span>
+        <aside className="fixed left-16 top-0 z-20 flex h-full w-56 flex-col border-r border-hairline bg-surface">
+          <div className="flex items-center justify-between px-4 pb-1 pt-4">
+            <span className="text-sm font-semibold text-ink">开启创作</span>
             <button
               onClick={() => setConvPanelOpen(false)}
               title="收起"
-              className="rounded-md px-1.5 py-0.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-faint transition hover:bg-paper hover:text-muted"
             >
-              «
+              <CollapseIcon width={14} height={14} />
             </button>
           </div>
           <button
             onClick={() => void createConversation()}
-            className="mx-3 mb-2 rounded-xl bg-black py-2 text-sm text-white transition hover:bg-gray-800"
+            className="mx-3 mb-2 flex items-center justify-center gap-1.5 rounded-xl bg-ink py-2 text-sm text-surface transition hover:bg-ink/85"
           >
-            ＋ 新对话
+            <PlusIcon width={14} height={14} /> 新对话
           </button>
           <div className="flex-1 overflow-y-auto px-2 pb-2">
-            <p className="px-1 py-1 text-xs text-gray-400">最近</p>
+            <p className="px-2 py-1 text-[11px] font-medium uppercase tracking-wider text-faint">最近</p>
             {conversations.map((c) => (
               <div
                 key={c.id}
                 onClick={() => setCurrentConvId(c.id)}
-                className={`group mb-1 flex cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 transition ${
+                className={`group mb-1 flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 transition ${
                   currentConvId === c.id
-                    ? "bg-gray-100"
-                    : "hover:bg-gray-50"
+                    ? "bg-accent-soft"
+                    : "hover:bg-paper"
                 }`}
               >
                 {/* 封面：视频用 video 抓首帧；无封面或加载失败显示默认图 */}
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-100 text-sm">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-paper text-sm">
                   <CoverThumb url={c.coverUrl} />
                 </span>
-                <span className="flex-1 truncate text-sm text-gray-700">
+                <span
+                  className={`flex-1 truncate text-sm ${
+                    currentConvId === c.id
+                      ? "font-medium text-ink"
+                      : "text-muted"
+                  }`}
+                >
                   {c.title}
                 </span>
                 <button
@@ -1780,52 +1805,47 @@ export default function Home() {
                     void deleteConversation(c.id);
                   }}
                   title="删除对话"
-                  className="hidden shrink-0 text-xs text-gray-400 hover:text-red-500 group-hover:block"
+                  className="hidden shrink-0 text-faint transition hover:text-danger group-hover:block"
                 >
-                  ✕
+                  <CloseIcon width={12} height={12} />
                 </button>
               </div>
             ))}
           </div>
-          <button
-            onClick={() => void handleLogout()}
-            className="m-3 rounded-xl border border-gray-200 py-1.5 text-xs text-gray-500 transition hover:bg-gray-50"
-          >
-            退出登录
-          </button>
         </aside>
       ) : (
         /* 收起后留一个展开按钮 */
         <button
           onClick={() => setConvPanelOpen(true)}
           title="展开对话栏"
-          className="fixed left-20 top-16 z-20 rounded-lg border border-gray-200 bg-white px-1.5 py-1 text-xs text-gray-400 shadow-sm hover:text-gray-600"
+          className="fixed left-[4.75rem] top-2.5 z-20 flex h-7 w-7 items-center justify-center rounded-lg border border-hairline bg-surface text-faint shadow-sm transition hover:text-accent"
         >
-          »
+          <ExpandIcon width={14} height={14} />
         </button>
       )}
       {/* 顶部细 header */}
-      <header className="sticky top-0 z-30 border-b border-gray-100 bg-white/80 backdrop-blur">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-2.5">
-          <span className="text-base font-bold tracking-tight text-gray-900">
-            LuminaFlow
-          </span>
-          <span className="text-xs text-gray-400">
-            运行中 {stats.running}/{stats.maxConcurrency} · 排队 {stats.queued}
+      <header className="sticky top-0 z-30 border-b border-hairline bg-paper/80 backdrop-blur">
+        <div className="mx-auto flex h-12 max-w-5xl items-center justify-between px-6">
+          <span className="spectrum-text font-display select-none text-lg">LuminaFlow</span>
+          <span className="flex items-center gap-2 font-mono text-xs text-muted">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-success" />
+            运行 {stats.running}/{stats.maxConcurrency} · 排队 {stats.queued}
           </span>
         </div>
       </header>
 
-      <main className="mx-auto w-4/5 min-w-[720px] px-4">
-        {/* hero 区 */}
-        <div className="mt-14 mb-8 text-center">
-          <h1 className="text-3xl font-bold text-gray-900">
-            <span className="bg-gradient-to-r from-blue-500 to-violet-500 bg-clip-text text-transparent">
-              LuminaFlow，让我们一起慢慢发光！
-            </span>
+      {/* hero 区（非 main：页面唯一的 main 是底部生成历史） */}
+      <div className="mx-auto w-full max-w-5xl px-6">
+        <div className="mb-8 mt-10">
+          <p className="font-mono text-[11px] uppercase tracking-[0.3em] text-faint">
+            Wan 3.0 · AI 视频工作台
+          </p>
+          <h1 className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <span className="spectrum-text font-display text-4xl leading-none">LuminaFlow</span>
+            <span className="text-sm text-muted">让我们一起，慢慢发光</span>
           </h1>
         </div>
-      </main>
+      </div>
 
       {/* composer 固定在视口底部（带透明→背景色渐变衬底，宽度与主列一致） */}
       {/* 外层与衬底 pointer-events-none：否则覆盖在历史卡片上方会拦截卡片点击；仅卡片本体可交互 */}
@@ -1834,10 +1854,10 @@ export default function Home() {
           convPanelOpen ? "left-72" : "left-16"
         }`}
       >
-        <div className="pointer-events-none mx-auto w-4/5 min-w-[720px] bg-gradient-to-t from-gray-50 via-gray-50/95 to-transparent px-4 pb-4 pt-12">
-        {/* composer 大圆角卡片（渐变描边光晕） */}
-        <div className="pointer-events-auto rounded-[28px] bg-gradient-to-r from-cyan-200/70 via-violet-100 to-purple-200/70 p-[1.5px] shadow-[0_8px_40px_-12px_rgba(139,92,246,0.25)] transition-shadow duration-200 focus-within:shadow-[0_10px_48px_-8px_rgba(139,92,246,0.5)]">
-          <div className="rounded-[27px] bg-white p-4">
+        <div className="pointer-events-none mx-auto w-full max-w-5xl bg-gradient-to-t from-paper via-paper/95 to-transparent px-6 pb-4 pt-12">
+        {/* composer 大圆角卡片（光谱渐变描边光晕） */}
+        <div className="pointer-events-auto rounded-[28px] spectrum-border p-[1.5px] shadow-[0_8px_40px_-12px_rgba(124,99,242,0.25)] transition-shadow duration-200 focus-within:shadow-[0_10px_48px_-8px_rgba(124,99,242,0.5)]">
+          <div className="rounded-[27px] bg-surface p-4">
             {/* 素材区：全能模式双 tab 芯片 + 已上传素材 */}
             {mode === "reference" && (
               <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -1846,9 +1866,9 @@ export default function Home() {
                     onClick={() =>
                       setOpenPop(openPop === "uploadMedia" ? null : "uploadMedia")
                     }
-                    className="flex h-14 items-center gap-1.5 rounded-xl bg-blue-50 px-4 text-sm text-blue-600 transition hover:bg-orange-50 hover:text-orange-600"
+                    className="flex h-14 items-center gap-2 rounded-2xl border border-dashed border-hairline bg-surface px-4 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
                   >
-                    <span className="text-base leading-none">＋</span> 参考媒体
+                    <PlusIcon width={16} height={16} /> 参考媒体
                   </button>
                   {openPop === "uploadMedia" && (
                     <div className="absolute left-0 top-full z-40 mt-2">
@@ -1861,9 +1881,9 @@ export default function Home() {
                     onClick={() =>
                       setOpenPop(openPop === "uploadFile" ? null : "uploadFile")
                     }
-                    className="flex h-14 items-center gap-1.5 rounded-xl bg-blue-50 px-4 text-sm text-blue-600 transition hover:bg-orange-50 hover:text-orange-600"
+                    className="flex h-14 items-center gap-2 rounded-2xl border border-dashed border-hairline bg-surface px-4 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
                   >
-                    <span className="text-base leading-none">📎</span> 文件/链接
+                    <PaperclipIcon width={16} height={16} /> 文件/链接
                   </button>
                   {openPop === "uploadFile" && (
                     <div className="absolute left-0 top-full z-40 mt-2">
@@ -1877,29 +1897,29 @@ export default function Home() {
                   return (
                     <div
                       key={chip.key}
-                      className={`relative flex h-14 items-center justify-center overflow-hidden rounded-lg border border-gray-200 bg-gray-50 animate-pop ${
+                      className={`relative flex h-14 items-center justify-center overflow-hidden rounded-xl border border-hairline bg-paper animate-pop ${
                         wide ? "w-32 gap-1.5 px-2" : "w-14"
                       }`}
                       title={chip.record?.name ?? chip.linkUrl ?? chip.error}
                     >
                       <ChipThumb chip={chip} />
                       {wide && (
-                        <span className="truncate text-[10px] text-gray-500">
+                        <span className="truncate text-[10px] text-muted">
                           {chip.kind === "doc"
                             ? (chip.record?.name ?? "上传中…")
                             : linkDomain(chip.linkUrl ?? "")}
                         </span>
                       )}
                       {label && (
-                        <span className="absolute bottom-0 left-0 rounded-tr-md bg-black/60 px-1 text-[10px] text-white">
+                        <span className="absolute bottom-0 left-0 rounded-tr-md bg-ink/60 px-1 text-[10px] text-white">
                           {label}
                         </span>
                       )}
                       <button
                         onClick={() => removeRefChip(chip.key)}
-                        className="absolute right-0 top-0 rounded-bl-md bg-black/60 px-1 text-[10px] text-white hover:bg-black/80"
+                        className="absolute right-0 top-0 rounded-bl-md bg-ink/60 px-1 py-0.5 text-white hover:bg-ink/80"
                       >
-                        ✕
+                        <CloseIcon width={10} height={10} />
                       </button>
                     </div>
                   );
@@ -1919,10 +1939,10 @@ export default function Home() {
                   return (
                     <div
                       key={target}
-                      data-pop className="relative flex h-20 w-32 items-center justify-center rounded-xl border border-gray-200 bg-gray-50"
+                      data-pop className="relative flex h-20 w-32 items-center justify-center rounded-2xl border border-hairline bg-paper"
                     >
                       {chip ? (
-                        <div className="absolute inset-0 overflow-hidden rounded-xl">
+                        <div className="absolute inset-0 overflow-hidden rounded-2xl">
                           <ChipThumb chip={chip} />
                           <button
                             onClick={() =>
@@ -1930,9 +1950,9 @@ export default function Home() {
                                 ? setFirstFrame(null)
                                 : setLastFrame(null)
                             }
-                            className="absolute right-0 top-0 z-10 rounded-bl-md bg-black/60 px-1 text-[10px] text-white hover:bg-black/80"
+                            className="absolute right-0 top-0 z-10 rounded-bl-md bg-ink/60 px-1 py-0.5 text-white hover:bg-ink/80"
                           >
-                            ✕
+                            <CloseIcon width={10} height={10} />
                           </button>
                         </div>
                       ) : (
@@ -1941,24 +1961,24 @@ export default function Home() {
                             onClick={() =>
                               setOpenPop(openPop === pop ? null : pop)
                             }
-                            className="flex h-full w-full flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-gray-300 text-gray-400 hover:border-gray-400 hover:text-gray-600"
+                            className="flex h-full w-full flex-col items-center justify-center gap-1 rounded-2xl border border-dashed border-hairline text-faint hover:border-accent/60 hover:text-accent"
                           >
-                            <span className="text-lg leading-none">+</span>
+                            <PlusIcon width={18} height={18} />
                             <span className="text-xs">
                               {label}
                               {required ? "（必选）" : "（可选）"}
                             </span>
                           </button>
                           {openPop === pop && (
-                            <div className="absolute left-0 top-full z-40 mt-2 w-44 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl animate-pop">
+                            <div className="absolute left-0 top-full z-40 mt-2 w-44 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop">
                               <MenuItem
-                                icon="📤"
+                                icon={<UploadIcon width={16} height={16} />}
                                 label="本地上传"
                                 desc="上传一张新图片"
                                 onClick={() => pickFile({ target })}
                               />
                               <MenuItem
-                                icon="🗂"
+                                icon={<FolderIcon width={16} height={16} />}
                                 label="从资产库选择"
                                 desc="复用已上传的图片"
                                 onClick={() => openPicker(["image"], target)}
@@ -1983,7 +2003,7 @@ export default function Home() {
                   ? "输入你的视频创作想法，可用「图1」「视频1」「音频1」引用素材"
                   : "输入你的内容…"
               }
-              className="h-[11.5rem] max-h-[11.5rem] w-full overflow-y-auto whitespace-pre-wrap break-words px-1 py-2 text-[15px] leading-6 text-gray-800 focus:outline-none"
+              className="h-[11.5rem] max-h-[11.5rem] w-full overflow-y-auto whitespace-pre-wrap break-words px-1 py-2 text-[15px] leading-6 text-ink focus:outline-none"
               onInput={() => {
                 // 键入 @ 后的首个 input：记录 @ 字符位置（供确认时替换）
                 if (atPendingRef.current) {
@@ -2101,12 +2121,12 @@ export default function Home() {
                   }
                   className={toolBtn}
                 >
-                  <span>{currentCreationType.icon}</span>
+                  <VideoIcon width={14} height={14} />
                   {currentCreationType.label}
-                  <span className="text-xs text-gray-400">▾</span>
+                  <span className="text-xs text-faint">▾</span>
                 </button>
                 {openPop === "creationType" && (
-                  <div className="absolute bottom-full left-0 z-40 mb-2 w-40 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl animate-pop">
+                  <div className="absolute bottom-full left-0 z-40 mb-2 w-40 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop">
                     {CREATION_TYPES.map((c) => (
                       <button
                         key={c.value}
@@ -2114,12 +2134,12 @@ export default function Home() {
                           setCreationType(c.value);
                           setOpenPop(null);
                         }}
-                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50"
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-muted hover:bg-paper"
                       >
-                        <span>{c.icon}</span>
+                        <VideoIcon width={14} height={14} />
                         {c.label}
                         {creationType === c.value && (
-                          <span className="ml-auto text-violet-500">✓</span>
+                          <span className="ml-auto text-accent">✓</span>
                         )}
                       </button>
                     ))}
@@ -2133,12 +2153,12 @@ export default function Home() {
                   onClick={() => setOpenPop(openPop === "model" ? null : "model")}
                   className={toolBtn}
                 >
-                  <span className="text-violet-500">✦</span>
+                  <SparkIcon width={13} height={13} className="text-accent" />
                   {currentModel.label}
-                  <span className="text-xs text-gray-400">▾</span>
+                  <span className="text-xs text-faint">▾</span>
                 </button>
                 {openPop === "model" && (
-                  <div className="absolute bottom-full left-0 z-40 mb-2 w-56 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl animate-pop">
+                  <div className="absolute bottom-full left-0 z-40 mb-2 w-56 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop">
                     {MODELS.map((m) => (
                       <button
                         key={m.value}
@@ -2146,18 +2166,18 @@ export default function Home() {
                           setModel(m.value);
                           setOpenPop(null);
                         }}
-                        className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-gray-50"
+                        className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-paper"
                       >
                         <span>
-                          <span className="block text-sm text-gray-800">
+                          <span className="block text-sm text-ink">
                             {m.label}
                           </span>
-                          <span className="block text-xs text-gray-400">
+                          <span className="block text-xs text-faint">
                             {m.desc}
                           </span>
                         </span>
                         {model === m.value && (
-                          <span className="text-violet-500">✓</span>
+                          <span className="text-accent">✓</span>
                         )}
                       </button>
                     ))}
@@ -2171,22 +2191,30 @@ export default function Home() {
                   onClick={() => setOpenPop(openPop === "mode" ? null : "mode")}
                   className={toolBtn}
                 >
-                  <span>{currentMode.icon}</span>
+                  {mode === "frames" ? (
+                    <FilmIcon width={14} height={14} />
+                  ) : (
+                    <SparkIcon width={14} height={14} />
+                  )}
                   {currentMode.label}
-                  <span className="text-xs text-gray-400">▾</span>
+                  <span className="text-xs text-faint">▾</span>
                 </button>
                 {openPop === "mode" && (
-                  <div className="absolute bottom-full left-0 z-40 mb-2 w-36 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl animate-pop">
+                  <div className="absolute bottom-full left-0 z-40 mb-2 w-36 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop">
                     {MODES.map((m) => (
                       <button
                         key={m.value}
                         onClick={() => switchMode(m.value)}
-                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50"
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-muted hover:bg-paper"
                       >
-                        <span>{m.icon}</span>
+                        {m.value === "frames" ? (
+                          <FilmIcon width={14} height={14} />
+                        ) : (
+                          <SparkIcon width={14} height={14} />
+                        )}
                         {m.label}
                         {mode === m.value && (
-                          <span className="ml-auto text-violet-500">✓</span>
+                          <span className="ml-auto text-accent">✓</span>
                         )}
                       </button>
                     ))}
@@ -2205,17 +2233,17 @@ export default function Home() {
                 >
                   <RatioIcon ratio={ratio} />
                   {currentRatioLabel}
-                  <span className="mx-0.5 text-gray-300">|</span>
-                  {resolution} ✦
-                  <span className="mx-0.5 text-gray-300">|</span>
+                  <span className="mx-0.5 text-faint/50">·</span>
+                  {resolution}
+                  <span className="mx-0.5 text-faint/50">·</span>
                   {count}
-                  <span className="mx-0.5 text-gray-300">|</span>
+                  <span className="mx-0.5 text-faint/50">·</span>
                   {smartDuration ? "智能" : `${duration}s`}
                 </button>
                 {openPop === "format" && (
-                  <div className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] rounded-2xl border border-gray-200 bg-white p-4 shadow-xl animate-pop">
+                  <div className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop">
                     {/* 选择比例 */}
-                    <p className="mb-2 text-xs font-medium text-gray-500">
+                    <p className="mb-2 text-xs font-medium text-muted">
                       选择比例
                     </p>
                     <div className="mb-4 flex gap-1.5">
@@ -2225,8 +2253,8 @@ export default function Home() {
                           onClick={() => setRatio(r.value)}
                           className={`flex flex-1 flex-col items-center gap-1.5 rounded-xl border py-2 transition ${
                             ratio === r.value
-                              ? "border-violet-500 bg-violet-50 text-violet-600"
-                              : "border-gray-200 text-gray-500 hover:border-gray-300"
+                              ? "border-accent bg-accent-soft text-accent"
+                              : "border-hairline text-muted hover:border-faint"
                           }`}
                         >
                           <RatioIcon ratio={r.value} />
@@ -2236,7 +2264,7 @@ export default function Home() {
                     </div>
                     <GradientDash />
                     {/* 选择分辨率 */}
-                    <p className="mb-2 text-xs font-medium text-gray-500">
+                    <p className="mb-2 text-xs font-medium text-muted">
                       选择分辨率
                     </p>
                     <div className="mb-4 flex gap-1.5">
@@ -2246,17 +2274,17 @@ export default function Home() {
                           onClick={() => setResolution(r)}
                           className={`flex-1 rounded-full border py-1.5 text-xs transition ${
                             resolution === r
-                              ? "border-violet-500 bg-violet-50 text-violet-600"
-                              : "border-gray-200 text-gray-500 hover:border-gray-300"
+                              ? "border-accent bg-accent-soft text-accent"
+                              : "border-hairline text-muted hover:border-faint"
                           }`}
                         >
-                          {r} ✦
+                          {r}
                         </button>
                       ))}
                     </div>
                     <GradientDash />
                     {/* 选择生成数量 */}
-                    <p className="mb-2 text-xs font-medium text-gray-500">
+                    <p className="mb-2 text-xs font-medium text-muted">
                       选择生成数量
                     </p>
                     <div className="mb-4 flex gap-1.5">
@@ -2266,8 +2294,8 @@ export default function Home() {
                           onClick={() => setCount(n)}
                           className={`flex-1 rounded-full border py-1.5 text-xs transition ${
                             count === n
-                              ? "border-violet-500 bg-violet-50 text-violet-600"
-                              : "border-gray-200 text-gray-500 hover:border-gray-300"
+                              ? "border-accent bg-accent-soft text-accent"
+                              : "border-hairline text-muted hover:border-faint"
                           }`}
                         >
                           {n}
@@ -2277,7 +2305,7 @@ export default function Home() {
                     <GradientDash />
                     {/* 选择生成时长 */}
                     <div className="mb-2 flex items-center justify-between">
-                      <p className="text-xs font-medium text-gray-500">
+                      <p className="text-xs font-medium text-muted">
                         选择生成时长
                       </p>
                       {/* 智能时长开关 */}
@@ -2285,13 +2313,13 @@ export default function Home() {
                         onClick={() => setSmartDuration((v) => !v)}
                         className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ${
                           smartDuration
-                            ? "bg-violet-100 text-violet-700"
-                            : "bg-gray-100 text-gray-500"
+                            ? "bg-accent-soft text-accent"
+                            : "bg-black/5 text-muted"
                         }`}
                       >
                         <span
                           className={`h-2 w-2 rounded-full ${
-                            smartDuration ? "bg-violet-500" : "bg-gray-300"
+                            smartDuration ? "bg-accent" : "bg-faint"
                           }`}
                         />
                         智能时长
@@ -2303,12 +2331,12 @@ export default function Home() {
                         disabled={smartDuration}
                         onChange={setDuration}
                       />
-                      <div className="flex h-12 w-16 shrink-0 flex-col items-center justify-center rounded-xl bg-gray-50">
-                        <span className="text-lg font-bold leading-none text-gray-900">
+                      <div className="flex h-12 w-16 shrink-0 flex-col items-center justify-center rounded-xl bg-paper">
+                        <span className="font-mono text-lg font-bold leading-none text-ink">
                           {smartDuration ? "智能" : duration}
                         </span>
                         {!smartDuration && (
-                          <span className="text-[10px] text-gray-400">s</span>
+                          <span className="text-[10px] text-faint">s</span>
                         )}
                       </div>
                     </div>
@@ -2331,9 +2359,9 @@ export default function Home() {
                     @
                   </button>
                   {openPop === "at" && (
-                    <div className="absolute bottom-full left-0 z-40 mb-2 w-64 overflow-hidden rounded-2xl border border-gray-200 bg-white py-1 shadow-xl animate-pop">
+                    <div className="absolute bottom-full left-0 z-40 mb-2 w-64 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop">
                       {referenceableChips.length === 0 ? (
-                        <p className="px-3 py-3 text-sm text-gray-400">
+                        <p className="px-3 py-3 text-sm text-faint">
                           请先添加参考素材
                         </p>
                       ) : (
@@ -2345,17 +2373,17 @@ export default function Home() {
                               onClick={() => insertRef(chipLabel(chip)!)}
                               className={`flex w-full items-center gap-2 px-3 py-2 text-left transition ${
                                 i === atIndex
-                                  ? "bg-orange-50 text-orange-600"
-                                  : "hover:bg-orange-50/60"
+                                  ? "bg-accent-soft text-accent"
+                                  : "hover:bg-accent-soft/60"
                               }`}
                             >
-                              <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-md border border-gray-200 bg-gray-50">
+                              <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-md border border-hairline bg-paper">
                                 <ChipThumb chip={chip} />
                               </span>
-                              <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-medium text-gray-700">
+                              <span className="rounded bg-black/5 px-1.5 py-0.5 text-xs font-medium text-muted">
                                 {chipLabel(chip)}
                               </span>
-                              <span className="truncate text-xs text-gray-400">
+                              <span className="truncate text-xs text-faint">
                                 {chip.record?.name}
                               </span>
                             </button>
@@ -2385,44 +2413,44 @@ export default function Home() {
                     className={toolBtn}
                     title="高级参数"
                   >
-                    ⚙️
+                    <SettingsIcon width={15} height={15} />
                   </button>
                   {openPop === "settings" && (
-                    <div className="absolute bottom-full right-0 z-40 mb-2 w-64 rounded-2xl border border-gray-200 bg-white p-4 shadow-xl animate-pop">
+                    <div className="absolute bottom-full right-0 z-40 mb-2 w-64 rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop">
                       <div className="flex flex-col gap-4">
-                        <label className="flex cursor-pointer items-center gap-2 text-sm text-gray-600">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-muted">
                           <input
                             type="checkbox"
                             checked={audio}
                             onChange={(e) => setAudio(e.target.checked)}
-                            className="h-4 w-4 accent-violet-600"
+                            className="h-4 w-4 accent-accent"
                           />
                           声音（默认开启，生成音轨）
                         </label>
-                        <label className="block text-xs font-medium text-gray-500">
+                        <label className="block text-xs font-medium text-muted">
                           随机种子
                           <input
                             value={seed}
                             onChange={(e) => setSeed(e.target.value)}
                             placeholder="留空则随机"
-                            className="mt-1.5 w-full rounded-lg border border-gray-200 px-2 py-1.5 text-sm font-normal text-gray-800 focus:border-gray-400 focus:outline-none"
+                            className="mt-1.5 w-full rounded-lg border border-hairline px-2 py-1.5 text-sm font-normal text-ink focus:border-accent focus:outline-none"
                           />
                         </label>
-                        <label className="flex cursor-pointer items-center gap-2 text-sm text-gray-600">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-muted">
                           <input
                             type="checkbox"
                             checked={promptExtend}
                             onChange={(e) => setPromptExtend(e.target.checked)}
-                            className="h-4 w-4 accent-violet-600"
+                            className="h-4 w-4 accent-accent"
                           />
                           智能改写
                         </label>
-                        <label className="flex cursor-pointer items-center gap-2 text-sm text-gray-600">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-muted">
                           <input
                             type="checkbox"
                             checked={watermark}
                             onChange={(e) => setWatermark(e.target.checked)}
-                            className="h-4 w-4 accent-violet-600"
+                            className="h-4 w-4 accent-accent"
                           />
                           添加水印
                         </label>
@@ -2436,15 +2464,15 @@ export default function Home() {
                   onClick={() => void handleSubmit()}
                   disabled={submitBlocked}
                   title={validate() ?? "生成"}
-                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black text-lg text-white shadow transition hover:scale-105 hover:bg-gray-800 active:scale-95 disabled:cursor-not-allowed disabled:bg-gray-300 disabled:hover:scale-100"
+                  className="spectrum flex h-10 w-10 items-center justify-center rounded-full text-white shadow-md shadow-accent/30 transition hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:scale-100"
                 >
-                  ↑
+                  <ArrowUpIcon width={18} height={18} />
                 </button>
               </div>
             </div>
 
             {submitError && (
-              <p className="mt-2 text-sm text-red-600">{submitError}</p>
+              <p className="mt-2 text-sm text-danger">{submitError}</p>
             )}
           </div>
         </div>
@@ -2452,18 +2480,16 @@ export default function Home() {
       </div>
 
       {/* 生成历史（底部留白约 340px，避免被固定 composer 遮挡） */}
-      <main className="mx-auto w-4/5 min-w-[720px] px-4 pb-[340px]">
+      <main className="mx-auto w-full max-w-5xl px-6 pb-[340px]">
         <div className="mt-10">
-          <h2 className="mb-4 text-sm font-semibold text-gray-500">
+          <h2 className="mb-4 text-sm font-semibold text-muted">
             生成历史
-            <span className="ml-2 text-xs font-normal text-gray-400">
-              运行 {stats.running}/{stats.maxConcurrency} · 排队 {stats.queued}
-            </span>
           </h2>
           {tasks.length === 0 ? (
-            <div className="flex h-48 flex-col items-center justify-center gap-2 text-gray-400">
-              <span className="text-4xl">🎬</span>
+            <div className="flex h-48 flex-col items-center justify-center gap-2 text-faint">
+              <VideoIcon width={36} height={36} className="text-faint" />
               <p className="text-sm">还没有生成记录</p>
+              <p className="text-xs text-faint">在下方输入创作想法，提交第一个生成任务</p>
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -2489,8 +2515,8 @@ export default function Home() {
       {/* 添加网页链接弹层 */}
       {openPop === "link" && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/20">
-          <div className="w-96 rounded-2xl bg-white p-5 shadow-2xl animate-pop">
-            <h3 className="mb-3 text-sm font-semibold text-gray-800">
+          <div className="w-96 rounded-2xl bg-surface p-5 shadow-2xl animate-pop">
+            <h3 className="mb-3 text-sm font-semibold text-ink">
               添加网页链接
             </h3>
             <input
@@ -2502,10 +2528,10 @@ export default function Home() {
               }}
               onKeyDown={(e) => e.key === "Enter" && addLink()}
               placeholder="https://example.com/page"
-              className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-violet-400 focus:outline-none"
+              className="w-full rounded-lg border border-hairline px-3 py-2 text-sm focus:border-accent focus:outline-none"
             />
             {linkError && (
-              <p className="mt-1.5 text-xs text-red-600">{linkError}</p>
+              <p className="mt-1.5 text-xs text-danger">{linkError}</p>
             )}
             <div className="mt-4 flex justify-end gap-2">
               <button
@@ -2514,13 +2540,13 @@ export default function Home() {
                   setLinkInput("");
                   setLinkError("");
                 }}
-                className="rounded-full px-4 py-1.5 text-sm text-gray-500 hover:bg-gray-100"
+                className="rounded-full px-4 py-1.5 text-sm text-muted hover:bg-paper"
               >
                 取消
               </button>
               <button
                 onClick={addLink}
-                className="rounded-full bg-black px-4 py-1.5 text-sm text-white hover:bg-gray-800"
+                className="rounded-full bg-ink px-4 py-1.5 text-sm text-surface hover:bg-ink/85"
               >
                 添加
               </button>
@@ -2531,7 +2557,7 @@ export default function Home() {
 
       {/* 轻提示（提交成功等，2.5s 自动消失，浮在 composer 上方） */}
       {toast && (
-        <div className="fixed bottom-44 left-1/2 z-50 -translate-x-1/2 rounded-full bg-gray-900/90 px-4 py-2 text-sm text-white shadow-lg animate-pop">
+        <div className="fixed bottom-44 left-1/2 z-50 -translate-x-1/2 rounded-full bg-ink/90 px-4 py-2 text-sm text-white shadow-lg animate-pop">
           {toast}
         </div>
       )}
@@ -2540,7 +2566,7 @@ export default function Home() {
       {showToBottom && (
         <button
           onClick={() => scrollToBottom()}
-          className="fixed bottom-44 right-8 z-40 rounded-full border border-blue-200 bg-blue-50 px-3.5 py-1.5 text-xs font-medium text-blue-600 shadow-md transition hover:border-orange-200 hover:bg-orange-50 hover:text-orange-600"
+          className="fixed bottom-44 right-8 z-40 rounded-full border border-hairline bg-surface px-3.5 py-1.5 text-xs font-medium text-muted shadow-md transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
         >
           回到底部 ↓
         </button>
@@ -2554,16 +2580,16 @@ export default function Home() {
             onClick={() => setDetailTask(null)}
           >
             <div
-              className="relative flex max-h-[92vh] w-full max-w-7xl overflow-hidden rounded-2xl bg-white shadow-2xl animate-pop"
+              className="relative flex max-h-[92vh] w-full max-w-7xl overflow-hidden rounded-2xl bg-surface shadow-2xl animate-pop"
               onClick={(e) => e.stopPropagation()}
             >
               {/* 关闭按钮 */}
               <button
                 onClick={() => setDetailTask(null)}
-                className="absolute right-3 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-black/40 text-white transition hover:bg-black/60"
+                className="absolute right-3 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-ink/40 text-white transition hover:bg-ink/60"
                 title="关闭"
               >
-                ✕
+                <CloseIcon width={14} height={14} />
               </button>
               {/* 左：大视频播放器 */}
               <div className="flex flex-1 items-center justify-center bg-black">
@@ -2576,22 +2602,22 @@ export default function Home() {
               </div>
               {/* 右：信息面板 */}
               <div className="flex w-[380px] shrink-0 flex-col overflow-y-auto p-5">
-                <h3 className="mb-2 text-sm font-semibold text-gray-800">
+                <h3 className="mb-2 text-sm font-semibold text-ink">
                   视频提示词
                 </h3>
-                <div className="mb-4 max-h-48 overflow-y-auto rounded-xl bg-gray-50 p-3 text-sm leading-6 text-gray-800">
+                <div className="mb-4 max-h-48 overflow-y-auto rounded-xl bg-paper p-3 text-sm leading-6 text-ink">
                   <PromptText text={detailTask.params.prompt} />
                 </div>
                 <div className="mb-4">
                   {buildInfoRows(detailTask).map(([k, v]) => (
                     <div key={k} className="flex gap-2 py-1 text-xs">
-                      <span className="w-16 shrink-0 text-gray-400">{k}</span>
-                      <span className="break-all text-gray-700">{v}</span>
+                      <span className="w-16 shrink-0 text-faint">{k}</span>
+                      <span className="break-all text-muted">{v}</span>
                     </div>
                   ))}
                 </div>
                 {/* 操作区（独立区块，后续可扩展更多动作） */}
-                <div className="mt-auto flex gap-2 border-t border-gray-100 pt-4">
+                <div className="mt-auto flex gap-2 border-t border-hairline pt-4">
                   <button
                     onClick={() => {
                       const t = detailTask;
@@ -2623,34 +2649,34 @@ export default function Home() {
       {/* 资产选择器弹层 */}
       {picker && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/20">
-          <div className="flex max-h-[80vh] w-[36rem] flex-col rounded-2xl bg-white p-5 shadow-2xl animate-pop">
+          <div className="flex max-h-[80vh] w-[36rem] flex-col rounded-2xl bg-surface p-5 shadow-2xl animate-pop">
             <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-gray-800">
+              <h3 className="text-sm font-semibold text-ink">
                 从资产库选择
                 {picker.target !== "reference" && (
-                  <span className="ml-2 text-xs font-normal text-gray-400">
+                  <span className="ml-2 text-xs font-normal text-faint">
                     （单选）
                   </span>
                 )}
               </h3>
               <button
                 onClick={() => setPicker(null)}
-                className="text-gray-400 hover:text-gray-600"
+                className="text-faint hover:text-muted"
               >
-                ✕
+                <CloseIcon width={14} height={14} />
               </button>
             </div>
             <div className="min-h-40 flex-1 overflow-y-auto">
               {pickerLoading ? (
                 <div className="flex h-40 items-center justify-center">
-                  <div className="h-6 w-6 animate-spin rounded-full border-2 border-gray-300 border-t-blue-500" />
+                  <div className="h-6 w-6 animate-spin rounded-full border-2 border-faint border-t-accent" />
                 </div>
               ) : pickerError ? (
-                <div className="flex h-40 items-center justify-center text-sm text-red-600">
+                <div className="flex h-40 items-center justify-center text-sm text-danger">
                   {pickerError}
                 </div>
               ) : pickerAssets.length === 0 ? (
-                <div className="flex h-40 items-center justify-center text-sm text-gray-400">
+                <div className="flex h-40 items-center justify-center text-sm text-faint">
                   暂无资产
                 </div>
               ) : (
@@ -2661,8 +2687,16 @@ export default function Home() {
                   return (
                     <div key={k} className="mb-3">
                       {picker.kinds.length > 1 && (
-                        <p className="mb-1.5 text-xs font-medium text-gray-500">
-                          {KIND_ICON[k]}{" "}
+                        <p className="mb-1.5 flex items-center gap-1 text-xs font-medium text-muted">
+                          {k === "image" ? (
+                            <ImageIcon width={14} height={14} className="text-faint" />
+                          ) : k === "video" ? (
+                            <VideoIcon width={14} height={14} className="text-faint" />
+                          ) : k === "audio" ? (
+                            <AudioIcon width={14} height={14} className="text-faint" />
+                          ) : (
+                            <DocIcon width={14} height={14} className="text-faint" />
+                          )}
                           {k === "image"
                             ? "图片"
                             : k === "video"
@@ -2679,10 +2713,10 @@ export default function Home() {
                             <button
                               key={a.key}
                               onClick={() => togglePickerSelect(a.key)}
-                              className={`relative flex aspect-square items-center justify-center overflow-hidden rounded-lg border-2 bg-gray-50 transition ${
+                              className={`relative flex aspect-square items-center justify-center overflow-hidden rounded-lg border-2 bg-paper transition ${
                                 selected
-                                  ? "border-violet-500"
-                                  : "border-transparent hover:border-gray-300"
+                                  ? "border-accent"
+                                  : "border-transparent hover:border-faint"
                               }`}
                               title={a.name}
                             >
@@ -2694,12 +2728,18 @@ export default function Home() {
                                   className="h-full w-full object-cover"
                                 />
                               ) : (
-                                <span className="text-2xl">
-                                  {KIND_ICON[a.kind]}
+                                <span className="text-faint">
+                                  {a.kind === "video" ? (
+                                    <VideoIcon width={24} height={24} />
+                                  ) : a.kind === "audio" ? (
+                                    <AudioIcon width={24} height={24} />
+                                  ) : (
+                                    <DocIcon width={24} height={24} />
+                                  )}
                                 </span>
                               )}
                               {selected && (
-                                <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-violet-500 text-xs text-white">
+                                <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-xs text-white">
                                   ✓
                                 </span>
                               )}
@@ -2713,20 +2753,20 @@ export default function Home() {
               )}
             </div>
             <div className="mt-4 flex items-center justify-between">
-              <span className="text-xs text-gray-400">
+              <span className="text-xs text-faint">
                 已选 {pickerSelected.size} 项
               </span>
               <div className="flex gap-2">
                 <button
                   onClick={() => setPicker(null)}
-                  className="rounded-full px-4 py-1.5 text-sm text-gray-500 hover:bg-gray-100"
+                  className="rounded-full px-4 py-1.5 text-sm text-muted hover:bg-paper"
                 >
                   取消
                 </button>
                 <button
                   onClick={confirmPicker}
                   disabled={pickerSelected.size === 0}
-                  className="rounded-full bg-black px-4 py-1.5 text-sm text-white hover:bg-gray-800 disabled:bg-gray-300"
+                  className="rounded-full bg-ink px-4 py-1.5 text-sm text-surface hover:bg-ink/85 disabled:opacity-40"
                 >
                   添加
                 </button>
