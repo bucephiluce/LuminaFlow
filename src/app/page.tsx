@@ -1543,8 +1543,7 @@ export default function Home() {
       if (
         ie.inputType === "insertText" &&
         ie.data === "@" &&
-        mode === "reference" &&
-        creationType !== "image" // 图片生成的参考图不支持「图N」引用
+        mode === "reference"
       ) {
         atTypedRef.current = true;
         atPendingRef.current = true;
@@ -1554,7 +1553,7 @@ export default function Home() {
     };
     el.addEventListener("beforeinput", onBeforeInput);
     return () => el.removeEventListener("beforeinput", onBeforeInput);
-  }, [mode, creationType]);
+  }, [mode]);
 
   // 记录编辑器内最后选区（点击弹层失焦后恢复插入位置）
   useEffect(() => {
@@ -2229,7 +2228,7 @@ export default function Home() {
               suppressContentEditableWarning
               data-placeholder={
                 isImage
-                  ? "描述你想生成的图片，可添加最多 5 张参考图"
+                  ? "描述你想生成的图片，可添加参考图并用「图1」「图2」引用（最多 5 张）"
                   : mode === "reference"
                     ? "输入你的视频创作想法，可用「图1」「视频1」「音频1」引用素材"
                     : "输入你的内容…"
@@ -2685,8 +2684,9 @@ export default function Home() {
                 )}
               </div>
 
-              {/* @ 引用素材（仅视频全能模式；图片生成的参考图不支持「图N」引用） */}
-              {mode === "reference" && !isImage && (
+              {/* @ 引用素材（全能模式；图片生成的参考图同样按「图N」引用，
+                  multipart 图片顺序与编号一致：图1=第 1 张参考图） */}
+              {mode === "reference" && (
                 <div className="relative" data-pop>
                   <button
                     onClick={() => {

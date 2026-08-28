@@ -59,6 +59,7 @@ async function requestImage(input: SubmitInput): Promise<string> {
       });
       if (!r.ok) throw new Error(`参考图下载失败：HTTP ${r.status}`);
       const buf = Buffer.from(await r.arrayBuffer());
+      // 顺序即「图N」编号（图1=第 1 张参考图），上游 collectMedia→route→queue 全程保序
       form.append("image", new Blob([buf], { type: "image/png" }), "reference.png");
     }
     res = await fetch(`${getBaseUrl()}/images/edits`, {
