@@ -24,18 +24,25 @@ const MODELS = ["wan3.0-video", "wan3.0-video-prime"] as const;
 const MODES: GenMode[] = ["text", "frames", "reference"];
 // 图片生成（gpt-image-2-vip）白名单
 const IMAGE_MODELS = ["gpt-image-2-vip"] as const;
-const IMAGE_SIZES: ImageSize[] = [
-  "1024x1024",
-  "1536x1024",
-  "1024x1536",
-  "2048x2048",
-  "2048x1152",
-  "1152x2048",
-  "3840x2160",
-  "2160x3840",
-  "auto",
-];
 const IMAGE_QUALITIES: ImageQuality[] = ["low", "medium", "high"];
+/**
+ * 图片尺寸校验：auto 或任意 WxH（实测模型接受任意尺寸精确返回；
+ * format 弹层给常用档，分辨率药丸可传表外值），每维限制 [256, 8192]
+ */
+function parseImageSize(v: unknown): ImageSize | null {
+  if (v === "auto") return "auto";
+  if (typeof v === "string") {
+    const m = /^(\d{3,4})x(\d{3,4})$/.exec(v);
+    if (m) {
+      const w = Number(m[1]);
+      const h = Number(m[2]);
+      if (w >= 256 && w <= 8192 && h >= 256 && h <= 8192) {
+        return v as ImageSize;
+      }
+    }
+  }
+  return null;
+}
 /** 图生图参考图数量上限 */
 const IMAGE_REF_LIMIT = 5;
 const FRAME_TYPES: MediaType[] = ["first_frame", "last_frame"];
@@ -227,9 +234,7 @@ export async function POST(request: Request) {
       : MODELS.includes(body.model as (typeof MODELS)[number])
         ? (body.model as GenerationParams["model"])
         : "wan3.0-video";
-  const imageSize: ImageSize = IMAGE_SIZES.includes(body.imageSize as ImageSize)
-    ? (body.imageSize as ImageSize)
-    : "1536x1024";
+  const imageSize: ImageSize = parseImageSize(body.imageSize) ?? "1536x1024";
   const imageQuality: ImageQuality = IMAGE_QUALITIES.includes(
     body.imageQuality as ImageQuality
   )
