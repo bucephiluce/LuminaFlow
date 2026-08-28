@@ -9,6 +9,11 @@ export interface AppConfig {
     /** DashScope 服务地址 */
     baseUrl: string;
   };
+  /** LaoZhang 聚合 API（gpt-image-2-vip 图片生成，仅服务端使用） */
+  laozhang: {
+    apiKey: string;
+    baseUrl: string;
+  };
   oss: {
     accessKeyId: string;
     accessKeySecret: string;
@@ -24,8 +29,10 @@ export interface AppConfig {
   };
   /** 会话 HMAC 签名密钥（随机 32 位 hex） */
   sessionSecret: string;
-  /** 生成任务并发上限 */
+  /** 视频生成任务并发上限 */
   maxConcurrency: number;
+  /** 图片生成任务并发上限（image 池与 video 池独立） */
+  imageMaxConcurrency: number;
 }
 
 const globalKey = "__lumina_flow_config__";

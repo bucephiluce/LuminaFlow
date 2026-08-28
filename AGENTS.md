@@ -6,7 +6,7 @@
 ## 项目速览
 
 - Next.js 16（App Router）+ React 19 + TS + Tailwind v4 全栈单工程，无重型组件库。
-- 业务：AI 视频生成工作台。接入阿里云百炼 Wan3.0（DashScope 异步任务 API）；MySQL（RDS）做持久层；素材与生成产物存自有 OSS。
+- 业务：AI 视频/图片生成工作台。视频接入阿里云百炼 Wan3.0（DashScope 异步任务 API）；图片接入 LaoZhang gpt-image-2-vip（OpenAI images 协议，同步长请求）；MySQL（RDS）做持久层；素材与生成产物存自有 OSS。
 - 启动：`npm run dev`（3000 端口）；验收：`npm run build` + `npm run lint` 必须零错误。
 - 配置集中在根目录 `luminaflow.config.json`（gitignored，模板为 `.example.json`），读取封装在 `src/lib/config.ts`。**不要新建 .env 文件**。
 - 登录账号：`admin` / `luminaflow`（`scripts/migrate.mjs` 种入）。
@@ -22,7 +22,7 @@
 1. **dev server 的 globalThis 缓存**：`queue.ts` / `oss.ts` / `db.ts` 都是 globalThis 单例，HMR 后旧代码残留。改后端后测试异常，先 `netstat -ano | grep :3000` 找 PID 用 `taskkill //PID <pid> //F` 杀掉重启再判断，别误判为代码错误。
 2. **Git Bash 里 curl 发中文会按 GBK 编码乱码**：测 API 用 `node -e 'fetch(...)'` 代替 curl。
 3. **签名 URL 必须稳定**：`signUrl`（`src/lib/oss.ts`）带缓存，同一 key 临过期前返回同一 URL。任何「每次请求生成新签名 URL」的改动都会让前端 4s 轮询把每个视频反复全量下载——这是真实发生过的 OSS 流量事故。**新增签名场景必须走 `signUrl`**。
-4. **视频必须懒加载**：历史卡片、对话封面、资产网格一律用 `src/components/LazyVideo.tsx`（进入视口才挂 src，离开自动暂停），不要裸写 `<video src>`。
+4. **视频必须懒加载**：历史卡片、对话封面、资产网格一律用 `src/components/LazyVideo.tsx`（进入视口才挂 src，离开自动暂停），不要裸写 `<video src>`。生成图片直接用 `<img>`（加 eslint-disable 注释，同现有写法）。
 5. **21:9 等非官方比例是变通实现**：Wan3.0 ratio 官方仅支持 adaptive/16:9/4:3/1:1/3:4/9:16，直接传 21:9 会报 InvalidParameter。现在的做法：UI/DB 记 "21:9"，provider submit 时转成 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（`src/lib/providers/wan30.ts`）。新增比例照此办理。
 6. **Edge middleware 不能读配置文件**：`src/middleware.ts` 只做会话 cookie 存在性检查，验签在 Node 侧 `getCurrentUser`（所有受保护 API 都过它）。
 
@@ -41,7 +41,8 @@
 - **生成产物命名用 32 位随机码**（`randomBytes(16)`），不用顺序 id，防遍历。
 - **prompt 编辑器是 contentEditable 非受控富文本**（`src/app/page.tsx`），素材药丸是真实内嵌节点（data-token）；文本提取用纯函数 `src/lib/promptText.ts`（单测 `scripts/test-prompt-text.mjs`，改提取逻辑必跑）。
 - **创作区状态快照** `src/lib/composerStore.ts`（模块级单例）：切到资产页再回来状态保留，F5 丢失是已知行为。
-- **provider 抽象**：`src/lib/providers/`（接口 types.ts / 注册表 registry.ts / wan30.ts 实现）。新增生图或其他视频模型按 README「如何新增一个 provider」执行；`generation_records.creation_type` 字段已为 image 等类型预留。
+- **provider 抽象**：`src/lib/providers/`（接口 types.ts / 注册表 registry.ts / wan30.ts 视频 / gptImage2.ts 图片）。新增生图或其他视频模型按 README「如何新增一个 provider」执行；`generation_records.creation_type` 区分 video/image。**两个约定**：① 同步接口（如 LaoZhang）按 gptImage2 模式接——submit 启动请求即返回本地 taskId，poll 非阻塞查询结局；拿到 b64 经队列注入的 `onImageReady` 回调**立即落 OSS 并释放内存**（回调内做删除竞态检查，转存失败即任务失败），poll 返回 OSS key；`recover()` 把重启前 running 的图片任务重置为 queued 重提（**重新计费**，注释与 README 已写明）；② 图片任务的 imageSize/imageQuality 复用 `ratio`/`resolution` 两列落库（queue.ts 里双向映射，免表结构变更）。
+- **并发按创作类型拆池**：queue.ts 的 tick() 对 video/image 分别计 running、分别限流（`maxConcurrency`=10 / `imageMaxConcurrency`=50），互不占槽；stats() 返回两池合并值供前端展示。
 - **登录**：scrypt 密码哈希 + 自签 HMAC cookie（`lf_session`，7 天）。注册接口 `POST /api/auth/register` 已预留但 UI 未暴露（无鉴权无限流，对外开放前需先加防护）。
 
 ## 脚本

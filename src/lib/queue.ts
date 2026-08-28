@@ -1,7 +1,10 @@
 import { randomBytes } from "crypto";
 import type {
+  CreationType,
   GenerationParams,
   GenerationTask,
+  ImageQuality,
+  ImageSize,
   MediaRef,
   QueueStats,
   TaskStatus,
@@ -12,14 +15,19 @@ import { getOss, signUrl } from "@/lib/oss";
 import { getDb } from "@/lib/db";
 import { getConfig } from "@/lib/config";
 
-/** 生成产物在 OSS 的目录（video → assets/generated/videos，为后续生图预留 images） */
+/** 生成产物在 OSS 的目录（video → assets/generated/videos，image → assets/generated/images） */
 function generatedDir(type: "video" | "image"): string {
   return `assets/generated/${type === "video" ? "videos" : "images"}`;
 }
 
-const MAX_CONCURRENCY = Math.max(
+// 并发按创作类型拆池：video 池与 image 池独立计 running、独立限流
+const MAX_VIDEO_CONCURRENCY = Math.max(
   1,
   Number(getConfig().maxConcurrency) || 10
+);
+const MAX_IMAGE_CONCURRENCY = Math.max(
+  1,
+  Number(getConfig().imageMaxConcurrency) || 50
 );
 const TICK_MS = 4_000; // worker 循环节拍
 // 单个任务的轮询间隔：10 并发下串行轮询，总 RPS ≈ 1，远低于远端 20 RPS 上限
@@ -33,6 +41,7 @@ interface TaskRow {
   id: number;
   user_id: number;
   conversation_id: number;
+  creation_type: string;
   provider: string;
   provider_task_id: string | null;
   status: TaskStatus;
@@ -58,10 +67,15 @@ function toMs(d: Date | string): number {
 }
 
 function rowToTask(row: TaskRow): GenerationTask {
+  const creationType: CreationType =
+    row.creation_type === "image" ? "image" : "video";
+  // 图片任务复用 ratio/resolution 列存 imageSize/imageQuality（免表结构变更），读出时还原
+  const isImage = creationType === "image";
   return {
     id: String(row.id),
     userId: row.user_id,
     conversationId: row.conversation_id,
+    creationType,
     provider: row.provider,
     providerTaskId: row.provider_task_id ?? undefined,
     status: row.status,
@@ -73,13 +87,19 @@ function rowToTask(row: TaskRow): GenerationTask {
           ? (JSON.parse(row.media) as MediaRef[])
           : (row.media ?? []),
       model: row.model,
-      ratio: row.ratio,
-      resolution: row.resolution,
+      ratio: isImage ? "adaptive" : row.ratio,
+      resolution: isImage ? "720P" : row.resolution,
       duration: row.duration,
       audio: !!row.audio,
       promptExtend: !!row.prompt_extend,
       watermark: !!row.watermark,
       seed: row.seed ?? undefined,
+      ...(isImage
+        ? {
+            imageSize: row.ratio as ImageSize,
+            imageQuality: row.resolution as ImageQuality,
+          }
+        : {}),
     },
     videoPath: row.video_path ?? undefined,
     error: row.error ?? undefined,
@@ -117,6 +137,15 @@ class QueueManager {
       );
       for (const row of rows as TaskRow[]) {
         const task = rowToTask(row);
+        // 图片任务是同步长请求，没有远端 taskId 可续传：
+        // running 的一律重置为 queued 重新提交（会重新发起一次计费请求）；
+        // queued 的无需处理，tick 会按创建时间自然接管
+        if (task.creationType === "image" && task.status === "running") {
+          task.status = "queued";
+          task.providerTaskId = undefined;
+          task.error = undefined;
+          this.persist(task);
+        }
         this.tasks.set(task.id, task);
       }
     } catch (err) {
@@ -145,12 +174,15 @@ class QueueManager {
   async createTasks(
     userId: number,
     conversationId: number,
+    creationType: CreationType,
     providerName: string,
     params: GenerationParams,
     count: number
   ): Promise<GenerationTask[]> {
     const db = getDb();
     const created: GenerationTask[] = [];
+    // 图片任务复用 ratio/resolution 列存 imageSize/imageQuality（免表结构变更）
+    const isImage = creationType === "image";
     for (let i = 0; i < count; i++) {
       const [r] = await db.query(
         `INSERT INTO generation_records
@@ -160,14 +192,14 @@ class QueueManager {
         [
           conversationId,
           userId,
-          "video",
+          creationType,
           providerName,
           params.mode,
           params.prompt ?? null,
           JSON.stringify(params.media),
           params.model,
-          params.ratio,
-          params.resolution,
+          isImage ? (params.imageSize ?? "1536x1024") : params.ratio,
+          isImage ? (params.imageQuality ?? "high") : params.resolution,
           params.duration,
           params.audio ? 1 : 0,
           params.promptExtend ? 1 : 0,
@@ -181,6 +213,7 @@ class QueueManager {
         id: String(id),
         userId,
         conversationId,
+        creationType,
         provider: providerName,
         status: "queued",
         params,
@@ -219,7 +252,12 @@ class QueueManager {
       if (t.status === "running") running++;
       else if (t.status === "queued") queued++;
     }
-    return { running, queued, maxConcurrency: MAX_CONCURRENCY };
+    // 两池合并展示（video + image 上限之和）
+    return {
+      running,
+      queued,
+      maxConcurrency: MAX_VIDEO_CONCURRENCY + MAX_IMAGE_CONCURRENCY,
+    };
   }
 
   /** 删除任务（限本人）及产物 OSS 对象 */
@@ -266,23 +304,34 @@ class QueueManager {
     this.persist(task);
   }
 
-  /** worker 主循环：提交排队任务（受并发上限约束）+ 轮询进行中任务 */
+  /** worker 主循环：提交排队任务（按类型分池限流）+ 轮询进行中任务 */
   private async tick() {
     if (this.ticking) return;
     this.ticking = true;
     try {
-      const { running } = this.stats();
-      let slots = MAX_CONCURRENCY - running;
+      let videoRunning = 0;
+      let imageRunning = 0;
+      for (const t of this.tasks.values()) {
+        if (t.status !== "running") continue;
+        if (t.creationType === "image") imageRunning++;
+        else videoRunning++;
+      }
+      let videoSlots = MAX_VIDEO_CONCURRENCY - videoRunning;
+      let imageSlots = MAX_IMAGE_CONCURRENCY - imageRunning;
 
-      // 1. 有空位则提交排队任务（先提交创建最早的）
-      if (slots > 0) {
-        const queued = [...this.tasks.values()]
-          .filter((t) => t.status === "queued")
-          .sort((a, b) => a.createdAt - b.createdAt);
-        for (const task of queued) {
-          if (slots-- <= 0) break;
-          await this.submitTask(task);
+      // 1. 有空位则提交排队任务（先提交创建最早的；两池互不占槽，跳过满池类型继续看后面的）
+      const queued = [...this.tasks.values()]
+        .filter((t) => t.status === "queued")
+        .sort((a, b) => a.createdAt - b.createdAt);
+      for (const task of queued) {
+        if (task.creationType === "image") {
+          if (imageSlots <= 0) continue;
+          imageSlots--;
+        } else {
+          if (videoSlots <= 0) continue;
+          videoSlots--;
         }
+        await this.submitTask(task);
       }
 
       // 2. 串行轮询进行中的任务（合并节奏，避免打爆远端 RPS）
@@ -322,6 +371,24 @@ class QueueManager {
           type: m.type,
           url: m.key ? signUrl(m.key, 21600) : (m.url ?? ""),
         })),
+        // 图片任务：拿到 b64 立即转存 OSS 并释放内存（转存失败即任务失败；
+        // 回调内做删除竞态检查，已删任务不落盘，避免产物成为孤儿对象）
+        ...(task.creationType === "image"
+          ? {
+              onImageReady: async (b64: string): Promise<string> => {
+                if (this.tasks.get(task.id) !== task) {
+                  throw new Error("任务已删除，产物不再转存");
+                }
+                try {
+                  return await this.saveImage(task, b64);
+                } catch (err) {
+                  throw new Error(
+                    `产物转存失败：${err instanceof Error ? err.message : String(err)}`
+                  );
+                }
+              },
+            }
+          : {}),
       };
       const { taskId } = await provider.submit(input);
       // submit 期间任务被删除：远端已提交（计费已发生，无法取消），本地不再跟进
@@ -365,12 +432,22 @@ class QueueManager {
           remoteStatus: "FAILED",
           error: result.error ?? "生成失败",
         });
-      } else if (result.videoUrl) {
+      } else if (result.imagePath) {
+        // 图片产物已在生成完成时经 onImageReady 落 OSS，直接引用 key
+        if (this.tasks.get(task.id) !== task) return;
+        this.update(task, {
+          status: "succeeded",
+          remoteStatus: "SUCCEEDED",
+          videoPath: result.imagePath,
+        });
+      } else if (result.videoUrl || result.imageBase64) {
         // 轮询期间任务被删除：不再转存，避免产物成为孤儿对象
         if (this.tasks.get(task.id) !== task) return;
-        // 成功后立即转存到自有 OSS（远端链接仅 24 小时有效）
+        // 成功后立即转存到自有 OSS（远端链接仅 24 小时有效；图片 base64 直接解码上传）
         try {
-          const key = await this.saveVideo(task, result.videoUrl);
+          const key = result.imageBase64
+            ? await this.saveImage(task, result.imageBase64)
+            : await this.saveVideo(task, result.videoUrl!);
           this.update(task, {
             status: "succeeded",
             remoteStatus: "SUCCEEDED",
@@ -379,7 +456,7 @@ class QueueManager {
         } catch (err) {
           this.update(task, {
             status: "failed",
-            error: `视频下载失败：${
+            error: `产物转存失败：${
               err instanceof Error ? err.message : String(err)
             }`,
           });
@@ -387,7 +464,7 @@ class QueueManager {
       } else {
         this.update(task, {
           status: "failed",
-          error: "任务成功但未返回视频地址",
+          error: "任务成功但未返回产物",
         });
       }
     } catch (err) {
@@ -422,6 +499,35 @@ class QueueManager {
         const buf = Buffer.from(await res.arrayBuffer());
         const rand = randomBytes(16).toString("hex"); // 32 位随机码
         const key = `${generatedDir("video")}/${task.userId}/${rand}.mp4`;
+        await getOss().put(key, buf);
+        return key;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 3) {
+          await new Promise((r) => setTimeout(r, attempt * 2000));
+        }
+      }
+    }
+    throw lastErr;
+  }
+
+  /**
+   * 图片产物（base64）解码并上传 OSS：assets/generated/images/<userId>/<rand32>.png。
+   * b64 可能带 data:image/png;base64, 前缀（解码前去除），并补齐 = padding。
+   * OSS 写失败按 2s/4s 退避重试 3 次再判死（与 saveVideo 一致）。
+   */
+  private async saveImage(task: GenerationTask, b64: string): Promise<string> {
+    let raw = b64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "");
+    raw = raw.replace(/\s/g, "");
+    const pad = raw.length % 4;
+    if (pad) raw += "=".repeat(4 - pad);
+    const buf = Buffer.from(raw, "base64");
+    if (buf.length === 0) throw new Error("图片 base64 解码为空");
+    const rand = randomBytes(16).toString("hex"); // 32 位随机码
+    const key = `${generatedDir("image")}/${task.userId}/${rand}.png`;
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
         await getOss().put(key, buf);
         return key;
       } catch (err) {

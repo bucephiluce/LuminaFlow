@@ -1,13 +1,16 @@
 import { NextResponse } from "next/server";
 import { getQueue } from "@/lib/queue";
-import { DEFAULT_PROVIDER } from "@/lib/providers/registry";
+import { DEFAULT_PROVIDER, IMAGE_PROVIDER } from "@/lib/providers/registry";
 import { isAssetKey, isOwnAssetKey, signUrl } from "@/lib/oss";
 import { getDb } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
 import type {
+  CreationType,
   GenerationParams,
   GenerationsResponse,
   GenMode,
+  ImageQuality,
+  ImageSize,
   MediaRef,
   MediaType,
 } from "@/lib/types";
@@ -19,6 +22,22 @@ const RESOLUTIONS = ["480P", "720P", "1080P"] as const;
 const RATIOS = ["adaptive", "16:9", "21:9", "9:16", "1:1", "4:3", "3:4"] as const;
 const MODELS = ["wan3.0-video", "wan3.0-video-prime"] as const;
 const MODES: GenMode[] = ["text", "frames", "reference"];
+// 图片生成（gpt-image-2-vip）白名单
+const IMAGE_MODELS = ["gpt-image-2-vip"] as const;
+const IMAGE_SIZES: ImageSize[] = [
+  "1024x1024",
+  "1536x1024",
+  "1024x1536",
+  "2048x2048",
+  "2048x1152",
+  "1152x2048",
+  "3840x2160",
+  "2160x3840",
+  "auto",
+];
+const IMAGE_QUALITIES: ImageQuality[] = ["low", "medium", "high"];
+/** 图生图参考图数量上限 */
+const IMAGE_REF_LIMIT = 5;
 const FRAME_TYPES: MediaType[] = ["first_frame", "last_frame"];
 const REF_TYPES: MediaType[] = [
   "reference_image",
@@ -81,10 +100,17 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "对话不存在" }, { status: 404 });
   }
 
-  // 生成模式（非法值按全能模式处理，其零素材提交等价于文生视频）
-  const mode = MODES.includes(body.mode as GenMode)
-    ? (body.mode as GenMode)
-    : "reference";
+  // 创作类型（image 走图片生成分支，其余按视频处理）
+  const creationType: CreationType =
+    body.creationType === "image" ? "image" : "video";
+
+  // 生成模式（非法值按全能模式处理，其零素材提交等价于文生视频；图片类型恒为 reference）
+  const mode: GenMode =
+    creationType === "image"
+      ? "reference"
+      : MODES.includes(body.mode as GenMode)
+        ? (body.mode as GenMode)
+        : "reference";
 
   const prompt =
     typeof body.prompt === "string" && body.prompt.trim()
@@ -122,15 +148,29 @@ export async function POST(request: Request) {
     media.push({ type: ref.type, key: ref.key });
   }
 
-  // 模式与素材的互斥校验（与 Wan3.0 API 规则一致）
+  // 模式与素材的互斥校验（视频与 Wan3.0 API 规则一致；图片仅允许 ≤5 张参考图）
   const types = media.map((m) => m.type);
-  if (mode === "text" && media.length > 0) {
+  if (creationType === "image") {
+    if (types.some((t) => t !== "reference_image")) {
+      return NextResponse.json(
+        { error: "图片生成只支持参考图素材" },
+        { status: 400 }
+      );
+    }
+    if (media.length > IMAGE_REF_LIMIT) {
+      return NextResponse.json(
+        { error: `参考图最多 ${IMAGE_REF_LIMIT} 张（当前 ${media.length} 张）` },
+        { status: 400 }
+      );
+    }
+  }
+  if (creationType === "video" && mode === "text" && media.length > 0) {
     return NextResponse.json(
       { error: "文生视频模式不支持素材" },
       { status: 400 }
     );
   }
-  if (mode === "frames") {
+  if (creationType === "video" && mode === "frames") {
     if (types.some((t) => !FRAME_TYPES.includes(t))) {
       return NextResponse.json(
         { error: "首尾帧模式只能使用首帧/尾帧图片" },
@@ -144,7 +184,7 @@ export async function POST(request: Request) {
       );
     }
   }
-  if (mode === "reference") {
+  if (creationType === "video" && mode === "reference") {
     if (types.some((t) => !REF_TYPES.includes(t))) {
       return NextResponse.json(
         { error: "全能参考模式只能使用参考图/参考视频/参考音频/文档/网页链接" },
@@ -176,9 +216,23 @@ export async function POST(request: Request) {
     );
   }
 
-  const model = MODELS.includes(body.model as (typeof MODELS)[number])
-    ? (body.model as GenerationParams["model"])
-    : "wan3.0-video";
+  // 模型与参数白名单（按创作类型分别校验；非法值回落默认）
+  const model =
+    creationType === "image"
+      ? IMAGE_MODELS.includes(body.model as (typeof IMAGE_MODELS)[number])
+        ? (body.model as GenerationParams["model"])
+        : "gpt-image-2-vip"
+      : MODELS.includes(body.model as (typeof MODELS)[number])
+        ? (body.model as GenerationParams["model"])
+        : "wan3.0-video";
+  const imageSize: ImageSize = IMAGE_SIZES.includes(body.imageSize as ImageSize)
+    ? (body.imageSize as ImageSize)
+    : "1536x1024";
+  const imageQuality: ImageQuality = IMAGE_QUALITIES.includes(
+    body.imageQuality as ImageQuality
+  )
+    ? (body.imageQuality as ImageQuality)
+    : "high";
   const resolution = RESOLUTIONS.includes(
     body.resolution as (typeof RESOLUTIONS)[number]
   )
@@ -188,13 +242,15 @@ export async function POST(request: Request) {
     ? (body.ratio as GenerationParams["ratio"])
     : "adaptive";
 
-  const duration = Number(body.duration);
+  // 时长仅视频有效；图片任务占位 -1（列 NOT NULL，无语义）
+  const duration = creationType === "image" ? -1 : Number(body.duration);
   if (
-    !Number.isInteger(duration) ||
-    duration === 0 ||
-    duration < -1 ||
-    duration > 30 ||
-    duration === 1
+    creationType === "video" &&
+    (!Number.isInteger(duration) ||
+      duration === 0 ||
+      duration < -1 ||
+      duration > 30 ||
+      duration === 1)
   ) {
     return NextResponse.json(
       { error: "duration 必须是 2-30 的整数，或 -1（智能时长）" },
@@ -226,18 +282,25 @@ export async function POST(request: Request) {
     resolution,
     ratio,
     duration,
-    audio: body.audio === undefined ? true : Boolean(body.audio),
-    promptExtend:
-      body.promptExtend === undefined ? false : Boolean(body.promptExtend),
-    watermark: Boolean(body.watermark),
+    // 声音/改写/水印仅视频有意义，图片任务恒为关
+    audio:
+      creationType === "image"
+        ? false
+        : body.audio === undefined
+          ? true
+          : Boolean(body.audio),
+    promptExtend: creationType === "video" && Boolean(body.promptExtend),
+    watermark: creationType === "video" && Boolean(body.watermark),
     seed,
+    ...(creationType === "image" ? { imageSize, imageQuality } : {}),
   };
 
   const queue = getQueue();
   const tasks = await queue.createTasks(
     user.id,
     conversationId,
-    DEFAULT_PROVIDER,
+    creationType,
+    creationType === "image" ? IMAGE_PROVIDER : DEFAULT_PROVIDER,
     params,
     count
   );

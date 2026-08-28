@@ -1,5 +1,6 @@
 import type { GenerationProvider } from "./types";
 import { wan30Provider } from "./wan30";
+import { gptImage2Provider } from "./gptImage2";
 
 /**
  * Provider 注册表。
@@ -24,6 +25,10 @@ export function listProviders(): GenerationProvider[] {
 
 // 内置 provider 注册
 registerProvider(wan30Provider);
+registerProvider(gptImage2Provider);
 
-/** 当前默认使用的 provider（后续可在请求参数中指定） */
+/** 当前默认使用的 provider（视频生成） */
 export const DEFAULT_PROVIDER = wan30Provider.name;
+
+/** 图片生成 provider（creationType=image 时使用） */
+export const IMAGE_PROVIDER = gptImage2Provider.name;

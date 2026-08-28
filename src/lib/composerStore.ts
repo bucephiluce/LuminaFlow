@@ -27,6 +27,8 @@ export interface ComposerSnapshot {
   seed: string;
   promptExtend: boolean;
   watermark: boolean;
+  imageSize: string; // 图片生成尺寸（creationType=image 用）
+  imageQuality: string; // 图片生成质量
   refChips: ComposerChip[];
   firstFrame: ComposerChip | null;
   lastFrame: ComposerChip | null;

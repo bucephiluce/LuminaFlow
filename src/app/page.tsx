@@ -53,12 +53,69 @@ const RATIOS: { value: string; label: string }[] = [
   { value: "3:4", label: "3:4" },
   { value: "9:16", label: "9:16" },
 ];
-// 创作类型（目前仅视频生成，后续扩展生图等）
-const CREATION_TYPES = [{ value: "video", label: "视频生成" }] as const;
+// 创作类型
+const CREATION_TYPES = [
+  { value: "video", label: "视频生成" },
+  { value: "image", label: "图片生成" },
+] as const;
 const MODELS = [
   { value: "wan3.0-video", label: "Wan3.0-Video", desc: "标准版" },
   { value: "wan3.0-video-prime", label: "Wan3.0-Video-Prime", desc: "高速版" },
 ] as const;
+// 图片生成模型（LaoZhang / gpt-image-2-vip）
+const IMAGE_MODELS = [
+  { value: "gpt-image-2-vip", label: "GPT Image 2 VIP", desc: "$0.03/次" },
+] as const;
+const ALL_MODELS = [...MODELS, ...IMAGE_MODELS];
+/** 模型展示名（卡片/详情共用，两类型模型表合并查） */
+function modelLabelOf(value: string): string {
+  return ALL_MODELS.find((m) => m.value === value)?.label ?? value;
+}
+// 图片生成尺寸（分组展示；dim 为机器数据用 font-mono）
+const IMAGE_SIZE_GROUPS = [
+  {
+    label: "1K 快速",
+    desc: "草稿和低成本测试",
+    sizes: [
+      { value: "1024x1024", label: "1:1 方图", dim: "1024×1024" },
+      { value: "1536x1024", label: "3:2 照片", dim: "1536×1024" },
+      { value: "1024x1536", label: "2:3 竖图", dim: "1024×1536" },
+    ],
+  },
+  {
+    label: "2K 推荐",
+    desc: "多数成图的默认选择",
+    sizes: [
+      { value: "2048x2048", label: "1:1 方图", dim: "2048×2048" },
+      { value: "2048x1152", label: "16:9 宽屏", dim: "2048×1152" },
+      { value: "1152x2048", label: "9:16 竖屏", dim: "1152×2048" },
+    ],
+  },
+  {
+    label: "4K 细节",
+    desc: "大图和最终资产",
+    sizes: [
+      { value: "3840x2160", label: "16:9 宽屏", dim: "3840×2160" },
+      { value: "2160x3840", label: "9:16 竖屏", dim: "2160×3840" },
+    ],
+  },
+] as const;
+const IMAGE_QUALITIES = ["low", "medium", "high"] as const;
+/** 图片尺寸 → 近似比例（RatioIcon/卡片占位比例用；auto 用虚线框） */
+function ratioOfImageSize(size: string): string {
+  return (
+    {
+      "1024x1024": "1:1",
+      "2048x2048": "1:1",
+      "1536x1024": "3:2",
+      "1024x1536": "2:3",
+      "2048x1152": "16:9",
+      "3840x2160": "16:9",
+      "1152x2048": "9:16",
+      "2160x3840": "9:16",
+    }[size] ?? "adaptive"
+  );
+}
 // 全能模式零素材提交即等价文生视频，故不再单列「文生视频」选项
 const MODES: { value: GenMode; label: string }[] = [
   { value: "reference", label: "全能模式" },
@@ -143,6 +200,8 @@ function RatioIcon({ ratio }: { ratio: string }) {
     "1:1": [12, 12, false],
     "3:4": [10.5, 14, false],
     "9:16": [10, 18, false],
+    "3:2": [15, 10, false],
+    "2:3": [10, 15, false],
   };
   const [w, h, dashed] = dims[ratio] ?? [18, 11, true];
   return (
@@ -314,13 +373,23 @@ function PromptText({ text }: { text?: string }) {
   return <>{parts}</>;
 }
 
-/** 生成记录的 meta 信息行（卡片 ⓘ 浮层与视频详情弹窗共用） */
+/** 生成记录的 meta 信息行（卡片 ⓘ 浮层与详情弹窗共用） */
 function buildInfoRows(task: GenerationTask): [string, string][] {
   const p = task.params;
   const fmtTime = (ts: number) =>
     new Date(ts).toLocaleString("zh-CN", { hour12: false });
+  if (task.creationType === "image") {
+    return [
+      ["模型", modelLabelOf(p.model)],
+      ["尺寸", p.imageSize === "auto" ? "自动" : (p.imageSize ?? "-")],
+      ["质量", p.imageQuality ?? "-"],
+      ["创建时间", fmtTime(task.createdAt)],
+      ["完成时间", fmtTime(task.updatedAt)],
+      ...(task.error ? [["错误", task.error] as [string, string]] : []),
+    ];
+  }
   return [
-    ["模型", MODELS.find((m) => m.value === p.model)?.label ?? p.model],
+    ["模型", modelLabelOf(p.model)],
     ["模式", MODE_LABEL[p.mode]],
     ["比例", RATIOS.find((r) => r.value === p.ratio)?.label ?? p.ratio],
     ["分辨率", p.resolution],
@@ -333,7 +402,7 @@ function buildInfoRows(task: GenerationTask): [string, string][] {
   ];
 }
 
-/** 下载视频：OSS 签名 URL 跨域时 <a download> 会失效，需 fetch 成 blob 再触发下载 */
+/** 下载产物：OSS 签名 URL 跨域时 <a download> 会失效，需 fetch 成 blob 再触发下载 */
 async function downloadVideo(url: string, filename: string) {
   const res = await fetch(url);
   if (!res.ok) return;
@@ -357,17 +426,26 @@ function TaskCard({
   onPlay: (task: GenerationTask) => void;
 }) {
   const p = task.params;
+  const isImageTask = task.creationType === "image";
   const [infoPos, setInfoPos] = useState<{ left: number; bottom: number } | null>(
     null
   );
-  const ratioClass =
-    {
-      "16:9": "aspect-video",
-      "9:16": "aspect-[9/16]",
-      "1:1": "aspect-square",
-      "4:3": "aspect-[4/3]",
-      "3:4": "aspect-[3/4]",
-    }[p.ratio as string] ?? "aspect-video";
+  const ratioClass = isImageTask
+    ? {
+        "1:1": "aspect-square",
+        "3:2": "aspect-[3/2]",
+        "2:3": "aspect-[2/3]",
+        "16:9": "aspect-video",
+        "9:16": "aspect-[9/16]",
+      }[ratioOfImageSize(p.imageSize ?? "auto")]
+    : {
+        "16:9": "aspect-video",
+        "9:16": "aspect-[9/16]",
+        "1:1": "aspect-square",
+        "4:3": "aspect-[4/3]",
+        "3:4": "aspect-[3/4]",
+      }[p.ratio as string];
+  const aspectClass = ratioClass ?? "aspect-video";
 
   const infoRows = buildInfoRows(task);
 
@@ -387,15 +465,26 @@ function TaskCard({
           <PromptText text={p.prompt} />
         </p>
       </div>
-      {/* meta 行：模型 · 时长 · 比例 · 分辨率 · 详细信息 */}
+      {/* meta 行：模型 · 参数 · 详细信息（图片显示尺寸/质量，视频显示时长/比例/分辨率） */}
       <div className="flex items-center gap-1 px-3 py-1.5 text-xs text-faint">
-        <span>{MODELS.find((m) => m.value === p.model)?.label ?? p.model}</span>
-        <span className="text-faint/60">·</span>
-        <span>{p.duration === -1 ? "智能时长" : `${p.duration}s`}</span>
-        <span className="text-faint/60">·</span>
-        <span>{RATIOS.find((r) => r.value === p.ratio)?.label ?? p.ratio}</span>
-        <span className="text-faint/60">·</span>
-        <span>{p.resolution}</span>
+        <span>{modelLabelOf(p.model)}</span>
+        {isImageTask ? (
+          <>
+            <span className="text-faint/60">·</span>
+            <span>{p.imageSize === "auto" ? "自动尺寸" : p.imageSize}</span>
+            <span className="text-faint/60">·</span>
+            <span>质量 {p.imageQuality}</span>
+          </>
+        ) : (
+          <>
+            <span className="text-faint/60">·</span>
+            <span>{p.duration === -1 ? "智能时长" : `${p.duration}s`}</span>
+            <span className="text-faint/60">·</span>
+            <span>{RATIOS.find((r) => r.value === p.ratio)?.label ?? p.ratio}</span>
+            <span className="text-faint/60">·</span>
+            <span>{p.resolution}</span>
+          </>
+        )}
         <button
           onMouseEnter={(e) => {
             const r = e.currentTarget.getBoundingClientRect();
@@ -432,9 +521,9 @@ function TaskCard({
           )}
       </div>
 
-      {/* 下部：生成结果区（成功视频可点击打开详情弹窗） */}
+      {/* 下部：生成结果区（成功产物可点击打开详情弹窗） */}
       <div
-        className={`relative w-full ${ratioClass} max-h-72 bg-paper flex items-center justify-center ${
+        className={`relative w-full ${aspectClass} max-h-72 bg-paper flex items-center justify-center ${
           task.status === "succeeded" && task.videoPath
             ? "cursor-pointer"
             : ""
@@ -449,11 +538,20 @@ function TaskCard({
         }
       >
         {task.status === "succeeded" && task.videoPath ? (
-          <LazyVideo
-            src={task.videoPath}
-            controls
-            className="h-full w-full object-contain bg-black"
-          />
+          isImageTask ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={task.videoPath}
+              alt=""
+              className="h-full w-full object-contain bg-black"
+            />
+          ) : (
+            <LazyVideo
+              src={task.videoPath}
+              controls
+              className="h-full w-full object-contain bg-black"
+            />
+          )
         ) : task.status === "failed" ? (
           <div className="flex flex-col items-center gap-2 p-4 text-center">
             <WarningIcon width={24} height={24} className="text-danger" />
@@ -493,8 +591,13 @@ function TaskCard({
         <div className="flex gap-2">
           {task.status === "succeeded" && task.videoPath && (
             <button
-              onClick={() => void downloadVideo(task.videoPath!, `${task.id}.mp4`)}
-              title="下载视频"
+              onClick={() =>
+                void downloadVideo(
+                  task.videoPath!,
+                  `${task.id}.${isImageTask ? "png" : "mp4"}`
+                )
+              }
+              title={isImageTask ? "下载图片" : "下载视频"}
               className={`${pillCls} text-xs`}
             >
               下载
@@ -756,6 +859,14 @@ export default function Home() {
     snap?.promptExtend ?? false
   ); // 智能改写默认关闭
   const [watermark, setWatermark] = useState(snap?.watermark ?? false);
+  // 图片生成参数（creationType=image 用）
+  const [imageSize, setImageSize] = useState<string>(
+    snap?.imageSize ?? "1536x1024"
+  );
+  const [imageQuality, setImageQuality] = useState<string>(
+    snap?.imageQuality ?? "high"
+  );
+  const isImage = creationType === "image";
 
   // 素材：全能参考用芯片列表；首尾帧用两个固定槽位
   const [refChips, setRefChips] = useState<Chip[]>(snap?.refChips ?? []);
@@ -1008,12 +1119,15 @@ export default function Home() {
     const input = fileInputRef.current;
     if (!input) return;
     const mixed = target.target === "reference" && target.kind === "mixed";
+    // 图片生成参考图：仅图片、可多选（最多 5 张，onFileChosen 里限）
+    const multiImage =
+      target.target === "reference" && target.kind === "image";
     input.accept = mixed
       ? "image/*,video/*,audio/*"
       : target.target === "reference"
         ? ACCEPT[target.kind as UploadKind]
         : ACCEPT.image;
-    input.multiple = mixed; // 混选入口允许一次框选多个文件
+    input.multiple = mixed || multiImage; // 混选/参考图入口允许一次框选多个文件
     input.value = "";
     input.click();
     setOpenPop(null);
@@ -1062,6 +1176,26 @@ export default function Home() {
     const files = Array.from(e.target.files ?? []);
     const target = uploadTargetRef.current;
     if (files.length === 0 || !target) return;
+
+    // 图片生成参考图入口：仅图片、逐个上传（并发）、最多 5 张
+    if (target.target === "reference" && target.kind === "image") {
+      let added = 0;
+      let skipped = 0;
+      for (const file of files) {
+        if (kindFromMime(file.type) !== "image" || imgUsed + added >= 5) {
+          skipped++;
+          continue;
+        }
+        added++;
+        const chip: Chip = { key: `c${++chipSeq}`, kind: "image", status: "uploading" };
+        setRefChips((list) => [...list, chip]);
+        void uploadOne(file, chip, target);
+      }
+      if (skipped > 0) {
+        setSubmitError(`已跳过 ${skipped} 个文件（仅支持图片，参考图最多 5 张）`);
+      }
+      return;
+    }
 
     // 混选入口：按 mime 分类、逐个上传（并发）、超上限跳过并提示
     if (target.target === "reference" && target.kind === "mixed") {
@@ -1187,6 +1321,14 @@ export default function Home() {
           `已跳过 ${dropped} 个文档（文档与网页链接互斥，且文档最多 1 个）`
         );
       }
+      // 图片生成：参考图总数不超过 5 张
+      if (isImage) {
+        const slots = Math.max(0, 5 - imgUsed);
+        if (list.length > slots) {
+          setSubmitError(`参考图最多 5 张，已跳过 ${list.length - slots} 张`);
+          list = list.slice(0, slots);
+        }
+      }
       setRefChips((l) => [...l, ...list]);
     }
     setPicker(null);
@@ -1310,6 +1452,8 @@ export default function Home() {
       seed,
       promptExtend,
       watermark,
+      imageSize,
+      imageQuality,
       refChips,
       firstFrame,
       lastFrame,
@@ -1329,6 +1473,8 @@ export default function Home() {
     seed,
     promptExtend,
     watermark,
+    imageSize,
+    imageQuality,
     refChips,
     firstFrame,
     lastFrame,
@@ -1397,7 +1543,8 @@ export default function Home() {
       if (
         ie.inputType === "insertText" &&
         ie.data === "@" &&
-        mode === "reference"
+        mode === "reference" &&
+        creationType !== "image" // 图片生成的参考图不支持「图N」引用
       ) {
         atTypedRef.current = true;
         atPendingRef.current = true;
@@ -1407,7 +1554,7 @@ export default function Home() {
     };
     el.addEventListener("beforeinput", onBeforeInput);
     return () => el.removeEventListener("beforeinput", onBeforeInput);
-  }, [mode]);
+  }, [mode, creationType]);
 
   // 记录编辑器内最后选区（点击弹层失焦后恢复插入位置）
   useEffect(() => {
@@ -1466,9 +1613,9 @@ export default function Home() {
         out.push({ key: lastFrame.record.key, type: "last_frame" });
       return out;
     }
-    // 全能模式：允许零素材（等价文生视频）
+    // 全能模式：允许零素材（等价文生视频）；图片生成只取图片芯片（参考图）
     return refChips
-      .filter((c) => c.status === "ready")
+      .filter((c) => c.status === "ready" && (!isImage || c.kind === "image"))
       .map((c) =>
         c.kind === "link"
           ? { type: "link" as MediaType, url: c.linkUrl }
@@ -1489,6 +1636,11 @@ export default function Home() {
   /** 提交前校验，返回错误提示（null 表示可提交） */
   function validate(): string | null {
     const media = collectMedia();
+    if (isImage) {
+      if (!prompt.trim() && media.length === 0)
+        return "提示词与参考图至少填写一项";
+      return null;
+    }
     if (mode === "frames" && !media.some((m) => m.type === "first_frame"))
       return "首尾帧模式请先上传首帧图片";
     if (!prompt.trim() && media.length === 0)
@@ -1510,6 +1662,7 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           conversationId: currentConvId,
+          creationType,
           mode,
           prompt: prompt.trim() || undefined,
           mediaIds: collectMedia(),
@@ -1522,6 +1675,8 @@ export default function Home() {
           seed: seed.trim() || undefined,
           promptExtend,
           watermark,
+          imageSize,
+          imageQuality,
         }),
       });
       const data = await res.json();
@@ -1557,10 +1712,13 @@ export default function Home() {
   /** 「重新编辑」：把记录的完整参数与素材覆盖回创作区 */
   async function handleReEdit(task: GenerationTask) {
     const p = task.params;
-    setMode(p.mode);
+    setCreationType(task.creationType);
+    setMode(task.creationType === "image" ? "reference" : p.mode);
     setModel(p.model);
     setRatio(p.ratio);
     setResolution(p.resolution);
+    setImageSize(p.imageSize ?? "1536x1024");
+    setImageQuality(p.imageQuality ?? "high");
     setSmartDuration(p.duration === -1);
     if (p.duration !== -1) setDuration(p.duration);
     setAudio(p.audio);
@@ -1652,8 +1810,30 @@ export default function Home() {
 
   const currentCreationType =
     CREATION_TYPES.find((c) => c.value === creationType) ?? CREATION_TYPES[0];
-  const currentModel = MODELS.find((m) => m.value === model)!;
+  // 模型列表按创作类型过滤（图片类型只有 GPT Image 2 VIP）
+  const modelOptions = isImage ? IMAGE_MODELS : MODELS;
+  const currentModel = modelOptions.find((m) => m.value === model) ?? modelOptions[0];
   const currentMode = MODES.find((m) => m.value === mode)!;
+
+  /** 切换创作类型：联动默认模型；图片类型素材走参考图（reference 芯片区） */
+  function switchCreationType(next: string) {
+    if (next === creationType) {
+      setOpenPop(null);
+      return;
+    }
+    setCreationType(next);
+    if (next === "image") {
+      setModel("gpt-image-2-vip");
+      setMode("reference");
+      setFirstFrame(null);
+      setLastFrame(null);
+      // 图片生成只支持参考图：丢弃其余类型素材（编辑器里的药丸会自动退化为文本标记）
+      setRefChips((list) => list.filter((c) => c.kind === "image"));
+    } else {
+      setModel("wan3.0-video");
+    }
+    setOpenPop(null);
+  }
   const currentRatioLabel =
     RATIOS.find((r) => r.value === ratio)?.label ?? ratio;
 
@@ -1713,6 +1893,27 @@ export default function Home() {
         label="从资产库选择"
         desc="复用已上传的图片/视频/音频"
         onClick={() => openPicker(["image", "video", "audio"], "reference")}
+      />
+    </div>
+  );
+
+  /** 图片生成「参考图」菜单：仅图片、最多 5 张（有参考图走图生图，无则文生图） */
+  const imageMenu = (
+    <div className="w-72 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop">
+      <MenuItem
+        icon={<UploadIcon width={16} height={16} />}
+        label="上传参考图"
+        used={imgUsed}
+        limit={5}
+        desc="可多选 · 最多 5 张"
+        onClick={() => pickFile({ target: "reference", kind: "image" })}
+      />
+      <div className="mx-2 my-1 border-t border-hairline" />
+      <MenuItem
+        icon={<FolderIcon width={16} height={16} />}
+        label="从资产库选择"
+        desc="复用已上传的图片"
+        onClick={() => openPicker(["image"], "reference")}
       />
     </div>
   );
@@ -1865,39 +2066,60 @@ export default function Home() {
         {/* composer 大圆角卡片（光谱渐变描边光晕） */}
         <div className="pointer-events-auto rounded-[28px] spectrum-border p-[1.5px] shadow-[0_8px_40px_-12px_rgba(124,99,242,0.25)] transition-shadow duration-200 focus-within:shadow-[0_10px_48px_-8px_rgba(124,99,242,0.5)]">
           <div className="rounded-[27px] bg-surface p-4">
-            {/* 素材区：全能模式双 tab 芯片 + 已上传素材 */}
-            {mode === "reference" && (
+            {/* 素材区：全能模式双 tab 芯片 + 已上传素材；图片生成仅参考图（≤5 张） */}
+            {(mode === "reference" || isImage) && (
               <div className="mb-3 flex flex-wrap items-center gap-2">
-                <div className="relative" data-pop>
-                  <button
-                    onClick={() =>
-                      setOpenPop(openPop === "uploadMedia" ? null : "uploadMedia")
-                    }
-                    className="flex h-14 items-center gap-2 rounded-2xl border border-dashed border-hairline bg-surface px-4 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
-                  >
-                    <PlusIcon width={16} height={16} /> 参考媒体
-                  </button>
-                  {openPop === "uploadMedia" && (
-                    <div className="absolute left-0 top-full z-40 mt-2">
-                      {mediaMenu}
+                {isImage ? (
+                  <div className="relative" data-pop>
+                    <button
+                      onClick={() =>
+                        setOpenPop(openPop === "uploadMedia" ? null : "uploadMedia")
+                      }
+                      className="flex h-14 items-center gap-2 rounded-2xl border border-dashed border-hairline bg-surface px-4 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
+                    >
+                      <PlusIcon width={16} height={16} /> 参考图
+                      <span className="text-xs text-faint">{imgUsed}/5</span>
+                    </button>
+                    {openPop === "uploadMedia" && (
+                      <div className="absolute left-0 top-full z-40 mt-2">
+                        {imageMenu}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div className="relative" data-pop>
+                      <button
+                        onClick={() =>
+                          setOpenPop(openPop === "uploadMedia" ? null : "uploadMedia")
+                        }
+                        className="flex h-14 items-center gap-2 rounded-2xl border border-dashed border-hairline bg-surface px-4 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
+                      >
+                        <PlusIcon width={16} height={16} /> 参考媒体
+                      </button>
+                      {openPop === "uploadMedia" && (
+                        <div className="absolute left-0 top-full z-40 mt-2">
+                          {mediaMenu}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-                <div className="relative" data-pop>
-                  <button
-                    onClick={() =>
-                      setOpenPop(openPop === "uploadFile" ? null : "uploadFile")
-                    }
-                    className="flex h-14 items-center gap-2 rounded-2xl border border-dashed border-hairline bg-surface px-4 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
-                  >
-                    <PaperclipIcon width={16} height={16} /> 文件/链接
-                  </button>
-                  {openPop === "uploadFile" && (
-                    <div className="absolute left-0 top-full z-40 mt-2">
-                      {fileMenu}
+                    <div className="relative" data-pop>
+                      <button
+                        onClick={() =>
+                          setOpenPop(openPop === "uploadFile" ? null : "uploadFile")
+                        }
+                        className="flex h-14 items-center gap-2 rounded-2xl border border-dashed border-hairline bg-surface px-4 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
+                      >
+                        <PaperclipIcon width={16} height={16} /> 文件/链接
+                      </button>
+                      {openPop === "uploadFile" && (
+                        <div className="absolute left-0 top-full z-40 mt-2">
+                          {fileMenu}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
+                  </>
+                )}
                 {refChips.map((chip) => {
                   const wide = chip.kind === "doc" || chip.kind === "link";
                   const label = chipLabel(chip);
@@ -2006,9 +2228,11 @@ export default function Home() {
               contentEditable
               suppressContentEditableWarning
               data-placeholder={
-                mode === "reference"
-                  ? "输入你的视频创作想法，可用「图1」「视频1」「音频1」引用素材"
-                  : "输入你的内容…"
+                isImage
+                  ? "描述你想生成的图片，可添加最多 5 张参考图"
+                  : mode === "reference"
+                    ? "输入你的视频创作想法，可用「图1」「视频1」「音频1」引用素材"
+                    : "输入你的内容…"
               }
               className="h-[11.5rem] max-h-[11.5rem] w-full overflow-y-auto whitespace-pre-wrap break-words px-1 py-2 text-[15px] leading-6 text-ink focus:outline-none"
               onInput={() => {
@@ -2120,7 +2344,7 @@ export default function Home() {
 
             {/* 底部工具栏：创作类型 → 模型 → 模式 → 格式组合 → @ → ⚙ → 提交 */}
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
-              {/* 创作类型（目前仅视频生成，后续扩展生图等） */}
+              {/* 创作类型（视频生成 / 图片生成） */}
               <div className="relative" data-pop>
                 <button
                   onClick={() =>
@@ -2128,7 +2352,11 @@ export default function Home() {
                   }
                   className={toolBtn}
                 >
-                  <VideoIcon width={14} height={14} />
+                  {isImage ? (
+                    <ImageIcon width={14} height={14} />
+                  ) : (
+                    <VideoIcon width={14} height={14} />
+                  )}
                   {currentCreationType.label}
                   <span className="text-xs text-faint">▾</span>
                 </button>
@@ -2137,13 +2365,14 @@ export default function Home() {
                     {CREATION_TYPES.map((c) => (
                       <button
                         key={c.value}
-                        onClick={() => {
-                          setCreationType(c.value);
-                          setOpenPop(null);
-                        }}
+                        onClick={() => switchCreationType(c.value)}
                         className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-muted hover:bg-paper"
                       >
-                        <VideoIcon width={14} height={14} />
+                        {c.value === "image" ? (
+                          <ImageIcon width={14} height={14} />
+                        ) : (
+                          <VideoIcon width={14} height={14} />
+                        )}
                         {c.label}
                         {creationType === c.value && (
                           <span className="ml-auto text-accent">✓</span>
@@ -2166,7 +2395,7 @@ export default function Home() {
                 </button>
                 {openPop === "model" && (
                   <div className="absolute bottom-full left-0 z-40 mb-2 w-56 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop">
-                    {MODELS.map((m) => (
+                    {modelOptions.map((m) => (
                       <button
                         key={m.value}
                         onClick={() => {
@@ -2192,8 +2421,9 @@ export default function Home() {
                 )}
               </div>
 
-              {/* 模式切换 */}
-              <div className="relative" data-pop>
+              {/* 模式切换（仅视频；图片生成不分模式） */}
+              {!isImage && (
+                <div className="relative" data-pop>
                 <button
                   onClick={() => setOpenPop(openPop === "mode" ? null : "mode")}
                   className={toolBtn}
@@ -2227,27 +2457,129 @@ export default function Home() {
                     ))}
                   </div>
                 )}
-              </div>
+                </div>
+              )}
 
-              {/* 比例+分辨率+时长+数量 组合控件 */}
+              {/* 比例+分辨率+时长+数量 组合控件（图片类型为 尺寸+质量+数量） */}
               <div className="relative" data-pop>
                 <button
                   onClick={() =>
                     setOpenPop(openPop === "format" ? null : "format")
                   }
                   className={toolBtn}
-                  title="比例 / 分辨率 / 时长 / 数量"
+                  title={isImage ? "尺寸 / 质量 / 数量" : "比例 / 分辨率 / 时长 / 数量"}
                 >
-                  <RatioIcon ratio={ratio} />
-                  {currentRatioLabel}
-                  <span className="mx-0.5 text-faint/50">·</span>
-                  {resolution}
-                  <span className="mx-0.5 text-faint/50">·</span>
-                  {count}
-                  <span className="mx-0.5 text-faint/50">·</span>
-                  {smartDuration ? "智能" : `${duration}s`}
+                  {isImage ? (
+                    <>
+                      <RatioIcon ratio={ratioOfImageSize(imageSize)} />
+                      {imageSize === "auto" ? "自动" : imageSize}
+                      <span className="mx-0.5 text-faint/50">·</span>
+                      {imageQuality}
+                      <span className="mx-0.5 text-faint/50">·</span>
+                      {count}
+                    </>
+                  ) : (
+                    <>
+                      <RatioIcon ratio={ratio} />
+                      {currentRatioLabel}
+                      <span className="mx-0.5 text-faint/50">·</span>
+                      {resolution}
+                      <span className="mx-0.5 text-faint/50">·</span>
+                      {count}
+                      <span className="mx-0.5 text-faint/50">·</span>
+                      {smartDuration ? "智能" : `${duration}s`}
+                    </>
+                  )}
                 </button>
-                {openPop === "format" && (
+                {openPop === "format" && isImage && (
+                  <div className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop">
+                    {/* 选择尺寸（按档位分组卡片） */}
+                    {IMAGE_SIZE_GROUPS.map((g, gi) => (
+                      <div key={g.label}>
+                        <p className="mb-2 text-xs font-medium text-muted">
+                          {g.label}
+                          <span className="ml-1.5 font-normal text-faint">
+                            {g.desc}
+                          </span>
+                        </p>
+                        <div className="mb-4 flex gap-1.5">
+                          {g.sizes.map((s) => (
+                            <button
+                              key={s.value}
+                              onClick={() => setImageSize(s.value)}
+                              className={`flex flex-1 flex-col items-center gap-1.5 rounded-xl border py-2 transition ${
+                                imageSize === s.value
+                                  ? "border-accent bg-accent-soft text-accent"
+                                  : "border-hairline text-muted hover:border-faint"
+                              }`}
+                            >
+                              <RatioIcon ratio={ratioOfImageSize(s.value)} />
+                              <span className="text-xs">{s.label}</span>
+                              <span className="font-mono text-[10px] text-faint">
+                                {s.dim}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                        {gi === IMAGE_SIZE_GROUPS.length - 1 && (
+                          <div className="mb-4 flex gap-1.5">
+                            <button
+                              onClick={() => setImageSize("auto")}
+                              className={`flex-1 rounded-full border py-1.5 text-xs transition ${
+                                imageSize === "auto"
+                                  ? "border-accent bg-accent-soft text-accent"
+                                  : "border-hairline text-muted hover:border-faint"
+                              }`}
+                            >
+                              自动 auto（由模型判断）
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                    <GradientDash />
+                    {/* 选择质量 */}
+                    <p className="mb-2 text-xs font-medium text-muted">
+                      选择质量
+                    </p>
+                    <div className="mb-4 flex gap-1.5">
+                      {IMAGE_QUALITIES.map((q) => (
+                        <button
+                          key={q}
+                          onClick={() => setImageQuality(q)}
+                          className={`flex-1 rounded-full border py-1.5 text-xs transition ${
+                            imageQuality === q
+                              ? "border-accent bg-accent-soft text-accent"
+                              : "border-hairline text-muted hover:border-faint"
+                          }`}
+                        >
+                          {q}
+                        </button>
+                      ))}
+                    </div>
+                    <GradientDash />
+                    {/* 选择生成数量 */}
+                    <p className="mb-2 text-xs font-medium text-muted">
+                      选择生成数量
+                    </p>
+                    <div className="flex gap-1.5">
+                      {[1, 2, 3, 4].map((n) => (
+                        <button
+                          key={n}
+                          onClick={() => setCount(n)}
+                          className={`flex-1 rounded-full border py-1.5 text-xs transition ${
+                            count === n
+                              ? "border-accent bg-accent-soft text-accent"
+                              : "border-hairline text-muted hover:border-faint"
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {openPop === "format" && !isImage && (
                   <div className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop">
                     {/* 选择比例 */}
                     <p className="mb-2 text-xs font-medium text-muted">
@@ -2351,8 +2683,8 @@ export default function Home() {
                 )}
               </div>
 
-              {/* @ 引用素材（仅全能模式） */}
-              {mode === "reference" && (
+              {/* @ 引用素材（仅视频全能模式；图片生成的参考图不支持「图N」引用） */}
+              {mode === "reference" && !isImage && (
                 <div className="relative" data-pop>
                   <button
                     onClick={() => {
@@ -2411,7 +2743,8 @@ export default function Home() {
                 >
                   清空
                 </button>
-                {/* 高级参数 */}
+                {/* 高级参数（仅视频；图片生成无这些选项） */}
+                {!isImage && (
                 <div className="relative" data-pop>
                   <button
                     onClick={() =>
@@ -2465,6 +2798,7 @@ export default function Home() {
                     </div>
                   )}
                 </div>
+                )}
 
                 {/* 提交按钮 */}
                 <button
@@ -2569,7 +2903,7 @@ export default function Home() {
         </div>
       )}
 
-      {/* 视频详情弹窗（左大视频 + 右信息面板，背板/✕/Esc 关闭） */}
+      {/* 详情弹窗（左大产物 + 右信息面板，背板/✕/Esc 关闭） */}
       {detailTask &&
         createPortal(
           <div
@@ -2588,19 +2922,28 @@ export default function Home() {
               >
                 <CloseIcon width={14} height={14} />
               </button>
-              {/* 左：大视频播放器 */}
+              {/* 左：大产物预览 */}
               <div className="flex flex-1 items-center justify-center bg-black">
-                <video
-                  src={detailTask.videoPath}
-                  controls
-                  autoPlay
-                  className="max-h-[88vh] w-full object-contain"
-                />
+                {detailTask.creationType === "image" ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={detailTask.videoPath}
+                    alt=""
+                    className="max-h-[88vh] w-full object-contain"
+                  />
+                ) : (
+                  <video
+                    src={detailTask.videoPath}
+                    controls
+                    autoPlay
+                    className="max-h-[88vh] w-full object-contain"
+                  />
+                )}
               </div>
               {/* 右：信息面板 */}
               <div className="flex w-[380px] shrink-0 flex-col overflow-y-auto p-5">
                 <h3 className="mb-2 text-sm font-semibold text-ink">
-                  视频提示词
+                  {detailTask.creationType === "image" ? "图片提示词" : "视频提示词"}
                 </h3>
                 <div className="mb-4 max-h-48 overflow-y-auto rounded-xl bg-paper p-3 text-sm leading-6 text-ink">
                   <PromptText text={detailTask.params.prompt} />
@@ -2629,7 +2972,7 @@ export default function Home() {
                     onClick={() =>
                       void downloadVideo(
                         detailTask.videoPath!,
-                        `${detailTask.id}.mp4`
+                        `${detailTask.id}.${detailTask.creationType === "image" ? "png" : "mp4"}`
                       )
                     }
                     className={`${pillCls} flex-1 justify-center text-xs`}

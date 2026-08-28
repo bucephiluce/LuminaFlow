@@ -6,6 +6,11 @@ import type { GenerationParams, MediaInput } from "@/lib/types";
  */
 export interface SubmitInput extends Omit<GenerationParams, "media"> {
   media: MediaInput[];
+  /**
+   * 图片产物就绪回调（仅图片任务由队列注入）：拿到 b64 立即转存 OSS 并返回 key，
+   * provider 侧随后即可释放 base64 内存；抛错按生成失败处理
+   */
+  onImageReady?: (imageBase64: string) => Promise<string>;
 }
 
 export interface SubmitResult {
@@ -17,6 +22,8 @@ export type PollStatus = "running" | "succeeded" | "failed";
 export interface PollResult {
   status: PollStatus;
   videoUrl?: string; // SUCCEEDED 时的远端视频地址（有效期有限，需尽快下载）
+  imageBase64?: string; // SUCCEEDED 时的图片产物 base64（未注入 onImageReady 时的兜底，队列解码转存 OSS）
+  imagePath?: string; // SUCCEEDED 时图片产物已落 OSS 的 key（经 onImageReady 回调转存，队列直接引用）
   error?: string; // 失败原因
 }
 

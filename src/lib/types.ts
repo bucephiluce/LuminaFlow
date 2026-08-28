@@ -3,6 +3,24 @@
 /** 本地任务状态 */
 export type TaskStatus = "queued" | "running" | "succeeded" | "failed";
 
+/** 创作类型（generation_records.creation_type） */
+export type CreationType = "video" | "image";
+
+/** 图片生成尺寸（gpt-image-2-vip 已验证支持；auto 由模型自行判断） */
+export type ImageSize =
+  | "1024x1024"
+  | "1536x1024"
+  | "1024x1536"
+  | "2048x2048"
+  | "2048x1152"
+  | "1152x2048"
+  | "3840x2160"
+  | "2160x3840"
+  | "auto";
+
+/** 图片生成质量 */
+export type ImageQuality = "low" | "medium" | "high";
+
 /** 生成模式：文生视频 / 首尾帧 / 全能参考 */
 export type GenMode = "text" | "frames" | "reference";
 
@@ -37,7 +55,7 @@ export interface GenerationParams {
   mode: GenMode;
   prompt?: string; // 与 media 必填其一
   media: MediaRef[]; // 存 OSS key / link 外链，不存临时 URL
-  model: "wan3.0-video" | "wan3.0-video-prime"; // 标准版 / 高速版
+  model: "wan3.0-video" | "wan3.0-video-prime" | "gpt-image-2-vip"; // 视频标准版/高速版；gpt-image-2-vip 为图片生成
   resolution: "480P" | "720P" | "1080P";
   ratio: "adaptive" | "16:9" | "21:9" | "9:16" | "1:1" | "4:3" | "3:4"; // 21:9 由 provider 转换为 adaptive + prompt 声明
   duration: number; // 2-30 秒，-1 为智能时长
@@ -45,6 +63,9 @@ export interface GenerationParams {
   promptExtend: boolean; // 智能改写
   watermark: boolean;
   seed?: number;
+  /** 图片生成参数（仅 creationType=image 使用；落库时复用 ratio/resolution 列） */
+  imageSize?: ImageSize;
+  imageQuality?: ImageQuality;
 }
 
 /** 一条生成任务记录 */
@@ -52,12 +73,13 @@ export interface GenerationTask {
   id: string; // 本地任务 id
   userId: number; // 属主用户（OSS 产物按用户隔离目录）
   conversationId: number; // 所属对话
+  creationType: CreationType; // 创作类型（video/image）
   provider: string; // provider 注册名，如 "wan30"
   providerTaskId?: string; // 远端任务 id（submit 成功后写入）
   status: TaskStatus;
   remoteStatus?: string; // 远端原始状态（PENDING/RUNNING/...）
   params: GenerationParams;
-  videoPath?: string; // OSS key（assets/generated/videos/<userId>/<随机32位>.mp4）；API 响应层签名后下发
+  videoPath?: string; // 产物 OSS key（assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png>）；API 响应层签名后下发
   error?: string;
   createdAt: number;
   updatedAt: number;

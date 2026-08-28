@@ -3,6 +3,10 @@
     "apiKey": "sk-xxxxxxxxxxxxxxxxxxxxxxxx",
     "baseUrl": "https://dashscope.aliyuncs.com"
   },
+  "laozhang": {
+    "apiKey": "sk-xxxxxxxxxxxxxxxxxxxxxxxx",
+    "baseUrl": "https://api2.laozhang.ai/v1"
+  },
   "oss": {
     "accessKeyId": "your-access-key-id",
     "accessKeySecret": "your-access-key-secret",
@@ -17,5 +21,6 @@
     "database": "luminaflow"
   },
   "sessionSecret": "replace-with-random-64-hex",
-  "maxConcurrency": 10
+  "maxConcurrency": 10,
+  "imageMaxConcurrency": 50
 }
