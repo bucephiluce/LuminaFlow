@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import type { AssetObject, UploadKind } from "@/lib/types";
 import LazyVideo from "@/components/LazyVideo";
@@ -11,6 +11,46 @@ import {
   ImageIcon,
   VideoIcon,
 } from "@/components/icons";
+
+/** 签名预览图（1h 过期兜底）：加载失败时对该 key 重签一次换新 URL（每 key 只试一次，防 404 循环） */
+function ResignImg({
+  assetKey,
+  url,
+  alt,
+  className,
+}: {
+  assetKey: string;
+  url: string;
+  alt: string;
+  className?: string;
+}) {
+  const [fresh, setFresh] = useState<string | null>(null);
+  const tried = useRef(false);
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={fresh ?? url}
+      alt={alt}
+      loading="lazy"
+      className={className}
+      onError={() => {
+        if (tried.current) return;
+        tried.current = true;
+        fetch("/api/assets/sign", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ keys: [assetKey] }),
+        })
+          .then((r) => r.json())
+          .then((d) => {
+            const u = d.urls?.[assetKey];
+            if (u) setFresh(u);
+          })
+          .catch(() => {});
+      }}
+    />
+  );
+}
 
 const KIND_TABS: { value: UploadKind; label: string; icon: typeof ImageIcon }[] =
   [
@@ -41,11 +81,10 @@ function groupByDate(list: AssetObject[]): [string, AssetObject[]][] {
 function AssetThumb({ asset }: { asset: AssetObject }) {
   if (asset.kind === "image") {
     return (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img
-        src={asset.url}
+      <ResignImg
+        assetKey={asset.key}
+        url={asset.url}
         alt={asset.name}
-        loading="lazy"
         className="h-full w-full object-cover"
       />
     );

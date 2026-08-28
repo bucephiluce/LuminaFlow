@@ -23,8 +23,9 @@ function getBaseUrl(): string {
 const REQUEST_TIMEOUT_MS = 300_000;
 /** 参考图字节下载超时（自有 OSS 签名 URL，正常秒级） */
 const MEDIA_DOWNLOAD_TIMEOUT_MS = 60_000;
-/** 结局兜底驻留上限：超过 10 分钟未被 poll 取走的 entry 直接中止并清除（防泄漏） */
-const PENDING_MAX_AGE_MS = 600_000;
+/** 结局兜底驻留上限：超过 15 分钟未被 poll 取走的 entry 直接中止并清除（防泄漏；
+ *  极端情况 5 张参考图各吃满 60s 下载 + 300s 生成 ≈ 600s，留足余量） */
+const PENDING_MAX_AGE_MS = 900_000;
 
 /** 进行中请求的结局（done 前 poll 一律返回 running，不阻塞队列 worker） */
 interface PendingImage {

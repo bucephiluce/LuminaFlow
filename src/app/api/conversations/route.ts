@@ -30,7 +30,7 @@ export async function GET() {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "未登录" }, { status: 401 });
   const [rows] = await getDb().query(
-    "SELECT * FROM conversations WHERE user_id = ? ORDER BY updated_at DESC, id DESC",
+    "SELECT * FROM conversations WHERE user_id = ? ORDER BY updated_at DESC, id DESC LIMIT 100",
     [user.id]
   );
   return NextResponse.json({

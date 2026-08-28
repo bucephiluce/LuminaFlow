@@ -32,8 +32,9 @@ export async function POST(request: Request) {
     const record = await saveUpload(file, user.id);
     return NextResponse.json(record, { status: 201 });
   } catch (err) {
+    console.error("[uploads] 上传失败：", err);
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
+      { error: "上传失败，请稍后重试" },
       { status: 400 }
     );
   }

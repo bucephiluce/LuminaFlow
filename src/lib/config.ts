@@ -33,6 +33,8 @@ export interface AppConfig {
   maxConcurrency: number;
   /** 图片生成任务并发上限（image 池与 video 池独立） */
   imageMaxConcurrency: number;
+  /** 是否开放注册接口（默认关，防批量刷库；UI 本就不暴露入口） */
+  openRegister?: boolean;
 }
 
 const globalKey = "__lumina_flow_config__";

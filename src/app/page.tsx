@@ -276,30 +276,14 @@ function CoverThumb({ url }: { url: string | null }) {
   );
 }
 
-/** 卡片上素材缩略图行：按 media 的 key 批量重签后展示（图标样式与创作区芯片一致） */
-function MediaThumbs({ media }: { media: MediaRef[] }) {
-  const [urls, setUrls] = useState<Record<string, string>>({});
-  const keysKey = media
-    .map((m) => m.key ?? "")
-    .filter(Boolean)
-    .join(",");
-
-  useEffect(() => {
-    const keys = keysKey.split(",").filter(Boolean);
-    if (keys.length === 0) return;
-    const t = setTimeout(() => {
-      fetch("/api/assets/sign", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ keys }),
-      })
-        .then((r) => r.json())
-        .then((d) => setUrls(d.urls ?? {}))
-        .catch(() => {});
-    }, 0);
-    return () => clearTimeout(t);
-  }, [keysKey]);
-
+/** 卡片上素材缩略图行：签名 URL 由 Home 层批量重签后经 props 透传（图标样式与创作区芯片一致） */
+function MediaThumbs({
+  media,
+  urls,
+}: {
+  media: MediaRef[];
+  urls: Record<string, string>;
+}) {
   if (media.length === 0) return null;
   return (
     <div className="mb-1.5 flex flex-wrap gap-1.5">
@@ -405,11 +389,13 @@ function downloadAsset(key: string, filename: string) {
 
 function TaskCard({
   task,
+  signMap,
   onDelete,
   onReEdit,
   onPlay,
 }: {
   task: GenerationTask;
+  signMap: Record<string, string>; // 素材 key → 签名预览 URL（Home 层批量重签）
   onDelete: (id: string) => void;
   onReEdit: (task: GenerationTask) => void;
   onPlay: (task: GenerationTask) => void;
@@ -444,7 +430,7 @@ function TaskCard({
       <div className="flex gap-2.5 p-3 pb-0">
         {p.media.length > 0 && (
           <div className="shrink-0">
-            <MediaThumbs media={p.media} />
+            <MediaThumbs media={p.media} urls={signMap} />
           </div>
         )}
         <p
@@ -616,6 +602,46 @@ function TaskCard({
   );
 }
 
+/** 签名预览图（1h 过期兜底）：加载失败时对该 key 重签一次换新 URL（每 key 只试一次，防 404 循环） */
+function ResignImg({
+  assetKey,
+  url,
+  alt,
+  className,
+}: {
+  assetKey?: string;
+  url: string;
+  alt: string;
+  className?: string;
+}) {
+  const [fresh, setFresh] = useState<string | null>(null);
+  const tried = useRef(false);
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={fresh ?? url}
+      alt={alt}
+      loading="lazy"
+      className={className}
+      onError={() => {
+        if (tried.current || !assetKey) return;
+        tried.current = true;
+        fetch("/api/assets/sign", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ keys: [assetKey] }),
+        })
+          .then((r) => r.json())
+          .then((d) => {
+            const u = d.urls?.[assetKey];
+            if (u) setFresh(u);
+          })
+          .catch(() => {});
+      }}
+    />
+  );
+}
+
 /** 素材芯片缩略内容 */
 function ChipThumb({ chip }: { chip: Chip }) {
   if (chip.status === "uploading") {
@@ -635,9 +661,9 @@ function ChipThumb({ chip }: { chip: Chip }) {
   }
   if (chip.kind === "image" && chip.record) {
     return (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img
-        src={chip.record.url} // 签名预览 URL（1h）
+      <ResignImg
+        assetKey={chip.record.key}
+        url={chip.record.url} // 签名预览 URL（1h）
         alt={chip.record.name}
         className="h-full w-full object-cover"
       />
@@ -718,9 +744,9 @@ function PillPreview({
     >
       <span className="block overflow-hidden rounded-2xl border border-hairline bg-surface shadow-xl">
         {chip.kind === "image" && chip.record ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={chip.record.url}
+          <ResignImg
+            assetKey={chip.record.key}
+            url={chip.record.url}
             alt={label}
             className="w-full object-contain"
           />
@@ -868,6 +894,30 @@ export default function Home() {
   );
   const isImage = creationType === "image";
 
+  // 历史卡片素材缩略图的签名 URL 表（key → url）：Home 层一次批量重签，透传给各卡片，
+  // 替代原来每卡各自 POST /api/assets/sign（signUrl 服务端带缓存，重复签名无副作用）
+  const [signMap, setSignMap] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const keys = [
+      ...new Set(
+        tasks.flatMap((t) =>
+          t.params.media
+            .map((m) => m.key)
+            .filter((k): k is string => typeof k === "string" && k.length > 0)
+        )
+      ),
+    ];
+    if (keys.length === 0) return;
+    fetch("/api/assets/sign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keys }),
+    })
+      .then((r) => r.json())
+      .then((d) => setSignMap(d.urls ?? {}))
+      .catch(() => {});
+  }, [tasks]);
+
   // 素材：全能参考用芯片列表；首尾帧用两个固定槽位
   const [refChips, setRefChips] = useState<Chip[]>(snap?.refChips ?? []);
   const [firstFrame, setFirstFrame] = useState<Chip | null>(
@@ -891,6 +941,13 @@ export default function Home() {
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 2500);
   }
+
+  // 卸载时清理 toast 计时器（防卸载后 setState）
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
+  }, []);
 
   // 「回到底部」胶囊：离开底部超过一屏多时显示
   const [showToBottom, setShowToBottom] = useState(false);
@@ -974,6 +1031,12 @@ export default function Home() {
     scrollBottomOnce.current = true;
   }, [currentConvId]);
 
+  // 轮询渲染签名：与上次相同则跳过 setTasks/setStats（无变化不重渲染；切换对话时重置）
+  const lastSigRef = useRef("");
+  useEffect(() => {
+    lastSigRef.current = "";
+  }, [currentConvId]);
+
   const refresh = useCallback(async () => {
     const seq = ++refreshSeq.current;
     try {
@@ -982,6 +1045,12 @@ export default function Home() {
       if (!res.ok) return;
       const data = (await res.json()) as GenerationsResponse;
       if (seq !== refreshSeq.current) return; // 已有更新的请求发出，本响应作废
+      const sig =
+        data.tasks.map((t) => `${t.id}:${t.status}:${t.updatedAt}`).join("|") +
+        "#" +
+        JSON.stringify(data.stats);
+      if (sig === lastSigRef.current) return; // 任务与队列概览均无变化
+      lastSigRef.current = sig;
       setTasks(data.tasks);
       setStats(data.stats);
       if (scrollBottomOnce.current) {
@@ -1172,9 +1241,11 @@ export default function Home() {
     target: NonNullable<typeof uploadTargetRef.current>
   ) {
     const place = (updater: (c: Chip) => Chip) => {
-      if (target.target === "first") setFirstFrame((c) => (c ? updater(c) : c));
+      // 按 chip.key 校验再回写：上传途中用户已替换/删除芯片时，迟到的结果不覆盖新芯片
+      if (target.target === "first")
+        setFirstFrame((c) => (c && c.key === chip.key ? updater(c) : c));
       else if (target.target === "last")
-        setLastFrame((c) => (c ? updater(c) : c));
+        setLastFrame((c) => (c && c.key === chip.key ? updater(c) : c));
       else
         setRefChips((list) =>
           list.map((c) => (c.key === chip.key ? updater(c) : c))
@@ -2365,9 +2436,12 @@ export default function Home() {
                 });
               }}
               onMouseOut={(e) => {
-                if ((e.target as HTMLElement).closest?.("[data-token]")) {
-                  setPillPreview(null);
-                }
+                const pill = (e.target as HTMLElement).closest?.("[data-token]");
+                if (!pill) return;
+                // 仍在同一药丸内移动（子元素间切换）不关闭预览，防抖
+                const to = e.relatedTarget as Node | null;
+                if (to && (pill as HTMLElement).contains(to)) return;
+                setPillPreview(null);
               }}
             />
             {pillPreview && (
@@ -2891,6 +2965,7 @@ export default function Home() {
                 <TaskCard
                   key={t.id}
                   task={t}
+                  signMap={signMap}
                   onDelete={handleDelete}
                   onReEdit={(task) => void handleReEdit(task)}
                   onPlay={(task) => {

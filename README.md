@@ -6,7 +6,7 @@ AI 视频/图片生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格�
 
 ## 功能
 
-- 登录认证：用户名/密码登录（httpOnly 会话 cookie，7 天），未登录访问一律跳转 /login（API 返回 401）
+- 登录认证：用户名/密码登录（httpOnly 会话 cookie，7 天，生产环境 secure），未登录访问一律跳转 /login（API 返回 401）；**登录防爆破限流**（IP+username 连续失败 5 次锁 15 分钟，内存滑动窗口）；**注册接口默认关闭**（`openRegister`）
 - 左侧固定窄导航（✨ 生成 / 🗂 资产）+ 生成页内**二级对话栏**（w-56，可收起）：「开启创作」+「新对话」按钮 + 最近对话列表（封面小图 + 标题，点击切换，悬停删除，底部退出登录）
 - 对话体系：生成记录按对话分组；默认进入「默认创作」；对话仍叫「新对话」时自动用首条 prompt 前 6 字命名，封面自动取最新成功记录
 - 创作类型（工具栏切换）：**视频生成**（Wan3.0-Video 标准版 / Wan3.0-Video-Prime 高速版）/ **图片生成**（GPT Image 2 VIP，$0.03/次）
@@ -49,6 +49,7 @@ cp luminaflow.config.example.json luminaflow.config.json
 | `sessionSecret` | 会话 HMAC 签名密钥（随机 32 位 hex） | 必填 |
 | `maxConcurrency` | 视频生成任务并发上限 | `10` |
 | `imageMaxConcurrency` | 图片生成任务并发上限（与视频池独立） | `50` |
+| `openRegister` | 是否开放注册接口 `POST /api/auth/register` | `false` |
 
 > 注意：`src/middleware.ts` 运行在 Edge 运行时，不读配置文件，仅做会话 cookie 存在性检查；签名真伪由 Node 侧 `getCurrentUser` 严格校验（所有受保护 API 均经过它）。
 
@@ -130,7 +131,7 @@ users 1 ──── n conversations 1 ──── n generation_records
 
 - `POST /api/auth/login` — `{username, password}`，成功种 httpOnly cookie `lf_session`
 - `POST /api/auth/logout` — 清除会话
-- `POST /api/auth/register` — `{username, password, nickname?}` 预留注册接口（用户名 2-32 位、密码 6-64 位，重名 409；UI 不暴露入口）
+- `POST /api/auth/register` — `{username, password, nickname?}` 预留注册接口（用户名 2-32 位、密码 6-64 位，重名 409；UI 不暴露入口；**默认关闭返回 404，`openRegister: true` 才开放**）
 - `GET /api/auth/me` — 当前用户
 
 ### 对话
@@ -146,7 +147,7 @@ users 1 ──── n conversations 1 ──── n generation_records
 - `GET /api/generations?conversationId=` — 当前用户任务（可按对话过滤）+ 队列概览（OSS key 现签 6 小时签名 URL 下发）
 - `DELETE /api/generations/[id]` — 删除任务（限本人、**限终态 succeeded/failed**，生成中返回 400）及产物 OSS 对象
 - `POST /api/uploads` — 上传素材到自有 OSS（按用户隔离目录）
-- `GET /api/assets?kind=` / `DELETE /api/assets` — 资产列表（按用户过滤，图片/视频含生成产物）/ 删除（限本人资产）
+- `GET /api/assets?kind=` / `DELETE /api/assets` — 资产列表（按用户过滤，图片/视频含生成产物）/ 删除（嵌套用户目录限本人；**历史扁平遗留文件仅 admin 可删**）
 - `POST /api/assets/sign` — 批量重签 1 小时预览 URL（body `{keys: string[]}`，仅本人资产）
 - `GET /api/assets/download?key=&name=` — 代理下载（同源流式转发 + `Content-Disposition: attachment`，仅本人资产；**下载必须走它**：bucket 未配 CORS，浏览器直连签名 URL 被拦，`<a download>` 跨域失效）
 
@@ -207,7 +208,8 @@ luminaflow.config.example.json     # 配置模板（提交进 git）
 - gpt-image-2-vip 是同步长请求（30s~2min+，fetch 超时 5 分钟）：生成完成即落 OSS（b64 不驻留内存）；但**服务重启会打断进行中的请求**，`recover()` 将 running 图片任务重新入队重提——任务不丢，但被中断的任务会**重新产生一次计费**
 - 21:9 比例为变通实现：UI/DB 记 21:9，submit 时转 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（见 `src/lib/providers/wan30.ts`），新增非官方比例照此办理
 - 会话 cookie 为自签 HMAC（无服务端会话表），签发后到期前无法单独吊销；改 SESSION_SECRET 可全部失效
-- 注册接口 `POST /api/auth/register` 无鉴权无限流（预留未暴露 UI），对外开放前需先加防护；登录接口无防爆破限流
+- 注册接口 `POST /api/auth/register` 默认关闭（`openRegister`，预留未暴露 UI）；登录限流为单进程内存实现（多实例部署不共享计数，需外置限流）
+- API 错误响应统一脱敏：catch 块 console.error 记原文，响应只给通用文案（不透出 OSS/MySQL 内部细节）
 - 素材签名预览 URL 1 小时过期，页面停留过久缩略图可能失效（刷新重签）
 - 资产列表 `max-keys=1000` 未分页
 - 参考视频/音频「总时长 ≤15s」、图片尺寸/宽高比限制未做服务端预校验，不符合时由百炼在生成阶段报错并展示在卡片上

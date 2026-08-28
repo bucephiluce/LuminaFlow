@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import { hashPassword } from "@/lib/auth";
+import { getConfig } from "@/lib/config";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -8,8 +9,12 @@ export const dynamic = "force-dynamic";
 /**
  * POST /api/auth/register — {username, password, nickname?}
  * 预留接口（UI 不暴露入口）：创建用户并返回 id。
+ * 默认关闭（luminaflow.config.json openRegister=false），防无防护批量刷库。
  */
 export async function POST(request: Request) {
+  if (!getConfig().openRegister) {
+    return NextResponse.json({ error: "不存在" }, { status: 404 });
+  }
   let body: Record<string, unknown>;
   try {
     body = await request.json();

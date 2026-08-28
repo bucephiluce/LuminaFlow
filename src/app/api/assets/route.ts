@@ -61,14 +61,15 @@ export async function GET(request: Request) {
       .sort((a, b) => b.lastModified.localeCompare(a.lastModified));
     return NextResponse.json({ objects });
   } catch (err) {
+    console.error("[assets] 列表失败：", err);
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
+      { error: "加载失败，请稍后重试" },
       { status: 500 }
     );
   }
 }
 
-/** DELETE /api/assets — body {key}，删除 OSS 对象（仅限自己的资产或历史扁平文件） */
+/** DELETE /api/assets — body {key}，删除 OSS 对象（嵌套用户目录限本人；历史扁平文件仅 admin） */
 export async function DELETE(request: Request) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "未登录" }, { status: 401 });
@@ -78,15 +79,28 @@ export async function DELETE(request: Request) {
   } catch {
     return NextResponse.json({ error: "请求体必须是 JSON" }, { status: 400 });
   }
-  if (!isOwnAssetKey(body.key, user.id)) {
+  // 多用户改造前的扁平遗留文件（assets/<dir>/<file>）对所有用户可见，
+  // 但删除权限收紧为仅 admin；嵌套用户目录维持 isOwnAssetKey 归属校验
+  const isFlatLegacy =
+    typeof body.key === "string" &&
+    /^assets\/(?:images|videos|audios|docs)\/[^/]+$/.test(body.key);
+  if (isFlatLegacy) {
+    if (user.username !== "admin") {
+      return NextResponse.json(
+        { error: "历史遗留文件仅管理员可删除" },
+        { status: 403 }
+      );
+    }
+  } else if (!isOwnAssetKey(body.key, user.id)) {
     return NextResponse.json({ error: "非法的资产 key" }, { status: 400 });
   }
   try {
-    await getOss().delete(body.key);
+    await getOss().delete(body.key as string);
     return NextResponse.json({ ok: true });
   } catch (err) {
+    console.error("[assets] 删除失败：", err);
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
+      { error: "操作失败，请稍后重试" },
       { status: 500 }
     );
   }

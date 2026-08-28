@@ -447,7 +447,11 @@ class QueueManager {
       const result = await provider.poll(task.providerTaskId);
       task.pollFailures = 0; // 查询成功，连续失败计数清零
       if (result.status === "running") {
-        this.update(task, { remoteStatus: "RUNNING" });
+        // remoteStatus 无变化时不写库：否则每次 poll 都刷 updated_at（写放大，
+        // 且 updatedAt 变化会让前端签名 URL 相关的刷新判断失效）
+        if (task.remoteStatus !== "RUNNING") {
+          this.update(task, { remoteStatus: "RUNNING" });
+        }
       } else if (result.status === "failed") {
         this.update(task, {
           status: "failed",
@@ -501,7 +505,8 @@ class QueueManager {
           error: `连续 ${failures} 次查询失败，任务终止：${message}`,
         });
       } else {
-        this.update(task, { error: message });
+        // 瞬态失败只记内存：落库会让 running 任务详情挂上误导性错误行（抖动自愈后不消）
+        task.error = message;
       }
     }
   }

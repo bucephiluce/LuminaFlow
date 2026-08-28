@@ -22,5 +22,6 @@
   },
   "sessionSecret": "replace-with-random-64-hex",
   "maxConcurrency": 10,
-  "imageMaxConcurrency": 50
+  "imageMaxConcurrency": 50,
+  "openRegister": false
 }

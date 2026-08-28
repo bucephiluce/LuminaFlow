@@ -36,8 +36,9 @@ export async function GET(request: Request) {
     const stream = Readable.toWeb(result.stream) as ReadableStream;
     return new NextResponse(stream, { headers });
   } catch (err) {
+    console.error("[assets/download] 下载失败：", err);
     return NextResponse.json(
-      { error: `下载失败：${err instanceof Error ? err.message : String(err)}` },
+      { error: "下载失败，请稍后重试" },
       { status: 404 }
     );
   }

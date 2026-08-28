@@ -27,6 +27,9 @@
 6. **Edge middleware 不能读配置文件**：`src/middleware.ts` 只做会话 cookie 存在性检查，验签在 Node 侧 `getCurrentUser`（所有受保护 API 都过它）。
 7. **下载必须走 `/api/assets/download` 代理**：bucket 未配 CORS，浏览器 fetch 签名 URL 直接被拦（`access-control-allow-origin` 缺失、预检 403），`<a download>` 对跨域 URL 也失效——两个坑叠加导致「fetch blob 再 a.click」的下载方式整体不可用。代理路由同源流式转发（`Content-Disposition: attachment`），前端只需 `<a href>` 指过去。预览（`<img>`/`<video>` 标签加载）不受 CORS 限制，无需代理。
 8. **生成中任务禁删**：queued/running 任务单删（400）与对话级联删（400）都被后端拒绝，只有终态可删——已计费的进行中任务不允许被抹掉；`cancel()` 只留给兜底判死路径，删除路径不再触达进行中任务。
+9. **running 任务的 updated_at 别乱刷**：queue poll 时 remoteStatus 无变化不写库（写放大，且前端按 `id:status:updatedAt` 计算轮询签名、相同则跳过 setTasks 重渲染）；瞬态 poll 失败（网络抖动）只写内存 `task.error` 不落库，自愈后 running 任务详情不挂误导性错误行。
+10. **错误响应脱敏**：API 的 catch 一律 `console.error` 记原文、响应只给通用文案（「操作失败，请稍后重试」类），不把 OSS/MySQL 内部错误透给前端；业务校验类 400（参数非法、越权）仍给具体文案。
+11. **缩略图签名统一走批量**：历史卡片素材图由 Home 层收集所有可见任务的 media key 一次 POST `/api/assets/sign`（signMap 透传 TaskCard → MediaThumbs），不各自请求；预览图 1h 过期靠 `ResignImg` 的 onError 对该 key 重签一次兜底（每 key 只试一次防 404 循环）。签名一律走 `signUrl` 缓存（坑 3）。
 
 ## UI 规范
 
@@ -39,13 +42,13 @@
 ## 架构关键点
 
 - **任务持久层是 MySQL `generation_records` 表**，内存 Map 只持有跃任务（queued/running）；重启后从库恢复。任务状态机改动以 `src/lib/queue.ts` 为准。
-- **OSS 目录按用户隔离**：上传 `assets/<images|videos|audios|docs>/<userId>/`；生成产物 `assets/generated/<videos|images>/<userId>/<随机32位>.<ext>`。访问控制靠 `isOwnAssetKey`（`src/lib/oss.ts`）——**新增任何资产相关接口（签名/删除/引用）都必须过这个校验**。多用户改造前的历史扁平文件（`assets/<dir>/<file>`）对所有用户可见，是刻意保留的兼容。
+- **OSS 目录按用户隔离**：上传 `assets/<images|videos|audios|docs>/<userId>/`；生成产物 `assets/generated/<videos|images>/<userId>/<随机32位>.<ext>`。访问控制靠 `isOwnAssetKey`（`src/lib/oss.ts`）——**新增任何资产相关接口（签名/删除/引用）都必须过这个校验**。多用户改造前的历史扁平文件（`assets/<dir>/<file>`）对所有用户可见（刻意保留的兼容），但**删除权限仅 admin**。
 - **生成产物命名用 32 位随机码**（`randomBytes(16)`），不用顺序 id，防遍历。
 - **prompt 编辑器是 contentEditable 非受控富文本**（`src/app/page.tsx`），素材药丸是真实内嵌节点（data-token）；文本提取用纯函数 `src/lib/promptText.ts`（单测 `scripts/test-prompt-text.mjs`，改提取逻辑必跑）。
 - **创作区状态快照** `src/lib/composerStore.ts`（模块级单例）：切到资产页再回来状态保留，F5 丢失是已知行为。
-- **provider 抽象**：`src/lib/providers/`（接口 types.ts / 注册表 registry.ts / wan30.ts 视频 / gptImage2.ts 图片）。新增生图或其他视频模型按 README「如何新增一个 provider」执行；`generation_records.creation_type` 区分 video/image。**两个约定**：① 同步接口（如 LaoZhang）按 gptImage2 模式接——submit 启动请求即返回本地 taskId，poll 非阻塞查询结局；拿到 b64 经队列注入的 `onImageReady` 回调**立即落 OSS 并释放内存**（回调内做删除竞态检查，转存失败即任务失败），poll 返回 OSS key；`recover()` 把重启前 running 的图片任务重置为 queued 重提（**重新计费**，注释与 README 已写明）；同步接口 provider 还要实现 `cancel(taskId)`（中止 fetch + 清内存，queue 在任务删除/驱逐/兜底判死时调用；pending entry 超 10 分钟未取走也会被 poll 顺手清扫）；② 图片任务的 imageSize/imageQuality 复用 `ratio`/`resolution` 两列落库（queue.ts 里双向映射，免表结构变更）；③ **尺寸直选**：format 弹层尺寸区（1K/2K/4K 三排 × 10 比例共 30 档 + auto）选中值直接作为 imageSize（×→x）传给 API——route 校验为 auto 或每维 256-8192 的任意 WxH，gpt-image-2-vip 实测任意尺寸精确返回；不再经 prompt 文本标记传递尺寸。
+- **provider 抽象**：`src/lib/providers/`（接口 types.ts / 注册表 registry.ts / wan30.ts 视频 / gptImage2.ts 图片）。新增生图或其他视频模型按 README「如何新增一个 provider」执行；`generation_records.creation_type` 区分 video/image。**两个约定**：① 同步接口（如 LaoZhang）按 gptImage2 模式接——submit 启动请求即返回本地 taskId，poll 非阻塞查询结局；拿到 b64 经队列注入的 `onImageReady` 回调**立即落 OSS 并释放内存**（回调内做删除竞态检查，转存失败即任务失败），poll 返回 OSS key；`recover()` 把重启前 running 的图片任务重置为 queued 重提（**重新计费**，注释与 README 已写明）；同步接口 provider 还要实现 `cancel(taskId)`（中止 fetch + 清内存，queue 在任务删除/驱逐/兜底判死时调用；pending entry 超 15 分钟未取走也会被 poll 顺手清扫）；② 图片任务的 imageSize/imageQuality 复用 `ratio`/`resolution` 两列落库（queue.ts 里双向映射，免表结构变更）；③ **尺寸直选**：format 弹层尺寸区（1K/2K/4K 三排 × 10 比例共 30 档 + auto）选中值直接作为 imageSize（×→x）传给 API——route 校验为 auto 或每维 256-8192 的任意 WxH，gpt-image-2-vip 实测任意尺寸精确返回；不再经 prompt 文本标记传递尺寸。
 - **并发按创作类型拆池**：queue.ts 的 tick() 对 video/image 分别计 running、分别限流（`maxConcurrency`=10 / `imageMaxConcurrency`=50），互不占槽；stats() 返回两池合并值供前端展示。
-- **登录**：scrypt 密码哈希 + 自签 HMAC cookie（`lf_session`，7 天）。注册接口 `POST /api/auth/register` 已预留但 UI 未暴露（无鉴权无限流，对外开放前需先加防护）。
+- **登录**：scrypt 密码哈希 + 自签 HMAC cookie（`lf_session`，7 天，生产 secure）；登录接口内存限流（IP+username 连续失败 5 次锁 15 分钟）。注册接口 `POST /api/auth/register` 已预留但 UI 未暴露，**默认关闭**（`luminaflow.config.json` 的 `openRegister`，开了才可用）。
 
 ## 脚本
 
