@@ -71,35 +71,6 @@ const ALL_MODELS = [...MODELS, ...IMAGE_MODELS];
 function modelLabelOf(value: string): string {
   return ALL_MODELS.find((m) => m.value === value)?.label ?? value;
 }
-// 图片生成尺寸（分组展示；dim 为机器数据用 font-mono）
-const IMAGE_SIZE_GROUPS = [
-  {
-    label: "1K 快速",
-    desc: "草稿和低成本测试",
-    sizes: [
-      { value: "1024x1024", label: "1:1 方图", dim: "1024×1024" },
-      { value: "1536x1024", label: "3:2 照片", dim: "1536×1024" },
-      { value: "1024x1536", label: "2:3 竖图", dim: "1024×1536" },
-    ],
-  },
-  {
-    label: "2K 推荐",
-    desc: "多数成图的默认选择",
-    sizes: [
-      { value: "2048x2048", label: "1:1 方图", dim: "2048×2048" },
-      { value: "2048x1152", label: "16:9 宽屏", dim: "2048×1152" },
-      { value: "1152x2048", label: "9:16 竖屏", dim: "1152×2048" },
-    ],
-  },
-  {
-    label: "4K 细节",
-    desc: "大图和最终资产",
-    sizes: [
-      { value: "3840x2160", label: "16:9 宽屏", dim: "3840×2160" },
-      { value: "2160x3840", label: "9:16 竖屏", dim: "2160×3840" },
-    ],
-  },
-] as const;
 const IMAGE_QUALITIES = ["low", "medium", "high"] as const;
 // 图片生成分辨率表（10 比例 × 3 档；gpt-image-2-vip 实测接受任意 WxH，不限文档列表）
 const IMAGE_RESOLUTION_ROWS: { ratio: string; tiers: [string, string, string] }[] = [
@@ -115,18 +86,9 @@ const IMAGE_RESOLUTION_ROWS: { ratio: string; tiers: [string, string, string] }[
   { ratio: "4:5", tiers: ["896×1152", "1792×2304", "3584×4608"] },
 ];
 const RES_TIER_LABELS = ["1K", "2K", "4K"] as const;
-/** 分辨率药丸的 prompt 标记前缀（data-token 与提取文本共用，随 prompt 发给模型） */
-const RES_TOKEN_PREFIX = "【分辨率】";
-/** 由尺寸查比例标签（药丸显示「比例 · 尺寸」用；表外尺寸返回 null 只显示尺寸） */
-function ratioOfResDim(dim: string): string | null {
-  for (const r of IMAGE_RESOLUTION_ROWS) {
-    if ((r.tiers as readonly string[]).includes(dim)) return r.ratio;
-  }
-  return null;
-}
-/** 图片尺寸 → 近似比例（RatioIcon/卡片占位比例用；auto 用虚线框） */
+/** 图片尺寸（WxH）→ 比例（RatioIcon/卡片占位比例用；先查常用映射再查 30 档表，auto/未知用虚线框） */
 function ratioOfImageSize(size: string): string {
-  return (
+  const known = (
     {
       "1024x1024": "1:1",
       "2048x2048": "1:1",
@@ -136,8 +98,14 @@ function ratioOfImageSize(size: string): string {
       "3840x2160": "16:9",
       "1152x2048": "9:16",
       "2160x3840": "9:16",
-    }[size] ?? "adaptive"
-  );
+    } as Record<string, string>
+  )[size];
+  if (known) return known;
+  const dim = size.replace("x", "×"); // 分辨率表用 × 记尺寸
+  for (const r of IMAGE_RESOLUTION_ROWS) {
+    if ((r.tiers as readonly string[]).includes(dim)) return r.ratio;
+  }
+  return "adaptive";
 }
 // 全能模式零素材提交即等价文生视频，故不再单列「文生视频」选项
 const MODES: { value: GenMode; label: string }[] = [
@@ -189,7 +157,6 @@ type Pop =
   | "model"
   | "mode"
   | "format"
-  | "resolution"
   | "at"
   | "uploadMedia"
   | "uploadFile"
@@ -729,20 +696,6 @@ function makePill(chip: Chip, label: string): HTMLElement {
   el.dataset.token = label;
   el.className = PILL_CLS;
   updatePillContent(el, chip, label);
-  return el;
-}
-
-/** 创建分辨率药丸（图片生成专用）：data-token=【分辨率】WxH 供提取，无缩略图，显示「比例 · 尺寸」 */
-function makeResPill(dim: string): HTMLElement {
-  const el = document.createElement("span");
-  el.contentEditable = "false";
-  el.dataset.token = `${RES_TOKEN_PREFIX}${dim}`;
-  el.className = PILL_CLS;
-  const text = document.createElement("span");
-  text.className = "text-[0.92em] font-medium leading-none text-accent";
-  const ratio = ratioOfResDim(dim);
-  text.textContent = ratio ? `${ratio} · ${dim}` : dim;
-  el.appendChild(text);
   return el;
 }
 
@@ -1466,13 +1419,8 @@ export default function Home() {
     setPrompt(extractPromptText(editor));
   }
 
-  /** 用快照文本 + 芯片重建编辑器内容（引用标记重新变回药丸节点；withResPills 时才重建分辨率药丸，否则退化为纯文本） */
-  function rebuildEditor(
-    editor: HTMLElement,
-    text: string,
-    chips: Chip[],
-    withResPills = false
-  ) {
+  /** 用快照文本 + 芯片重建编辑器内容（引用标记重新变回药丸节点） */
+  function rebuildEditor(editor: HTMLElement, text: string, chips: Chip[]) {
     const map = new Map<string, Chip>();
     for (const c of chips) {
       // 用传入的芯片数组计算编号（而非闭包 refChips），重新编辑场景才正确
@@ -1480,7 +1428,7 @@ export default function Home() {
       if (l) map.set(l, c);
     }
     editor.textContent = "";
-    const re = /(【分辨率】\d+×\d+|图\d+|视频\d+|音频\d+)/g;
+    const re = /(图\d+|视频\d+|音频\d+)/g;
     text.split("\n").forEach((line, li) => {
       if (li > 0) editor.appendChild(document.createElement("br"));
       let last = 0;
@@ -1489,21 +1437,11 @@ export default function Home() {
         if (m.index > last) {
           editor.appendChild(document.createTextNode(line.slice(last, m.index)));
         }
-        const token = m[0];
-        if (token.startsWith(RES_TOKEN_PREFIX)) {
-          // 分辨率标记：图片模式重建为分辨率药丸，视频模式保留纯文本
-          editor.appendChild(
-            withResPills
-              ? makeResPill(token.slice(RES_TOKEN_PREFIX.length))
-              : document.createTextNode(token)
-          );
-        } else {
-          const chip = map.get(token);
-          // 素材还在 → 药丸；已不在 → 保留纯文本标记
-          editor.appendChild(
-            chip ? makePill(chip, token) : document.createTextNode(token)
-          );
-        }
+        const chip = map.get(m[0]);
+        // 素材还在 → 药丸；已不在 → 保留纯文本标记
+        editor.appendChild(
+          chip ? makePill(chip, m[0]) : document.createTextNode(m[0])
+        );
         last = m.index + m[0].length;
       }
       if (last < line.length) {
@@ -1519,12 +1457,7 @@ export default function Home() {
     restoredRef.current = true;
     const s = composerStore.snapshot;
     if (s && editorRef.current && s.prompt) {
-      rebuildEditor(
-        editorRef.current,
-        s.prompt,
-        refChips,
-        s.creationType === "image" // 图片模式快照才重建分辨率药丸
-      );
+      rebuildEditor(editorRef.current, s.prompt, refChips);
     }
     let max = 0;
     for (const c of [...refChips, firstFrame, lastFrame]) {
@@ -1633,57 +1566,6 @@ export default function Home() {
     editor.focus();
   }
 
-  /** 插入分辨率药丸（prompt 最多一个：已有药丸原位替换、纯文本标记先清除），光标落药丸右侧 */
-  function insertResolution(dim: string) {
-    const editor = editorRef.current;
-    if (!editor) {
-      setOpenPop(null);
-      return;
-    }
-    // 先清掉纯文本【分辨率】WxH 标记（视频模式退化/粘贴残留的兜底，保证全文最多一个）
-    const re = /【分辨率】\d+×\d+/g;
-    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
-    const textNodes: Text[] = [];
-    while (walker.nextNode()) textNodes.push(walker.currentNode as Text);
-    for (const tn of textNodes) {
-      if (re.test(tn.textContent ?? "")) {
-        tn.textContent = (tn.textContent ?? "").replace(re, "");
-      }
-    }
-    const pill = makeResPill(dim);
-    const existing = editor.querySelector(
-      `[data-token^="${RES_TOKEN_PREFIX}"]`
-    );
-    if (existing) {
-      // 原位替换已有药丸（保持其在 prompt 中的位置）
-      existing.replaceWith(pill);
-    } else {
-      // 用保存的选区（没有则追加到末尾），与 insertRef 一致
-      editor.focus();
-      let range = savedRangeRef.current;
-      if (!range || !editor.contains(range.commonAncestorContainer)) {
-        range = document.createRange();
-        range.selectNodeContents(editor);
-        range.collapse(false);
-      }
-      range.deleteContents();
-      range.insertNode(pill);
-    }
-    // 药丸后无节点时补一个空格，便于继续打字
-    if (!pill.nextSibling) pill.after(document.createTextNode(" "));
-    // 光标落到药丸右侧
-    const sel = window.getSelection();
-    const after = document.createRange();
-    after.setStartAfter(pill.nextSibling ?? pill);
-    after.collapse(true);
-    sel?.removeAllRanges();
-    sel?.addRange(after);
-
-    setOpenPop(null);
-    syncPrompt();
-    editor.focus();
-  }
-
   // 编辑器 beforeinput 监听：只在真实键入单个「@」时触发弹层（粘贴不触发）
   useEffect(() => {
     const el = editorRef.current;
@@ -1732,7 +1614,6 @@ export default function Home() {
     editor.querySelectorAll("[data-token]").forEach((node) => {
       const el = node as HTMLElement;
       const label = el.dataset.token!;
-      if (label.startsWith(RES_TOKEN_PREFIX)) return; // 分辨率药丸与素材无关，不随素材变化
       const chip = map.get(label);
       if (chip) {
         updatePillContent(el, chip, label);
@@ -1743,21 +1624,6 @@ export default function Home() {
     // 退化/刷新不改变提取文本，无需 syncPrompt
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refChips]);
-
-  // 切到视频模式：分辨率药丸退化为纯文本标记（图片模式专属；文本留在 prompt 里无妨，
-  // 切回图片模式不会自动变回药丸，快照恢复/重新编辑时才按类型重建）
-  useEffect(() => {
-    if (isImage) return;
-    const editor = editorRef.current;
-    if (!editor) return;
-    editor
-      .querySelectorAll(`[data-token^="${RES_TOKEN_PREFIX}"]`)
-      .forEach((node) => {
-        const el = node as HTMLElement;
-        el.replaceWith(document.createTextNode(el.dataset.token!));
-      });
-    // 退化不改变提取文本，无需 syncPrompt
-  }, [isImage]);
 
   // @ 弹层高亮项自动滚入视野
   useEffect(() => {
@@ -1822,8 +1688,6 @@ export default function Home() {
     setSubmitting(true);
     setSubmitError("");
     try {
-      // 分辨率药丸优先：prompt 里有【分辨率】WxH 标记时覆盖 format 弹层的尺寸选择（生效真相来源只有一个）
-      const resPill = isImage ? /【分辨率】(\d+)×(\d+)/.exec(prompt) : null;
       const res = await fetch("/api/generations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1842,7 +1706,7 @@ export default function Home() {
           seed: seed.trim() || undefined,
           promptExtend,
           watermark,
-          imageSize: resPill ? `${resPill[1]}x${resPill[2]}` : imageSize,
+          imageSize,
           imageQuality,
         }),
       });
@@ -1965,16 +1829,11 @@ export default function Home() {
       setLastFrame(null);
     }
 
-    // prompt 走 rebuildEditor：文本中的 图N 标记变回药丸（图片任务的分辨率标记变回分辨率药丸）
+    // prompt 走 rebuildEditor：文本中的 图N 标记变回药丸
     const text = p.prompt ?? "";
     setPrompt(text);
     if (editorRef.current) {
-      rebuildEditor(
-        editorRef.current,
-        text,
-        p.mode === "frames" ? [] : chips,
-        task.creationType === "image"
-      );
+      rebuildEditor(editorRef.current, text, p.mode === "frames" ? [] : chips);
     }
 
     // 平滑滚动到创作区并聚焦编辑器
@@ -2013,8 +1872,6 @@ export default function Home() {
   }
   const currentRatioLabel =
     RATIOS.find((r) => r.value === ratio)?.label ?? ratio;
-  // prompt 中分辨率药丸的当前尺寸（驱动分辨率按钮显示与弹层单元格高亮）
-  const currentResDim = /【分辨率】(\d+×\d+)/.exec(prompt)?.[1] ?? null;
 
   /** 上传菜单单项 */
   function MenuItem({
@@ -2673,51 +2530,59 @@ export default function Home() {
                   )}
                 </button>
                 {openPop === "format" && isImage && (
-                  <div className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop">
-                    {/* 选择尺寸（按档位分组卡片） */}
-                    {IMAGE_SIZE_GROUPS.map((g, gi) => (
-                      <div key={g.label}>
-                        <p className="mb-2 text-xs font-medium text-muted">
-                          {g.label}
-                          <span className="ml-1.5 font-normal text-faint">
-                            {g.desc}
+                  <div className="absolute bottom-full left-0 z-40 mb-2 w-[42rem] max-w-[calc(100vw-3rem)] rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop">
+                    {/* 选择尺寸：1K/2K/4K 三排 × 10 比例，直选作为 API size 参数提交 */}
+                    <p className="mb-2 text-xs font-medium text-muted">
+                      选择尺寸
+                      <span className="ml-1.5 font-normal text-faint">
+                        直接作为生成尺寸（size 参数）
+                      </span>
+                    </p>
+                    <div className="mb-4 overflow-x-auto">
+                      {RES_TIER_LABELS.map((tier, ti) => (
+                        <div
+                          key={tier}
+                          className="mb-1.5 flex items-center gap-1.5"
+                        >
+                          <span className="w-8 shrink-0 text-xs font-medium text-faint">
+                            {tier}
                           </span>
-                        </p>
-                        <div className="mb-4 flex gap-1.5">
-                          {g.sizes.map((s) => (
-                            <button
-                              key={s.value}
-                              onClick={() => setImageSize(s.value)}
-                              className={`flex flex-1 flex-col items-center gap-1.5 rounded-xl border py-2 transition ${
-                                imageSize === s.value
-                                  ? "border-accent bg-accent-soft text-accent"
-                                  : "border-hairline text-muted hover:border-faint"
-                              }`}
-                            >
-                              <RatioIcon ratio={ratioOfImageSize(s.value)} />
-                              <span className="text-xs">{s.label}</span>
-                              <span className="font-mono text-[10px] text-faint">
-                                {s.dim}
-                              </span>
-                            </button>
-                          ))}
+                          {IMAGE_RESOLUTION_ROWS.map((row) => {
+                            const dim = row.tiers[ti];
+                            const size = dim.replace("×", "x"); // API 参数格式
+                            return (
+                              <button
+                                key={row.ratio}
+                                onClick={() => setImageSize(size)}
+                                className={`flex w-16 shrink-0 flex-col items-center gap-0.5 rounded-xl border py-1.5 transition ${
+                                  imageSize === size
+                                    ? "border-accent bg-accent-soft text-accent"
+                                    : "border-hairline text-muted hover:border-faint"
+                                }`}
+                              >
+                                <span className="text-xs">{row.ratio}</span>
+                                <span className="font-mono text-[10px] text-faint">
+                                  {dim}
+                                </span>
+                              </button>
+                            );
+                          })}
                         </div>
-                        {gi === IMAGE_SIZE_GROUPS.length - 1 && (
-                          <div className="mb-4 flex gap-1.5">
-                            <button
-                              onClick={() => setImageSize("auto")}
-                              className={`flex-1 rounded-full border py-1.5 text-xs transition ${
-                                imageSize === "auto"
-                                  ? "border-accent bg-accent-soft text-accent"
-                                  : "border-hairline text-muted hover:border-faint"
-                              }`}
-                            >
-                              自动 auto（由模型判断）
-                            </button>
-                          </div>
-                        )}
+                      ))}
+                      {/* auto：由模型判断尺寸 */}
+                      <div className="mt-2 flex gap-1.5">
+                        <button
+                          onClick={() => setImageSize("auto")}
+                          className={`rounded-full border px-3 py-1.5 text-xs transition ${
+                            imageSize === "auto"
+                              ? "border-accent bg-accent-soft text-accent"
+                              : "border-hairline text-muted hover:border-faint"
+                          }`}
+                        >
+                          自动 auto（由模型判断）
+                        </button>
                       </div>
-                    ))}
+                    </div>
                     <GradientDash />
                     {/* 选择质量 */}
                     <p className="mb-2 text-xs font-medium text-muted">
@@ -2863,79 +2728,6 @@ export default function Home() {
                   </div>
                 )}
               </div>
-
-              {/* 分辨率（仅图片模式）：选中以药丸插入 prompt，覆盖 format 弹层的尺寸选择 */}
-              {isImage && (
-                <div className="relative" data-pop>
-                  <button
-                    onClick={() =>
-                      setOpenPop(openPop === "resolution" ? null : "resolution")
-                    }
-                    className={toolBtn}
-                    title="插入分辨率药丸（优先级高于尺寸选择）"
-                  >
-                    <RatioIcon
-                      ratio={
-                        currentResDim
-                          ? (ratioOfResDim(currentResDim) ?? "adaptive")
-                          : "adaptive"
-                      }
-                    />
-                    分辨率
-                    {currentResDim && (
-                      <span className="font-mono text-xs text-accent">
-                        {currentResDim}
-                      </span>
-                    )}
-                    <span className="text-xs text-faint">▾</span>
-                  </button>
-                  {openPop === "resolution" && (
-                    <div className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop">
-                      <p className="mb-2 text-xs font-medium text-muted">
-                        选择分辨率
-                        <span className="ml-1.5 font-normal text-faint">
-                          以药丸插入 prompt，优先于尺寸选择
-                        </span>
-                      </p>
-                      {/* 表头：1K / 2K / 4K */}
-                      <div className="mb-1.5 flex items-center gap-1.5">
-                        <span className="w-10" />
-                        {RES_TIER_LABELS.map((t) => (
-                          <span
-                            key={t}
-                            className="flex-1 text-center text-xs font-medium text-faint"
-                          >
-                            {t}
-                          </span>
-                        ))}
-                      </div>
-                      {IMAGE_RESOLUTION_ROWS.map((row) => (
-                        <div
-                          key={row.ratio}
-                          className="mb-1.5 flex items-center gap-1.5"
-                        >
-                          <span className="w-10 text-xs text-muted">
-                            {row.ratio}
-                          </span>
-                          {row.tiers.map((dim) => (
-                            <button
-                              key={dim}
-                              onClick={() => insertResolution(dim)}
-                              className={`flex-1 rounded-full border py-1.5 font-mono text-[11px] transition ${
-                                currentResDim === dim
-                                  ? "border-accent bg-accent-soft text-accent"
-                                  : "border-hairline text-muted hover:border-faint"
-                              }`}
-                            >
-                              {dim}
-                            </button>
-                          ))}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
 
               {/* @ 引用素材（全能模式；图片生成的参考图同样按「图N」引用，
                   multipart 图片顺序与编号一致：图1=第 1 张参考图） */}
