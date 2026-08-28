@@ -75,13 +75,13 @@ const IMAGE_QUALITIES = ["low", "medium", "high"] as const;
 // 图片生成分辨率表（10 比例 × 3 档；gpt-image-2-vip 实测接受任意 WxH，不限文档列表）
 const IMAGE_RESOLUTION_ROWS: { ratio: string; tiers: [string, string, string] }[] = [
   { ratio: "1:1", tiers: ["1024×1024", "2048×2048", "4096×4096"] },
-  { ratio: "16:9", tiers: ["1376×768", "2752×1536", "5504×3072"] },
-  { ratio: "9:16", tiers: ["768×1376", "1536×2752", "3072×5504"] },
+  { ratio: "16:9", tiers: ["1376×768", "2048×1152", "3840×2160"] },
+  { ratio: "9:16", tiers: ["768×1376", "1536×2752", "2160×3840"] },
   { ratio: "4:3", tiers: ["1200×896", "2400×1792", "4800×3584"] },
   { ratio: "3:4", tiers: ["896×1200", "1792×2400", "3584×4800"] },
   { ratio: "21:9", tiers: ["1584×672", "3168×1344", "6336×2688"] },
-  { ratio: "3:2", tiers: ["1248×832", "2496×1664", "4992×3328"] },
-  { ratio: "2:3", tiers: ["832×1248", "1664×2496", "3328×4992"] },
+  { ratio: "3:2", tiers: ["1536×1024", "2496×1664", "4992×3328"] },
+  { ratio: "2:3", tiers: ["1024×1536", "1664×2496", "3328×4992"] },
   { ratio: "5:4", tiers: ["1152×896", "2304×1792", "4608×3584"] },
   { ratio: "4:5", tiers: ["896×1152", "1792×2304", "3584×4608"] },
 ];
@@ -2379,7 +2379,7 @@ export default function Home() {
             )}
 
             {/* 底部工具栏：创作类型 → 模型 → 模式 → 格式组合 → @ → ⚙ → 提交 */}
-            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            <div className="relative mt-1 flex flex-wrap items-center gap-1.5">
               {/* 创作类型（视频生成 / 图片生成） */}
               <div className="relative" data-pop>
                 <button
@@ -2529,102 +2529,6 @@ export default function Home() {
                     </>
                   )}
                 </button>
-                {openPop === "format" && isImage && (
-                  <div className="absolute bottom-full left-0 z-40 mb-2 w-[42rem] max-w-[calc(100vw-3rem)] rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop">
-                    {/* 选择尺寸：1K/2K/4K 三排 × 10 比例，直选作为 API size 参数提交 */}
-                    <p className="mb-2 text-xs font-medium text-muted">
-                      选择尺寸
-                      <span className="ml-1.5 font-normal text-faint">
-                        直接作为生成尺寸（size 参数）
-                      </span>
-                    </p>
-                    <div className="mb-4 overflow-x-auto">
-                      {RES_TIER_LABELS.map((tier, ti) => (
-                        <div
-                          key={tier}
-                          className="mb-1.5 flex items-center gap-1.5"
-                        >
-                          <span className="w-8 shrink-0 text-xs font-medium text-faint">
-                            {tier}
-                          </span>
-                          {IMAGE_RESOLUTION_ROWS.map((row) => {
-                            const dim = row.tiers[ti];
-                            const size = dim.replace("×", "x"); // API 参数格式
-                            return (
-                              <button
-                                key={row.ratio}
-                                onClick={() => setImageSize(size)}
-                                className={`flex w-16 shrink-0 flex-col items-center gap-0.5 rounded-xl border py-1.5 transition ${
-                                  imageSize === size
-                                    ? "border-accent bg-accent-soft text-accent"
-                                    : "border-hairline text-muted hover:border-faint"
-                                }`}
-                              >
-                                <span className="text-xs">{row.ratio}</span>
-                                <span className="font-mono text-[10px] text-faint">
-                                  {dim}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      ))}
-                      {/* auto：由模型判断尺寸 */}
-                      <div className="mt-2 flex gap-1.5">
-                        <button
-                          onClick={() => setImageSize("auto")}
-                          className={`rounded-full border px-3 py-1.5 text-xs transition ${
-                            imageSize === "auto"
-                              ? "border-accent bg-accent-soft text-accent"
-                              : "border-hairline text-muted hover:border-faint"
-                          }`}
-                        >
-                          自动 auto（由模型判断）
-                        </button>
-                      </div>
-                    </div>
-                    <GradientDash />
-                    {/* 选择质量 */}
-                    <p className="mb-2 text-xs font-medium text-muted">
-                      选择质量
-                    </p>
-                    <div className="mb-4 flex gap-1.5">
-                      {IMAGE_QUALITIES.map((q) => (
-                        <button
-                          key={q}
-                          onClick={() => setImageQuality(q)}
-                          className={`flex-1 rounded-full border py-1.5 text-xs transition ${
-                            imageQuality === q
-                              ? "border-accent bg-accent-soft text-accent"
-                              : "border-hairline text-muted hover:border-faint"
-                          }`}
-                        >
-                          {q}
-                        </button>
-                      ))}
-                    </div>
-                    <GradientDash />
-                    {/* 选择生成数量 */}
-                    <p className="mb-2 text-xs font-medium text-muted">
-                      选择生成数量
-                    </p>
-                    <div className="flex gap-1.5">
-                      {[1, 2, 3, 4].map((n) => (
-                        <button
-                          key={n}
-                          onClick={() => setCount(n)}
-                          className={`flex-1 rounded-full border py-1.5 text-xs transition ${
-                            count === n
-                              ? "border-accent bg-accent-soft text-accent"
-                              : "border-hairline text-muted hover:border-faint"
-                          }`}
-                        >
-                          {n}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
                 {openPop === "format" && !isImage && (
                   <div className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop">
                     {/* 选择比例 */}
@@ -2728,6 +2632,107 @@ export default function Home() {
                   </div>
                 )}
               </div>
+
+              {/* 图片格式弹层：尺寸区较宽，锚定工具栏行水平居中（相对 composer），而非偏向按钮右侧 */}
+              {openPop === "format" && isImage && (
+                <div
+                  data-pop
+                  className="absolute bottom-full left-1/2 z-40 mb-2 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop"
+                >
+                  {/* 选择尺寸：1K/2K/4K 三排 × 10 比例，直选作为 API size 参数提交 */}
+                  <p className="mb-2 text-xs font-medium text-muted">
+                    选择尺寸
+                    <span className="ml-1.5 font-normal text-faint">
+                      直接作为生成尺寸（size 参数）
+                    </span>
+                  </p>
+                  <div className="mb-4 overflow-x-auto">
+                    {RES_TIER_LABELS.map((tier, ti) => (
+                      <div
+                        key={tier}
+                        className="mb-1.5 flex items-center gap-1.5"
+                      >
+                        <span className="w-8 shrink-0 text-xs font-medium text-faint">
+                          {tier}
+                        </span>
+                        {IMAGE_RESOLUTION_ROWS.map((row) => {
+                          const dim = row.tiers[ti];
+                          const size = dim.replace("×", "x"); // API 参数格式
+                          return (
+                            <button
+                              key={row.ratio}
+                              onClick={() => setImageSize(size)}
+                              className={`flex w-16 shrink-0 flex-col items-center gap-0.5 rounded-xl border py-1.5 transition ${
+                                imageSize === size
+                                  ? "border-accent bg-accent-soft text-accent"
+                                  : "border-hairline text-muted hover:border-faint"
+                              }`}
+                            >
+                              <span className="text-xs">{row.ratio}</span>
+                              <span className="font-mono text-[10px] text-faint">
+                                {dim}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))}
+                    {/* auto：由模型判断尺寸 */}
+                    <div className="mt-2 flex gap-1.5">
+                      <button
+                        onClick={() => setImageSize("auto")}
+                        className={`rounded-full border px-3 py-1.5 text-xs transition ${
+                          imageSize === "auto"
+                            ? "border-accent bg-accent-soft text-accent"
+                            : "border-hairline text-muted hover:border-faint"
+                        }`}
+                      >
+                        自动 auto（由模型判断）
+                      </button>
+                    </div>
+                  </div>
+                  <GradientDash />
+                  {/* 选择质量 */}
+                  <p className="mb-2 text-xs font-medium text-muted">
+                    选择质量
+                  </p>
+                  <div className="mb-4 flex gap-1.5">
+                    {IMAGE_QUALITIES.map((q) => (
+                      <button
+                        key={q}
+                        onClick={() => setImageQuality(q)}
+                        className={`flex-1 rounded-full border py-1.5 text-xs transition ${
+                          imageQuality === q
+                            ? "border-accent bg-accent-soft text-accent"
+                            : "border-hairline text-muted hover:border-faint"
+                        }`}
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                  <GradientDash />
+                  {/* 选择生成数量 */}
+                  <p className="mb-2 text-xs font-medium text-muted">
+                    选择生成数量
+                  </p>
+                  <div className="flex gap-1.5">
+                    {[1, 2, 3, 4].map((n) => (
+                      <button
+                        key={n}
+                        onClick={() => setCount(n)}
+                        className={`flex-1 rounded-full border py-1.5 text-xs transition ${
+                          count === n
+                            ? "border-accent bg-accent-soft text-accent"
+                            : "border-hairline text-muted hover:border-faint"
+                        }`}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* @ 引用素材（全能模式；图片生成的参考图同样按「图N」引用，
                   multipart 图片顺序与编号一致：图1=第 1 张参考图） */}
