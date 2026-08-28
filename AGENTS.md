@@ -25,7 +25,7 @@
 4. **视频必须懒加载**：历史卡片、对话封面、资产网格一律用 `src/components/LazyVideo.tsx`（进入视口才挂 src，离开自动暂停），不要裸写 `<video src>`。生成图片直接用 `<img>`（加 eslint-disable 注释，同现有写法）。
 5. **21:9 等非官方比例是变通实现**：Wan3.0 ratio 官方仅支持 adaptive/16:9/4:3/1:1/3:4/9:16，直接传 21:9 会报 InvalidParameter。现在的做法：UI/DB 记 "21:9"，provider submit 时转成 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（`src/lib/providers/wan30.ts`）。新增比例照此办理。
 6. **Edge middleware 不能读配置文件**：`src/middleware.ts` 只做会话 cookie 存在性检查，验签在 Node 侧 `getCurrentUser`（所有受保护 API 都过它）。
-7. **下载必须走 `/api/assets/download` 代理**：bucket 未配 CORS，浏览器 fetch 签名 URL 直接被拦（`access-control-allow-origin` 缺失、预检 403），`<a download>` 对跨域 URL 也失效——两个坑叠加导致「fetch blob 再 a.click」的下载方式整体不可用。代理路由同源流式转发（`Content-Disposition: attachment`），前端只需 `<a href>` 指过去。预览（`<img>`/`<video>` 标签加载）不受 CORS 限制，无需代理。打包下载走 `/api/assets/download-zip`（手写流式 ZIP：store + data descriptor，CRC32 边下边算；前端隐藏 iframe 表单 POST，不用 fetch blob——大 zip 会整读进 JS 内存）。
+7. **下载走「签名 URL 直连」，bucket 无 CORS 也不影响**：历史误判是「浏览器 fetch 签名 URL 被 CORS 拦」（bucket 未配 CORS，`access-control-allow-origin` 缺失、预检 403，原 fetch blob 方案因此整体失效）。但 **`<a>` 链接点击/导航不走 CORS**——`/api/assets/sign?download=1&name=...` 预签名时带 `response-content-disposition: attachment`，OSS 直接以附件响应、浏览器弹保存框，文件流量不过服务器。`GET /api/assets/download` 流式代理保留作回退/特殊场景，前端不再引用。CORS 只在 **fetch 读取 / 浏览器直连上传**时才需要。打包 zip 因需服务端组装仍走 `/api/assets/download-zip`。
 8. **生成中任务禁删**：queued/running 任务单删（400）与对话级联删（400）都被后端拒绝，只有终态可删——已计费的进行中任务不允许被抹掉；`cancel()` 只留给兜底判死路径，删除路径不再触达进行中任务。
 9. **running 任务的 updated_at 别乱刷**：queue poll 时 remoteStatus 无变化不写库（写放大，且前端按 `id:status:updatedAt` 计算轮询签名、相同则跳过 setTasks 重渲染）；瞬态 poll 失败（网络抖动）只写内存 `task.error` 不落库，自愈后 running 任务详情不挂误导性错误行。
 10. **错误响应脱敏**：API 的 catch 一律 `console.error` 记原文、响应只给通用文案（「操作失败，请稍后重试」类），不把 OSS/MySQL 内部错误透给前端；业务校验类 400（参数非法、越权）仍给具体文案。

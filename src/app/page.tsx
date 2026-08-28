@@ -379,11 +379,11 @@ function buildInfoRows(task: GenerationTask): [string, string][] {
   ];
 }
 
-/** 下载产物：走同源代理 /api/assets/download（bucket 未配 CORS，浏览器直连签名 URL 会被拦；<a download> 跨域也失效） */
+/** 下载产物：<a> 点击直连 OSS 预签名 URL（带 disposition=attachment，OSS 以附件响应弹保存框；
+ *  链接导航不走 CORS，bucket 无需配 CORS）——文件流量不过服务器，对齐对象存储最佳实践 */
 function downloadAsset(key: string, filename: string) {
   const a = document.createElement("a");
-  a.href = `/api/assets/download?key=${encodeURIComponent(key)}&name=${encodeURIComponent(filename)}`;
-  a.download = filename; // 同源，生效
+  a.href = `/api/assets/sign?key=${encodeURIComponent(key)}&download=1&name=${encodeURIComponent(filename)}`;
   a.click();
 }
 

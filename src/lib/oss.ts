@@ -33,12 +33,26 @@ export function getOss(): OSS {
  */
 const urlCache = new Map<string, { url: string; expiresAt: number }>();
 
-export function signUrl(key: string, expires = 3600): string {
-  const cacheKey = `${expires}:${key}`;
+/**
+ * 生成签名 URL（默认 1 小时；submit 组装 media 时用 6 小时）。
+ * 带缓存：同一 key+同一参数在临近过期前（余量 5 分钟）反复调用返回同一个 URL，
+ * 避免前端轮询时 <video>/<img> 的 src 每次都变导致媒体反复重新加载（坑 3）。
+ * disposition 参与缓存键：同 key 的附件签名与普通签名是两个独立缓存条目。
+ */
+export function signUrl(
+  key: string,
+  expires = 3600,
+  disposition?: string
+): string {
+  const cacheKey = `${expires}:${disposition ?? ""}:${key}`;
   const now = Date.now();
   const hit = urlCache.get(cacheKey);
   if (hit && hit.expiresAt - now > 5 * 60 * 1000) return hit.url;
-  const url = getOss().signatureUrl(key, { expires });
+  const url = getOss().signatureUrl(key, {
+    expires,
+    // 预签名带响应头：OSS 直接以该头响应（如 attachment 触发浏览器保存框）
+    ...(disposition ? { response: { "content-disposition": disposition } } : {}),
+  });
   urlCache.set(cacheKey, { url, expiresAt: now + expires * 1000 });
   // 顺手清扫已过期 entry（随机 key 会缓慢累积；未过期的不动，保持签名稳定性）
   for (const [k, v] of urlCache) {

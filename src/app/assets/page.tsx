@@ -13,11 +13,11 @@ import {
   VideoIcon,
 } from "@/components/icons";
 
-/** 单资产下载：走同源代理 /api/assets/download（跨域 CORS/download 属性两个坑由代理绕开） */
+/** 单资产下载：<a> 点击直连 OSS 预签名 URL（带 disposition=attachment，OSS 以附件响应弹保存框；
+ *  链接导航不走 CORS，bucket 无需配 CORS）——文件流量不过服务器 */
 function downloadAsset(key: string, name: string) {
   const a = document.createElement("a");
-  a.href = `/api/assets/download?key=${encodeURIComponent(key)}&name=${encodeURIComponent(name)}`;
-  a.download = name; // 同源，生效
+  a.href = `/api/assets/sign?key=${encodeURIComponent(key)}&download=1&name=${encodeURIComponent(name)}`;
   a.click();
 }
 

@@ -148,8 +148,8 @@ users 1 ──── n conversations 1 ──── n generation_records
 - `DELETE /api/generations/[id]` — 删除任务（限本人、**限终态 succeeded/failed**，生成中返回 400）及产物 OSS 对象
 - `POST /api/uploads` — 上传素材到自有 OSS（按用户隔离目录）
 - `GET /api/assets?kind=` / `DELETE /api/assets` — 资产列表（按用户过滤，图片/视频含生成产物）/ 删除（嵌套用户目录限本人；**历史扁平遗留文件仅 admin 可删**）
-- `POST /api/assets/sign` — 批量重签 1 小时预览 URL（body `{keys: string[]}`，仅本人资产）
-- `GET /api/assets/download?key=&name=` — 代理下载（同源流式转发 + `Content-Disposition: attachment`，仅本人资产；**下载必须走它**：bucket 未配 CORS，浏览器直连签名 URL 被拦，`<a download>` 跨域失效）
+- `POST /api/assets/sign` — 批量重签 1 小时预览 URL（body `{keys: string[]}`，仅本人资产）；query **`download=1&name=<文件名>`** 时签名带 `Content-Disposition: attachment`（OSS 预签名响应头），前端 `<a>` 点击直连下载——链接导航不走 CORS，bucket 无需配 CORS
+- `GET /api/assets/download?key=&name=` — 代理下载（同源流式转发 + `Content-Disposition: attachment`，仅本人资产；**当前前端不走它，保留作回退/特殊场景**——正常下载用 sign 的 `download=1` 直连签名，文件流量不过服务器）
 - `POST /api/assets/download-zip` — 打包下载（body `{keys, name?}`，JSON 或 form-urlencoded；仅本人资产、任一 key 不过整体 400、上限 50；**手写最小流式 ZIP**：store 模式 + data descriptor，CRC32 边下边算不整读内存；前端用隐藏 iframe 表单提交避免 fetch blob 占内存）
 
 ## 目录结构
