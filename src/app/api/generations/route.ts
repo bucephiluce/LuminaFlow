@@ -26,8 +26,9 @@ const MODES: GenMode[] = ["text", "frames", "reference"];
 const IMAGE_MODELS = ["gpt-image-2-vip"] as const;
 const IMAGE_QUALITIES: ImageQuality[] = ["low", "medium", "high"];
 /**
- * 图片尺寸校验：auto 或任意 WxH（实测模型接受任意尺寸精确返回；
- * format 弹层给常用档，分辨率药丸可传表外值），每维限制 [256, 8192]
+ * 图片尺寸校验：auto 或任意 WxH（实测模型接受任意尺寸精确返回），
+ * 但须满足官方硬性约束：最大边 ≤3840、宽高都是 16 的倍数、
+ * 长边:短边 ≤3:1、总像素 655,360~8,294,400
  */
 function parseImageSize(v: unknown): ImageSize | null {
   if (v === "auto") return "auto";
@@ -36,7 +37,17 @@ function parseImageSize(v: unknown): ImageSize | null {
     if (m) {
       const w = Number(m[1]);
       const h = Number(m[2]);
-      if (w >= 256 && w <= 8192 && h >= 256 && h <= 8192) {
+      const long = Math.max(w, h);
+      const short = Math.min(w, h);
+      const pixels = w * h;
+      if (
+        long <= 3840 &&
+        w % 16 === 0 &&
+        h % 16 === 0 &&
+        long <= short * 3 &&
+        pixels >= 655360 &&
+        pixels <= 8294400
+      ) {
         return v as ImageSize;
       }
     }
