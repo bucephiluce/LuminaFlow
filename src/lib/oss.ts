@@ -40,6 +40,10 @@ export function signUrl(key: string, expires = 3600): string {
   if (hit && hit.expiresAt - now > 5 * 60 * 1000) return hit.url;
   const url = getOss().signatureUrl(key, { expires });
   urlCache.set(cacheKey, { url, expiresAt: now + expires * 1000 });
+  // 顺手清扫已过期 entry（随机 key 会缓慢累积；未过期的不动，保持签名稳定性）
+  for (const [k, v] of urlCache) {
+    if (v.expiresAt <= now) urlCache.delete(k);
+  }
   return url;
 }
 

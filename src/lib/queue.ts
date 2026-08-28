@@ -232,14 +232,14 @@ class QueueManager {
     return created;
   }
 
-  /** 查询任务（库为准）：按用户过滤，可选按对话过滤，新→旧 */
+  /** 查询任务（库为准）：按用户过滤，可选按对话过滤，新→旧（LIMIT 防历史无界全量返回） */
   async listTasks(
     userId: number,
     conversationId?: number
   ): Promise<GenerationTask[]> {
     const sql = conversationId
-      ? "SELECT * FROM generation_records WHERE user_id = ? AND conversation_id = ? ORDER BY created_at DESC, id DESC"
-      : "SELECT * FROM generation_records WHERE user_id = ? ORDER BY created_at DESC, id DESC";
+      ? "SELECT * FROM generation_records WHERE user_id = ? AND conversation_id = ? ORDER BY created_at DESC, id DESC LIMIT 200"
+      : "SELECT * FROM generation_records WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 200";
     const args = conversationId ? [userId, conversationId] : [userId];
     const [rows] = await getDb().query(sql, args);
     return (rows as TaskRow[]).map(rowToTask);
@@ -260,6 +260,16 @@ class QueueManager {
     };
   }
 
+  /** 取消 provider 侧进行中的请求（仅实现了 cancel 的 provider 有效，如 gptImage2 中止同步 fetch） */
+  private cancelRemote(task: GenerationTask) {
+    if (!task.providerTaskId) return;
+    try {
+      getProvider(task.provider).cancel?.(task.providerTaskId);
+    } catch {
+      // provider 未注册等异常不影响主流程
+    }
+  }
+
   /** 删除任务（限本人）及产物 OSS 对象 */
   async removeTask(id: string, userId: number): Promise<boolean> {
     const db = getDb();
@@ -273,6 +283,8 @@ class QueueManager {
       "DELETE FROM generation_records WHERE id = ? AND user_id = ?",
       [Number(id), userId]
     );
+    const task = this.tasks.get(id);
+    if (task) this.cancelRemote(task); // 中止进行中的同步请求，释放 provider 内存
     this.tasks.delete(id);
     if (row.video_path?.startsWith("assets/")) {
       // OSS 产物对象（assets/generated/...）
@@ -292,6 +304,7 @@ class QueueManager {
     let n = 0;
     for (const [id, task] of this.tasks) {
       if (task.conversationId === conversationId) {
+        this.cancelRemote(task); // 中止进行中的同步请求，释放 provider 内存
         this.tasks.delete(id);
         n++;
       }
@@ -413,6 +426,7 @@ class QueueManager {
     if (!task.providerTaskId) return;
     // 兜底超时：远端任务永远不完结时置 failed，释放并发槽
     if (Date.now() - task.createdAt > MAX_TASK_AGE_MS) {
+      this.cancelRemote(task); // 中止进行中的同步请求
       this.update(task, {
         status: "failed",
         error: "任务超时（超过 30 分钟未完成）",
@@ -473,6 +487,7 @@ class QueueManager {
       task.pollFailures = failures;
       const message = err instanceof Error ? err.message : String(err);
       if (failures >= MAX_POLL_FAILURES) {
+        this.cancelRemote(task); // 中止进行中的同步请求
         this.update(task, {
           status: "failed",
           error: `连续 ${failures} 次查询失败，任务终止：${message}`,
@@ -495,7 +510,10 @@ class QueueManager {
         const res = await fetch(url, {
           signal: AbortSignal.timeout(120_000),
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+          await res.text().catch(() => ""); // 消费响应体，undici 连接归还池
+          throw new Error(`HTTP ${res.status}`);
+        }
         const buf = Buffer.from(await res.arrayBuffer());
         const rand = randomBytes(16).toString("hex"); // 32 位随机码
         const key = `${generatedDir("video")}/${task.userId}/${rand}.mp4`;

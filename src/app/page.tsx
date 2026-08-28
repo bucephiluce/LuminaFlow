@@ -278,6 +278,7 @@ function CoverThumb({ url }: { url: string | null }) {
     <img
       src={url}
       alt=""
+      loading="lazy"
       className="h-full w-full object-cover"
       onError={() => setErr(true)}
     />
@@ -338,6 +339,7 @@ function MediaThumbs({ media }: { media: MediaRef[] }) {
               <img
                 src={urls[m.key]}
                 alt=""
+                loading="lazy"
                 className="h-full w-full object-cover"
               />
             ) : (
@@ -543,6 +545,7 @@ function TaskCard({
             <img
               src={task.videoPath}
               alt=""
+              loading="lazy"
               className="h-full w-full object-contain bg-black"
             />
           ) : (
@@ -1026,12 +1029,39 @@ export default function Home() {
     return () => document.removeEventListener("pointerdown", onDown, true);
   }, [openPop]);
 
+  // 每 4 秒轮询；页面隐藏时跳过，重新可见立即刷一次；无活跃任务（running+queued=0）降频到约 30s
+  const statsRef = useRef(stats);
   useEffect(() => {
+    statsRef.current = stats;
+  }, [stats]);
+  useEffect(() => {
+    let idleTicks = 0;
+    const tick = () => {
+      if (document.hidden) return; // 页面隐藏不轮询
+      if (statsRef.current.running + statsRef.current.queued > 0) {
+        idleTicks = 0;
+        void refresh();
+        return;
+      }
+      idleTicks++;
+      if (idleTicks >= 8) {
+        idleTicks = 0;
+        void refresh();
+      }
+    };
     const first = setTimeout(() => void refresh(), 0); // 首次/切换对话后加载
-    const timer = setInterval(() => void refresh(), 4000); // 每 4 秒轮询
+    const timer = setInterval(tick, 4000);
+    const onVisible = () => {
+      if (!document.hidden) {
+        idleTicks = 0;
+        void refresh();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       clearTimeout(first);
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [refresh]);
 
@@ -3067,6 +3097,7 @@ export default function Home() {
                                 <img
                                   src={a.url}
                                   alt={a.name}
+                                  loading="lazy"
                                   className="h-full w-full object-cover"
                                 />
                               ) : (

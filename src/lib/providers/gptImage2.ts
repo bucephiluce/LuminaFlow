@@ -23,6 +23,8 @@ function getBaseUrl(): string {
 const REQUEST_TIMEOUT_MS = 300_000;
 /** 参考图字节下载超时（自有 OSS 签名 URL，正常秒级） */
 const MEDIA_DOWNLOAD_TIMEOUT_MS = 60_000;
+/** 结局兜底驻留上限：超过 10 分钟未被 poll 取走的 entry 直接中止并清除（防泄漏） */
+const PENDING_MAX_AGE_MS = 600_000;
 
 /** 进行中请求的结局（done 前 poll 一律返回 running，不阻塞队列 worker） */
 interface PendingImage {
@@ -30,6 +32,8 @@ interface PendingImage {
   key?: string; // 产物已落 OSS 的 key（注入 onImageReady 时，b64 转存后即释放）
   b64?: string; // 未注入 onImageReady 的兜底：b64 驻留内存等 poll 取走
   error?: string;
+  controller: AbortController; // cancel/清扫时中止进行中的 fetch
+  createdAt: number; // 兜底清扫用（超时未取走的 entry 不永久驻留）
 }
 
 // 进行中的同步请求（taskId → 结局），globalThis 缓存防 dev HMR 丢失
@@ -41,8 +45,23 @@ const g = globalThis as unknown as Record<
 if (!g[globalKey]) g[globalKey] = new Map();
 const pending = g[globalKey]!;
 
+/** 中止并清除超时未取走的 entry（poll 时顺手清扫；任务被删/判死后 queue 会调 cancel，这里只是兜底） */
+function sweepStale() {
+  if (pending.size === 0) return;
+  const now = Date.now();
+  for (const [id, entry] of pending) {
+    if (now - entry.createdAt > PENDING_MAX_AGE_MS) {
+      entry.controller.abort(new Error("结局超时未取走，清理"));
+      pending.delete(id);
+    }
+  }
+}
+
 /** 调用 LaoZhang 生图接口，返回 b64_json；有参考图走 edits（multipart），否则 generations（JSON） */
-async function requestImage(input: SubmitInput): Promise<string> {
+async function requestImage(
+  input: SubmitInput,
+  signal: AbortSignal
+): Promise<string> {
   const size = input.imageSize ?? "auto";
   const quality = input.imageQuality ?? "high";
   let res: Response;
@@ -55,9 +74,16 @@ async function requestImage(input: SubmitInput): Promise<string> {
     form.append("quality", quality);
     for (const m of input.media) {
       const r = await fetch(m.url, {
-        signal: AbortSignal.timeout(MEDIA_DOWNLOAD_TIMEOUT_MS),
+        // 合并 cancel 信号与本次下载超时（任一触发即中止）
+        signal: AbortSignal.any([
+          signal,
+          AbortSignal.timeout(MEDIA_DOWNLOAD_TIMEOUT_MS),
+        ]),
       });
-      if (!r.ok) throw new Error(`参考图下载失败：HTTP ${r.status}`);
+      if (!r.ok) {
+        await r.text().catch(() => ""); // 消费响应体，undici 连接归还池
+        throw new Error(`参考图下载失败：HTTP ${r.status}`);
+      }
       const buf = Buffer.from(await r.arrayBuffer());
       // 顺序即「图N」编号（图1=第 1 张参考图），上游 collectMedia→route→queue 全程保序
       form.append("image", new Blob([buf], { type: "image/png" }), "reference.png");
@@ -66,7 +92,7 @@ async function requestImage(input: SubmitInput): Promise<string> {
       method: "POST",
       headers: { Authorization: `Bearer ${getApiKey()}` },
       body: form,
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
     });
   } else {
     // 文生图
@@ -82,7 +108,7 @@ async function requestImage(input: SubmitInput): Promise<string> {
         size,
         quality,
       }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
     });
   }
   const data = await res.json().catch(() => ({}));
@@ -101,6 +127,7 @@ async function requestImage(input: SubmitInput): Promise<string> {
  * （未完结返回 running，不阻塞队列 worker）。
  * 拿到 b64 后：若队列注入了 onImageReady，立即转存 OSS 并释放 base64 内存，
  * poll 返回已落盘的 OSS key；服务重启后任务由队列 recover() 重新入队重提（重新计费）。
+ * cancel(taskId)：任务被删除/判死时由队列调用，中止进行中的 fetch 并清除结局。
  */
 export const gptImage2Provider: GenerationProvider = {
   name: "gptImage2",
@@ -108,9 +135,13 @@ export const gptImage2Provider: GenerationProvider = {
 
   async submit(input: SubmitInput): Promise<SubmitResult> {
     const taskId = `gptimg2-${randomBytes(8).toString("hex")}`;
-    const entry: PendingImage = { done: false };
+    const entry: PendingImage = {
+      done: false,
+      controller: new AbortController(),
+      createdAt: Date.now(),
+    };
     pending.set(taskId, entry);
-    void requestImage(input)
+    void requestImage(input, entry.controller.signal)
       .then(async (b64) => {
         if (input.onImageReady) {
           // 生成完成立即转存 OSS（回调含重试与删除竞态检查），成功后释放 b64
@@ -128,6 +159,7 @@ export const gptImage2Provider: GenerationProvider = {
   },
 
   async poll(taskId: string): Promise<PollResult> {
+    sweepStale();
     const entry = pending.get(taskId);
     if (!entry) {
       // 正常不会发生（重启后 recover() 会重新入队）；兜底防异常路径
@@ -138,5 +170,12 @@ export const gptImage2Provider: GenerationProvider = {
     if (entry.error) return { status: "failed", error: entry.error };
     if (entry.key) return { status: "succeeded", imagePath: entry.key };
     return { status: "succeeded", imageBase64: entry.b64 };
+  },
+
+  cancel(taskId: string): void {
+    const entry = pending.get(taskId);
+    if (!entry) return; // 已完结取走或不归本进程管，忽略
+    entry.controller.abort(new Error("任务已取消"));
+    pending.delete(taskId);
   },
 };

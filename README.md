@@ -19,7 +19,7 @@ AI 视频/图片生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格�
 - composer：固定视口底部（渐变衬底），工具栏含创作类型/模型/模式/比例+分辨率+数量+时长组合控件/@ 引用/⚙ 高级参数（含声音开关）
 - 历史卡片：MP4 懒加载播放（进入视口才挂载 src、离开自动暂停，省 OSS 流量）、参数徽标、状态实时更新、失败错误展示、删除、悬停下载
 - 服务端任务队列：**并发按创作类型拆池**——video 池上限默认 **10**、image 池默认 **50**（单任务轮询间隔 10s，互不占槽）；**任务持久化在 MySQL `generation_records` 表**（原 `data/tasks.json` 方案已废弃）；成功后立即把产物转存到自有 OSS（`assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png>`，图片任务是拿到 b64 立即落盘、不驻留内存）；重启后从库中恢复 queued/running 任务继续流程（**图片任务无远端 taskId 可续传：running 的一律重新入队重提，会重新发起一次计费请求**）
-- 前端每 4 秒轮询 `GET /api/generations?conversationId=` 刷新状态
+- 前端每 4 秒轮询 `GET /api/generations?conversationId=` 刷新状态（页面隐藏时暂停、重新可见立即刷新；无活跃任务时降频约 30s；任务列表服务端 LIMIT 200）
 
 ## 技术栈
 
@@ -196,6 +196,8 @@ luminaflow.config.example.json     # 配置模板（提交进 git）
 > `onImageReady` 回调**立即转存 OSS 并释放 base64 内存**，poll 返回 `imagePath`（OSS key）；
 > 未注入回调时兜底返回 `imageBase64` 由队列转存。服务重启后由队列 `recover()` 把 running 的
 > 图片任务重置为 queued 重新提交（同步接口无远端 taskId 可续传，**会重新计费**）。
+> 同步接口 provider 还应实现可选的 `cancel(taskId)`：任务被删除/驱逐/兜底判死时队列会调用，
+> 用于中止进行中的 fetch 并释放内存结局（异步任务 provider 无需实现）。
 
 ## 已知限制
 

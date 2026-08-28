@@ -78,6 +78,8 @@ export const wan30Provider: GenerationProvider = {
             ...(input.seed !== undefined ? { seed: input.seed } : {}),
           },
         }),
+        // 轻量请求加 30s 超时：连接半开永不返回时，队列 tick 串行 await 会整体卡死
+        signal: AbortSignal.timeout(30_000),
       }
     );
 
@@ -94,6 +96,7 @@ export const wan30Provider: GenerationProvider = {
   async poll(taskId: string): Promise<PollResult> {
     const res = await fetch(`${getBaseUrl()}/api/v1/tasks/${taskId}`, {
       headers: { Authorization: `Bearer ${getApiKey()}` },
+      signal: AbortSignal.timeout(30_000), // 同 submit，防半开连接卡死队列
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {

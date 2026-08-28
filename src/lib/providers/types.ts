@@ -40,4 +40,9 @@ export interface GenerationProvider {
   submit(input: SubmitInput): Promise<SubmitResult>;
   /** 查询远端任务状态；失败时抛错或返回 failed */
   poll(taskId: string): Promise<PollResult>;
+  /**
+   * 取消一个进行中的任务（可选）：中止请求并释放内存。
+   * 仅同步接口 provider（gptImage2）需要实现；异步任务 provider（wan30）不实现
+   */
+  cancel?(taskId: string): void;
 }
