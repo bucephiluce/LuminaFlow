@@ -64,8 +64,10 @@ export async function GET(request: Request) {
   const queue = getQueue();
   const tasks = await queue.listTasks(user.id, conversationId);
   // video_path 存 OSS key，响应层现签 6 小时签名 URL 供前端播放/下载；DB 里仍存 key
+  // 原始 key 随 videoKey 一并下发（代理下载 /api/assets/download 用；签名逻辑不变，坑 3 不受影响）
   for (const t of tasks) {
     if (t.videoPath && isAssetKey(t.videoPath)) {
+      t.videoKey = t.videoPath;
       t.videoPath = signUrl(t.videoPath, 21600);
     }
   }

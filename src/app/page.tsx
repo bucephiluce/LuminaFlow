@@ -404,16 +404,12 @@ function buildInfoRows(task: GenerationTask): [string, string][] {
   ];
 }
 
-/** 下载产物：OSS 签名 URL 跨域时 <a download> 会失效，需 fetch 成 blob 再触发下载 */
-async function downloadVideo(url: string, filename: string) {
-  const res = await fetch(url);
-  if (!res.ok) return;
-  const blob = await res.blob();
+/** 下载产物：走同源代理 /api/assets/download（bucket 未配 CORS，浏览器直连签名 URL 会被拦；<a download> 跨域也失效） */
+function downloadAsset(key: string, filename: string) {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = filename;
+  a.href = `/api/assets/download?key=${encodeURIComponent(key)}&name=${encodeURIComponent(filename)}`;
+  a.download = filename; // 同源，生效
   a.click();
-  URL.revokeObjectURL(a.href);
 }
 
 function TaskCard({
@@ -592,11 +588,11 @@ function TaskCard({
           </span>
         )}
         <div className="flex gap-2">
-          {task.status === "succeeded" && task.videoPath && (
+          {task.status === "succeeded" && task.videoKey && (
             <button
               onClick={() =>
-                void downloadVideo(
-                  task.videoPath!,
+                downloadAsset(
+                  task.videoKey!,
                   `${task.id}.${isImageTask ? "png" : "mp4"}`
                 )
               }
@@ -606,13 +602,23 @@ function TaskCard({
               下载
             </button>
           )}
-          <button
-            onClick={() => onDelete(task.id)}
-            title="删除任务"
-            className="inline-flex items-center gap-1 rounded-full bg-danger-soft px-2.5 py-1.5 text-xs text-danger transition hover:bg-danger hover:text-white"
-          >
-            删除
-          </button>
+          {/* 生成中（queued/running）禁止删除，终态才可删（后端同样兜底） */}
+          {task.status === "queued" || task.status === "running" ? (
+            <span
+              title="生成中，完成后才能删除"
+              className="inline-flex cursor-not-allowed items-center gap-1 rounded-full bg-danger-soft px-2.5 py-1.5 text-xs text-danger opacity-40"
+            >
+              删除
+            </span>
+          ) : (
+            <button
+              onClick={() => onDelete(task.id)}
+              title="删除任务"
+              className="inline-flex items-center gap-1 rounded-full bg-danger-soft px-2.5 py-1.5 text-xs text-danger transition hover:bg-danger hover:text-white"
+            >
+              删除
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -1111,10 +1117,15 @@ export default function Home() {
     }
   }
 
-  /** 删除对话（级联删除其生成记录与本地视频） */
+  /** 删除对话（级联删除其生成记录与本地视频；有进行中任务时后端拒删，错误 toast 出来） */
   async function deleteConversation(id: number) {
     if (!window.confirm("确定删除该对话及其全部生成记录吗？")) return;
-    await fetch(`/api/conversations/${id}`, { method: "DELETE" });
+    const res = await fetch(`/api/conversations/${id}`, { method: "DELETE" });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      showToast(data.error ?? "删除对话失败");
+      return;
+    }
     await refreshConversations();
   }
 
@@ -1726,7 +1737,12 @@ export default function Home() {
   }
 
   async function handleDelete(id: string) {
-    await fetch(`/api/generations/${id}`, { method: "DELETE" });
+    const res = await fetch(`/api/generations/${id}`, { method: "DELETE" });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      showToast(data.error ?? "删除失败"); // 生成中任务后端会拒删
+      return;
+    }
     await refresh();
   }
 
@@ -3002,8 +3018,8 @@ export default function Home() {
                   </button>
                   <button
                     onClick={() =>
-                      void downloadVideo(
-                        detailTask.videoPath!,
+                      downloadAsset(
+                        detailTask.videoKey!,
                         `${detailTask.id}.${detailTask.creationType === "image" ? "png" : "mp4"}`
                       )
                     }

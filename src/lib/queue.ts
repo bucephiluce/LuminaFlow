@@ -270,21 +270,29 @@ class QueueManager {
     }
   }
 
-  /** 删除任务（限本人）及产物 OSS 对象 */
-  async removeTask(id: string, userId: number): Promise<boolean> {
+  /**
+   * 删除任务（限本人）及产物 OSS 对象。
+   * 仅终态（succeeded/failed）可删：queued/running 返回 "active"（生成中禁止删除，
+   * 避免已计费任务被误删；cancelRemote 保留给兜底判死路径，此处不再触达进行中任务）。
+   */
+  async removeTask(
+    id: string,
+    userId: number
+  ): Promise<"deleted" | "not_found" | "active"> {
     const db = getDb();
     const [rows] = await db.query(
-      "SELECT video_path FROM generation_records WHERE id = ? AND user_id = ?",
+      "SELECT video_path, status FROM generation_records WHERE id = ? AND user_id = ?",
       [Number(id), userId]
     );
-    const row = (rows as { video_path: string | null }[])[0];
-    if (!row) return false;
+    const row = (rows as { video_path: string | null; status: TaskStatus }[])[0];
+    if (!row) return "not_found";
+    if (row.status === "queued" || row.status === "running") return "active";
     await db.query(
       "DELETE FROM generation_records WHERE id = ? AND user_id = ?",
       [Number(id), userId]
     );
     const task = this.tasks.get(id);
-    if (task) this.cancelRemote(task); // 中止进行中的同步请求，释放 provider 内存
+    if (task) this.cancelRemote(task); // 防御：终态任务正常已无进行中请求，no-op
     this.tasks.delete(id);
     if (row.video_path?.startsWith("assets/")) {
       // OSS 产物对象（assets/generated/...）
@@ -292,7 +300,7 @@ class QueueManager {
         .delete(row.video_path)
         .catch(() => {});
     }
-    return true;
+    return "deleted";
   }
 
   /**

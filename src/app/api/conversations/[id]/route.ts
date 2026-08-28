@@ -79,7 +79,8 @@ export async function PATCH(
   return NextResponse.json({ conversation: rowToConversation(row!) });
 }
 
-/** DELETE /api/conversations/[id] — 删除对话、级联删除生成记录，并清理产物 OSS 对象与队列内存任务 */
+/** DELETE /api/conversations/[id] — 删除对话、级联删除生成记录，并清理产物 OSS 对象与队列内存任务。
+ *  对话内还有 queued/running 任务时拒绝删除（生成中禁止删除，与单任务删除同一规则） */
 export async function DELETE(
   _req: Request,
   ctx: RouteContext<"/api/conversations/[id]">
@@ -94,10 +95,23 @@ export async function DELETE(
     return NextResponse.json({ error: "对话不存在" }, { status: 404 });
   }
 
+  const db = getDb();
+  // 有进行中任务：拒绝删除（级联删会把已计费任务连同记录一起抹掉）
+  const [activeRows] = await db.query(
+    "SELECT COUNT(*) AS n FROM generation_records WHERE conversation_id = ? AND status IN ('queued','running')",
+    [id]
+  );
+  const active = Number((activeRows as { n: number }[])[0]?.n ?? 0);
+  if (active > 0) {
+    return NextResponse.json(
+      { error: `对话内还有 ${active} 个任务在生成中，完成后才能删除` },
+      { status: 400 }
+    );
+  }
+
   // 先驱逐队列内存任务：queued 不再提交，running 停止跟进（远端无 cancel API）
   getQueue().evictConversation(id);
 
-  const db = getDb();
   // 先取该对话所有产物的 OSS key 并删除对象
   const [rows] = await db.query(
     "SELECT video_path FROM generation_records WHERE conversation_id = ? AND video_path IS NOT NULL",

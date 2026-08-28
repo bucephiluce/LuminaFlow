@@ -138,16 +138,17 @@ users 1 ──── n conversations 1 ──── n generation_records
 - `GET /api/conversations` — 当前用户对话（updated_at 倒序）
 - `POST /api/conversations` — 新建（`{title?}`）
 - `PATCH /api/conversations/[id]` — 改标题/封面 `{title?, coverUrl?}`
-- `DELETE /api/conversations/[id]` — 删除对话，生成记录级联删除，OSS 产物对象一并清理
+- `DELETE /api/conversations/[id]` — 删除对话，生成记录级联删除，OSS 产物对象一并清理（**对话内还有 queued/running 任务时返回 400 拒绝**）
 
 ### 生成 / 素材 / 资产
 
 - `POST /api/generations` — body 增加必填 `conversationId`，其余同前（creationType/mode/prompt/mediaIds/model/ratio/resolution/duration/audio/count/seed/promptExtend/watermark；**creationType=image 时用 imageSize/imageQuality，素材仅 reference_image 且 ≤5 张**，duration 等视频参数忽略）
 - `GET /api/generations?conversationId=` — 当前用户任务（可按对话过滤）+ 队列概览（OSS key 现签 6 小时签名 URL 下发）
-- `DELETE /api/generations/[id]` — 删除任务（限本人）及产物 OSS 对象
+- `DELETE /api/generations/[id]` — 删除任务（限本人、**限终态 succeeded/failed**，生成中返回 400）及产物 OSS 对象
 - `POST /api/uploads` — 上传素材到自有 OSS（按用户隔离目录）
 - `GET /api/assets?kind=` / `DELETE /api/assets` — 资产列表（按用户过滤，图片/视频含生成产物）/ 删除（限本人资产）
 - `POST /api/assets/sign` — 批量重签 1 小时预览 URL（body `{keys: string[]}`，仅本人资产）
+- `GET /api/assets/download?key=&name=` — 代理下载（同源流式转发 + `Content-Disposition: attachment`，仅本人资产；**下载必须走它**：bucket 未配 CORS，浏览器直连签名 URL 被拦，`<a download>` 跨域失效）
 
 ## 目录结构
 

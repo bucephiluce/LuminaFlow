@@ -80,6 +80,7 @@ export interface GenerationTask {
   remoteStatus?: string; // 远端原始状态（PENDING/RUNNING/...）
   params: GenerationParams;
   videoPath?: string; // 产物 OSS key（assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png>）；API 响应层签名后下发
+  videoKey?: string; // 产物原始 OSS key（仅 GET /api/generations 响应层附带，供 /api/assets/download 代理下载用）
   error?: string;
   createdAt: number;
   updatedAt: number;
