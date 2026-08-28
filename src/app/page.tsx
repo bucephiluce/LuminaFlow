@@ -64,7 +64,7 @@ const MODELS = [
 ] as const;
 // 图片生成模型（LaoZhang / gpt-image-2-vip）
 const IMAGE_MODELS = [
-  { value: "gpt-image-2-vip", label: "GPT Image 2 VIP", desc: "$0.03/次" },
+  { value: "gpt-image-2-vip", label: "GPT Image 2 VIP", desc: "" },
 ] as const;
 const ALL_MODELS = [...MODELS, ...IMAGE_MODELS];
 /** 模型展示名（卡片/详情共用，两类型模型表合并查） */
@@ -2408,9 +2408,11 @@ export default function Home() {
                           <span className="block text-sm text-ink">
                             {m.label}
                           </span>
-                          <span className="block text-xs text-faint">
-                            {m.desc}
-                          </span>
+                          {m.desc && (
+                            <span className="block text-xs text-faint">
+                              {m.desc}
+                            </span>
+                          )}
                         </span>
                         {model === m.value && (
                           <span className="text-accent">✓</span>
