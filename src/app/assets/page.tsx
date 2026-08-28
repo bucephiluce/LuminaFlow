@@ -7,10 +7,43 @@ import LazyVideo from "@/components/LazyVideo";
 import {
   AudioIcon,
   DocIcon,
+  DownloadIcon,
   FolderIcon,
   ImageIcon,
   VideoIcon,
 } from "@/components/icons";
+
+/** 单资产下载：走同源代理 /api/assets/download（跨域 CORS/download 属性两个坑由代理绕开） */
+function downloadAsset(key: string, name: string) {
+  const a = document.createElement("a");
+  a.href = `/api/assets/download?key=${encodeURIComponent(key)}&name=${encodeURIComponent(name)}`;
+  a.download = name; // 同源，生效
+  a.click();
+}
+
+/** 打包下载：隐藏 iframe 表单 POST（zip 可能上百 MB，fetch blob 会整读进 JS 内存，表单流式下载不占内存） */
+function downloadZip(keys: string[]) {
+  let iframe = document.getElementById("asset-zip-iframe") as HTMLIFrameElement | null;
+  if (!iframe) {
+    iframe = document.createElement("iframe");
+    iframe.id = "asset-zip-iframe";
+    iframe.name = "asset-zip-iframe";
+    iframe.style.display = "none";
+    document.body.appendChild(iframe);
+  }
+  const form = document.createElement("form");
+  form.method = "POST";
+  form.action = "/api/assets/download-zip";
+  form.target = "asset-zip-iframe";
+  form.style.display = "none";
+  const input = document.createElement("input");
+  input.name = "keys";
+  input.value = JSON.stringify(keys);
+  form.appendChild(input);
+  document.body.appendChild(form);
+  form.submit();
+  form.remove();
+}
 
 /** 签名预览图（1h 过期兜底）：加载失败时对该 key 重签一次换新 URL（每 key 只试一次，防 404 循环） */
 function ResignImg({
@@ -110,6 +143,24 @@ export default function AssetsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<AssetObject | null>(null);
+  // 多选模式：选择集合存 key 的 Set，切类型 tab 保留选择（操作条显示总数，可跨类型打包）
+  const [selectMode, setSelectMode] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+
+  /** 切换多选模式；退出时清空选择 */
+  function toggleSelectMode() {
+    if (selectMode) setSelected(new Set());
+    setSelectMode(!selectMode);
+  }
+
+  function toggleSelect(key: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
 
   const load = useCallback(async (k: UploadKind) => {
     setLoading(true);
@@ -189,6 +240,17 @@ export default function AssetsPage() {
               <option value="desc">最新优先</option>
               <option value="asc">最早优先</option>
             </select>
+            {/* 多选模式开关 */}
+            <button
+              onClick={toggleSelectMode}
+              className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                selectMode
+                  ? "border-accent bg-accent-soft text-accent"
+                  : "border-hairline bg-surface text-muted hover:text-ink"
+              }`}
+            >
+              多选
+            </button>
           </div>
         </div>
       </header>
@@ -236,8 +298,12 @@ export default function AssetsPage() {
                 {list.map((a) => (
                   <div
                     key={a.key}
-                    className="group cursor-pointer overflow-hidden rounded-2xl border border-hairline bg-surface shadow-sm transition hover:shadow-md"
-                    onClick={() => setPreview(a)}
+                    className={`group cursor-pointer overflow-hidden rounded-2xl border bg-surface shadow-sm transition hover:shadow-md ${
+                      selectMode && selected.has(a.key)
+                        ? "border-accent ring-1 ring-accent"
+                        : "border-hairline"
+                    }`}
+                    onClick={() => (selectMode ? toggleSelect(a.key) : setPreview(a))}
                   >
                     <div className="relative flex aspect-square items-center justify-center bg-paper">
                       <AssetThumb asset={a} />
@@ -246,15 +312,37 @@ export default function AssetsPage() {
                           生成
                         </span>
                       )}
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleDelete(a);
-                        }}
-                        className="absolute right-1.5 top-1.5 rounded-md bg-surface/90 px-1.5 py-0.5 text-xs text-danger opacity-0 shadow transition group-hover:opacity-100"
-                      >
-                        删除
-                      </button>
+                      {selectMode ? (
+                        /* 多选模式：选中态勾选角标 */
+                        selected.has(a.key) && (
+                          <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-xs text-white shadow">
+                            ✓
+                          </span>
+                        )
+                      ) : (
+                        <>
+                          {/* 单资产下载（走同源代理） */}
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              downloadAsset(a.key, a.name);
+                            }}
+                            title="下载"
+                            className="absolute bottom-1.5 right-1.5 flex h-6 w-6 items-center justify-center rounded-md bg-surface/90 text-muted opacity-0 shadow transition hover:text-accent group-hover:opacity-100"
+                          >
+                            <DownloadIcon width={13} height={13} />
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDelete(a);
+                            }}
+                            className="absolute right-1.5 top-1.5 rounded-md bg-surface/90 px-1.5 py-0.5 text-xs text-danger opacity-0 shadow transition group-hover:opacity-100"
+                          >
+                            删除
+                          </button>
+                        </>
+                      )}
                     </div>
                     <div className="px-2 py-1.5">
                       <p className="truncate text-xs text-ink/80" title={a.name}>
@@ -271,6 +359,27 @@ export default function AssetsPage() {
           ))
         )}
       </main>
+
+      {/* 多选操作条（切 tab 保留选择，可跨类型打包；上限 50 个） */}
+      {selectMode && (
+        <div className="fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-full bg-ink px-5 py-2.5 text-sm text-surface shadow-lg animate-pop">
+          <span>已选 {selected.size} 个</span>
+          <button
+            onClick={() => downloadZip([...selected])}
+            disabled={selected.size === 0 || selected.size > 50}
+            title={selected.size > 50 ? "单次最多打包 50 个" : "打包下载"}
+            className="flex items-center gap-1.5 rounded-full bg-surface px-3.5 py-1 text-xs font-medium text-ink transition hover:bg-surface/90 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <DownloadIcon width={12} height={12} /> 打包下载
+          </button>
+          <button
+            onClick={toggleSelectMode}
+            className="text-xs text-surface/70 transition hover:text-surface"
+          >
+            取消
+          </button>
+        </div>
+      )}
 
       {/* 放大预览弹层 */}
       {preview && (

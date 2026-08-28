@@ -15,7 +15,7 @@ AI 视频/图片生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格�
   - **首尾帧**：首帧图必传 + 尾帧图可选
 - 图片生成：format 弹层尺寸区为 **1K/2K/4K 三排 × 10 比例共 30 档分辨率直选**（另有「自动 auto」，默认 1536×1024），**选中值直接作为 API 的 size 参数提交**（gpt-image-2-vip 实测接受任意 WxH 精确返回，route 校验放宽为 auto 或每维 256-8192 的任意 WxH）、质量 low/medium/high（默认 high）、数量 1-4；**参考图 ≤5 张（有参考图走图生图 /images/edits，无则文生图 /images/generations）**，prompt 中可用「图1」~「图5」按参考图顺序引用（@ 按钮或键入 @ 触发，**multipart 中 image 文件顺序与编号一致：图1=第 1 张参考图**），产物为 PNG
 - 素材体系（自有阿里云 OSS，按用户隔离目录）：上传直传自有 bucket（key 规则 `assets/<images|videos|audios|docs>/<userId>/<原名>-<yyyymmdd>-<随机8位>.<ext>`）；预览签名 URL 1 小时、提交生成时现签 6 小时（签名结果带缓存，轮询期间 URL 稳定）；可从资产库复用素材不重复上传；任务记录的 media 只存 OSS key；生成产物上传 `assets/generated/<videos|images>/<userId>/`，DB 只存 key、响应层现签 6 小时签名 URL
-- 资产库页（/assets）：类型 tab + 排序，按日期分组，缩略图/首帧/图标卡，悬停删除，点击预览；图片/视频 tab 同列上传素材与生成产物（产物带「生成」徽标）；列表按用户过滤
+- 资产库页（/assets）：类型 tab + 排序，按日期分组，缩略图/首帧/图标卡，悬停删除，点击预览；图片/视频 tab 同列上传素材与生成产物（产物带「生成」徽标）；列表按用户过滤；**单资产下载**（卡片角落按钮，走 `/api/assets/download` 代理）与**多选打包下载**（多选模式勾选，跨 tab 保留选择，≤50 个走 `/api/assets/download-zip` 流式 zip）
 - composer：固定视口底部（渐变衬底），工具栏含创作类型/模型/模式/比例+分辨率+数量+时长组合控件/@ 引用/⚙ 高级参数（含声音开关）
 - 历史卡片：MP4 懒加载播放（进入视口才挂载 src、离开自动暂停，省 OSS 流量）、参数徽标、状态实时更新、失败错误展示、删除、悬停下载
 - 服务端任务队列：**并发按创作类型拆池**——video 池上限默认 **10**、image 池默认 **50**（单任务轮询间隔 10s，互不占槽）；**任务持久化在 MySQL `generation_records` 表**（原 `data/tasks.json` 方案已废弃）；成功后立即把产物转存到自有 OSS（`assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png>`，图片任务是拿到 b64 立即落盘、不驻留内存）；重启后从库中恢复 queued/running 任务继续流程（**图片任务无远端 taskId 可续传：running 的一律重新入队重提，会重新发起一次计费请求**）
@@ -150,6 +150,7 @@ users 1 ──── n conversations 1 ──── n generation_records
 - `GET /api/assets?kind=` / `DELETE /api/assets` — 资产列表（按用户过滤，图片/视频含生成产物）/ 删除（嵌套用户目录限本人；**历史扁平遗留文件仅 admin 可删**）
 - `POST /api/assets/sign` — 批量重签 1 小时预览 URL（body `{keys: string[]}`，仅本人资产）
 - `GET /api/assets/download?key=&name=` — 代理下载（同源流式转发 + `Content-Disposition: attachment`，仅本人资产；**下载必须走它**：bucket 未配 CORS，浏览器直连签名 URL 被拦，`<a download>` 跨域失效）
+- `POST /api/assets/download-zip` — 打包下载（body `{keys, name?}`，JSON 或 form-urlencoded；仅本人资产、任一 key 不过整体 400、上限 50；**手写最小流式 ZIP**：store 模式 + data descriptor，CRC32 边下边算不整读内存；前端用隐藏 iframe 表单提交避免 fetch blob 占内存）
 
 ## 目录结构
 
