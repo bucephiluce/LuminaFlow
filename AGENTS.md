@@ -30,6 +30,7 @@
 9. **running 任务的 updated_at 别乱刷**：queue poll 时 remoteStatus 无变化不写库（写放大，且前端按 `id:status:updatedAt` 计算轮询签名、相同则跳过 setTasks 重渲染）；瞬态 poll 失败（网络抖动）只写内存 `task.error` 不落库，自愈后 running 任务详情不挂误导性错误行。
 10. **错误响应脱敏**：API 的 catch 一律 `console.error` 记原文、响应只给通用文案（「操作失败，请稍后重试」类），不把 OSS/MySQL 内部错误透给前端；业务校验类 400（参数非法、越权）仍给具体文案。
 11. **缩略图签名统一走批量**：历史卡片素材图由 Home 层收集所有可见任务的 media key 一次 POST `/api/assets/sign`（signMap 透传 TaskCard → MediaThumbs），不各自请求；预览图 1h 过期靠 `ResignImg` 的 onError 对该 key 重签一次兜底（每 key 只试一次防 404 循环）。签名一律走 `signUrl` 缓存（坑 3）。
+12. **浏览器直传 OSS（Post Policy）的几条硬规矩**：① 浏览器必须走**公网 endpoint**——配置里的 `oss.region` 可能是内网地址（`oss-cn-beijing-internal`，内网免流量但浏览器不可达），拼直传 host 时去掉 `-internal` 后缀（`src/app/api/uploads/policy/route.ts` 已处理）；② ali-oss Node SDK 没有干净的 postPolicy API，policy 是 `node:crypto` 手写：base64(policy JSON) + HMAC-SHA1(accessKeySecret)，**不是** SDK 的签名；③ multipart 字段顺序固定 key→OSSAccessKeyId→policy→Signature→success_action_status→**file，file 必须最后**；④ `success_action_status=200` 让 OSS 以 200 空响应返回（默认 204 无 body，xhr.onload 里按 200 判断）；⑤ 凭证 5 分钟过期，xhr 403 即提示重试；芯片删除经 `uploadXhrs` Map abort（effect 统一同步 refChips/首尾帧槽位的存活集合），排队的上传凭 `uploadCancelled` 集合放弃。
 
 ## UI 规范
 

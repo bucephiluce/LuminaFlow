@@ -7,6 +7,7 @@ export interface ComposerChip {
   key: string; // 本地临时 key
   kind: ChipKind;
   status: "uploading" | "ready" | "error";
+  progress?: number; // status === "uploading" 时的直传进度（0-100）
   record?: AssetObject; // OSS 资产（含 key 与签名预览 url）
   linkUrl?: string; // kind === "link" 时
   error?: string;

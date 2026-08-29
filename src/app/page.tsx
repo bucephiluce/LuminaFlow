@@ -121,6 +121,13 @@ const ACCEPT: Record<UploadKind, string> = {
   video: ".mp4,.mov",
   doc: ".docx,.doc,.xlsx,.xls,.pptx,.ppt,.pdf,.txt,.key,.pages,.numbers,.md",
 };
+/** 各类型大小上限（与服务端 src/lib/uploads.ts 的 RULES 一致，前端预检用；policy 的 content-length-range 是硬兜底） */
+const MAX_MB: Record<UploadKind, number> = {
+  image: 20,
+  audio: 15,
+  video: 100,
+  doc: 100,
+};
 
 const STATUS_TEXT: Record<GenerationTask["status"], string> = {
   queued: "排队中",
@@ -645,9 +652,18 @@ function ResignImg({
 /** 素材芯片缩略内容 */
 function ChipThumb({ chip }: { chip: Chip }) {
   if (chip.status === "uploading") {
+    const pct = chip.progress ?? 0;
     return (
-      <div className="flex h-full w-full items-center justify-center">
-        <div className="h-4 w-4 animate-spin rounded-full border-2 border-faint border-t-accent" />
+      <div className="flex h-full w-full flex-col items-center justify-center gap-1">
+        <span className="font-mono text-[10px] leading-none text-muted">
+          {pct}%
+        </span>
+        <div className="h-0.5 w-9 overflow-hidden rounded-full bg-faint/30">
+          <div
+            className="h-full rounded-full bg-accent transition-[width]"
+            style={{ width: `${pct}%` }}
+          />
+        </div>
       </div>
     );
   }
@@ -1016,6 +1032,14 @@ export default function Home() {
     | null
   >(null);
 
+  // 浏览器直连 OSS 上传（POST Policy）：xhr 按芯片 key 登记，芯片被移除时 abort 并清理
+  const uploadXhrs = useRef(new Map<string, XMLHttpRequest>());
+  // 已被取消（芯片移除）的 key：排队等待中的上传拿到空位后据此放弃，迟到的回调也不回写
+  const uploadCancelled = useRef(new Set<string>());
+  // 直传并发上限 3（信号量，超出的 uploadOne 排队等待）
+  const uploadSlots = useRef(3);
+  const uploadWaiters = useRef<(() => void)[]>([]);
+
   // 对话状态（左侧二级对话栏）
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentConvId, setCurrentConvId] = useState<number | null>(
@@ -1234,38 +1258,141 @@ export default function Home() {
     setOpenPop(null);
   }
 
-  /** 上传单个文件并回写芯片状态（ready / error） */
+  /** 上传单个文件（浏览器直连 OSS，POST Policy 直传，文件流量不过服务器）并回写芯片状态 */
   async function uploadOne(
     file: File,
     chip: Chip,
     target: NonNullable<typeof uploadTargetRef.current>
   ) {
     const place = (updater: (c: Chip) => Chip) => {
-      // 按 chip.key 校验再回写：上传途中用户已替换/删除芯片时，迟到的结果不覆盖新芯片
-      if (target.target === "first")
-        setFirstFrame((c) => (c && c.key === chip.key ? updater(c) : c));
-      else if (target.target === "last")
-        setLastFrame((c) => (c && c.key === chip.key ? updater(c) : c));
-      else
-        setRefChips((list) =>
-          list.map((c) => (c.key === chip.key ? updater(c) : c))
-        );
+      // 按 chip.key 校验再回写：芯片在 refChips / 首尾帧槽位哪个位置就更新哪里
+      // （上传途中用户切换模式挪动了芯片，也不丢进度与结果）
+      setRefChips((list) =>
+        list.some((c) => c.key === chip.key)
+          ? list.map((c) => (c.key === chip.key ? updater(c) : c))
+          : list
+      );
+      setFirstFrame((c) => (c && c.key === chip.key ? updater(c) : c));
+      setLastFrame((c) => (c && c.key === chip.key ? updater(c) : c));
     };
+
+    // 并发上限 3：排队等空位；排队途中芯片被删除则直接放弃
+    while (uploadSlots.current <= 0) {
+      if (uploadCancelled.current.has(chip.key)) return;
+      await new Promise<void>((resolve) => uploadWaiters.current.push(resolve));
+    }
+    if (uploadCancelled.current.has(chip.key)) return;
+    uploadSlots.current--;
     try {
-      const form = new FormData();
-      form.append("file", file);
-      const res = await fetch("/api/uploads", { method: "POST", body: form });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "上传失败");
-      place(() => ({ ...chip, status: "ready", record: data as AssetObject }));
+      // 1. 取 PostObject 签名凭证（kind 沿用现有 mime/ACCEPT 分类逻辑）
+      const kind: UploadKind =
+        target.target === "reference"
+          ? target.kind === "mixed"
+            ? (kindFromMime(file.type) ?? "image")
+            : target.kind
+          : "image";
+      const pres = await fetch(`/api/uploads/policy?kind=${kind}&name=${encodeURIComponent(file.name)}`, {
+        cache: "no-store",
+      });
+      const pdata = await pres.json();
+      if (!pres.ok) throw new Error(pdata.error ?? "获取上传凭证失败");
+      const policy = pdata as {
+        host: string;
+        key: string;
+        OSSAccessKeyId: string;
+        policy: string;
+        signature: string;
+        maxMB: number;
+      };
+
+      // 2. 大小预检（超限直接报错；policy 的 content-length-range 是硬兜底）
+      if (file.size > policy.maxMB * 1024 * 1024) {
+        throw new Error(`文件超过大小限制（最大 ${policy.maxMB}MB）`);
+      }
+
+      // 3. XHR 直传 OSS（fetch 不支持上传进度）
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        uploadXhrs.current.set(chip.key, xhr);
+        const form = new FormData();
+        // PostObject 字段顺序有要求：key → 凭证 → success_action_status → file（file 必须最后）
+        form.append("key", policy.key);
+        form.append("OSSAccessKeyId", policy.OSSAccessKeyId);
+        form.append("policy", policy.policy);
+        form.append("Signature", policy.signature);
+        form.append("success_action_status", "200"); // 让 OSS 以 200 空响应返回
+        form.append("file", file);
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable) {
+            const progress = Math.round((e.loaded / e.total) * 100);
+            place((c) => ({ ...c, progress }));
+          }
+        };
+        xhr.onload = () => {
+          uploadXhrs.current.delete(chip.key);
+          if (xhr.status === 200) return resolve();
+          if (xhr.status === 403) return reject(new Error("上传凭证已过期，请重试"));
+          reject(new Error(`上传失败（OSS 返回 ${xhr.status}）`));
+        };
+        xhr.onerror = () => {
+          uploadXhrs.current.delete(chip.key);
+          reject(new Error("网络错误，上传失败"));
+        };
+        xhr.onabort = () => {
+          uploadXhrs.current.delete(chip.key);
+          reject(new Error("已取消"));
+        };
+        xhr.open("POST", policy.host);
+        xhr.send(form);
+      });
+
+      // 4. 直传完成 → 登记资产回写芯片（旧 POST /api/uploads 保留作回退，前端不再调用）
+      const cres = await fetch("/api/uploads/complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          key: policy.key,
+          size: file.size,
+          lastModified: new Date(file.lastModified).toISOString(),
+        }),
+      });
+      const cdata = await cres.json();
+      if (!cres.ok) throw new Error(cdata.error ?? "登记上传结果失败");
+      place(() => ({
+        ...chip,
+        status: "ready",
+        progress: undefined,
+        record: cdata as AssetObject,
+      }));
     } catch (err) {
+      // 芯片已被移除/取消：芯片不在界面上，静默清理即可
+      if (uploadCancelled.current.has(chip.key)) return;
       place(() => ({
         ...chip,
         status: "error",
         error: err instanceof Error ? err.message : String(err),
       }));
+    } finally {
+      uploadSlots.current++;
+      uploadWaiters.current.shift()?.(); // 唤醒一个排队的上传
     }
   }
+
+  // 芯片被移除的所有路径（单个删除/首尾帧槽位清空/切换模式丢弃/切换创作类型过滤/重编辑回填）
+  // 统一在这里中止其直传请求：界面上已不存在的芯片不再占用并发槽、不回写状态
+  useEffect(() => {
+    const alive = new Set<string>();
+    for (const c of refChips) alive.add(c.key);
+    if (firstFrame) alive.add(firstFrame.key);
+    if (lastFrame) alive.add(lastFrame.key);
+    for (const [key, xhr] of uploadXhrs.current) {
+      if (!alive.has(key)) {
+        uploadCancelled.current.add(key);
+        xhr.abort();
+        uploadXhrs.current.delete(key);
+      }
+    }
+  }, [refChips, firstFrame, lastFrame]);
 
   /** 按 mime 自动分类（混选上传用，只含图/视频/音频三类） */
   function kindFromMime(mime: string): "image" | "video" | "audio" | null {
@@ -1285,7 +1412,11 @@ export default function Home() {
       let added = 0;
       let skipped = 0;
       for (const file of files) {
-        if (kindFromMime(file.type) !== "image" || imgUsed + added >= 5) {
+        if (
+          kindFromMime(file.type) !== "image" ||
+          imgUsed + added >= 5 ||
+          file.size > MAX_MB.image * 1024 * 1024
+        ) {
           skipped++;
           continue;
         }
@@ -1295,7 +1426,7 @@ export default function Home() {
         void uploadOne(file, chip, target);
       }
       if (skipped > 0) {
-        setSubmitError(`已跳过 ${skipped} 个文件（仅支持图片，参考图最多 5 张）`);
+        setSubmitError(`已跳过 ${skipped} 个文件（仅支持图片，参考图最多 5 张，单文件不超 ${MAX_MB.image}MB）`);
       }
       return;
     }
@@ -1315,6 +1446,10 @@ export default function Home() {
           skipped++;
           continue;
         }
+        if (file.size > MAX_MB[kind] * 1024 * 1024) {
+          skipped++;
+          continue;
+        }
         added[kind]++;
         const chip: Chip = { key: `c${++chipSeq}`, kind, status: "uploading" };
         setRefChips((list) => [...list, chip]);
@@ -1322,7 +1457,7 @@ export default function Home() {
       }
       if (skipped > 0) {
         setSubmitError(
-          `已跳过 ${skipped} 个文件（类型不支持或超出数量上限：图10/视频5/音频5）`
+          `已跳过 ${skipped} 个文件（类型不支持、超出数量上限：图10/视频5/音频5，或超过大小限制）`
         );
       }
       return;
@@ -1331,6 +1466,10 @@ export default function Home() {
     // 单文件入口（文档 / 首尾帧槽位）
     const kind: ChipKind =
       target.target === "reference" ? (target.kind as UploadKind) : "image";
+    if (files[0].size > MAX_MB[kind as UploadKind] * 1024 * 1024) {
+      setSubmitError(`文件超过大小限制（最大 ${MAX_MB[kind as UploadKind]}MB）`);
+      return;
+    }
     // 互斥兜底：文档与网页链接互斥、文档最多 1 个（菜单层另有禁用）
     if (kind === "doc") {
       if (linkUsed > 0) {

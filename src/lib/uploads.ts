@@ -2,8 +2,8 @@ import { randomBytes } from "crypto";
 import type { AssetObject, UploadKind } from "@/lib/types";
 import { getOss, signUrl } from "@/lib/oss";
 
-/** 各类型的格式、大小限制与 OSS 目录 */
-const RULES: Record<
+/** 各类型的格式、大小限制与 OSS 目录（policy 直传与 saveUpload 共用） */
+export const RULES: Record<
   UploadKind,
   { exts: string[]; maxMB: number; dir: string }
 > = {
@@ -31,10 +31,41 @@ export function detectKind(ext: string): UploadKind | null {
   return null;
 }
 
+/** 原名去扩展名后 sanitize：保留中英文/数字/-_.，其余替换为 _，最长 50 字符 */
+export function sanitizeBaseName(name: string): string {
+  return (
+    name.replace(/\.[^.]+$/, "").replace(/[^\w一-龥.-]/g, "_").slice(0, 50) ||
+    "file"
+  );
+}
+
+/**
+ * 生成上传 key（assets/<dir>/<userId>/<原名>-<yyyymmdd>-<随机8位>.<ext>），
+ * 供 PostObject 直传（服务端给建议 key）与 saveUpload 共用；
+ * 扩展名不在该类型白名单时返回 null。
+ */
+export function buildUploadKey(
+  fileName: string,
+  kind: UploadKind,
+  userId: number
+): { key: string; name: string } | null {
+  const ext = (fileName.split(".").pop() ?? "").toLowerCase();
+  if (!RULES[kind].exts.includes(ext)) return null;
+  const base = sanitizeBaseName(fileName);
+  const now = new Date();
+  const ymd =
+    now.getFullYear().toString() +
+    String(now.getMonth() + 1).padStart(2, "0") +
+    String(now.getDate()).padStart(2, "0");
+  const rand = randomBytes(4).toString("hex"); // 随机 8 位防重名
+  const name = `${base}-${ymd}-${rand}.${ext}`;
+  return { key: `assets/${RULES[kind].dir}/${userId}/${name}`, name };
+}
+
 /**
  * 处理一次上传：校验类型/大小 → 直接 put 到自有 OSS。
- * key 规则：assets/<images|videos|audios|docs>/<userId>/<原名>-<yyyymmdd>-<随机8位>.<ext>
- * （按用户隔离目录，多用户场景不会互相覆盖）
+ * （浏览器直连 OSS 的 PostObject 方案见 /api/uploads/policy + /api/uploads/complete，
+ * 本函数仅保留作回退路径。）
  */
 export async function saveUpload(file: File, userId: number): Promise<AssetObject> {
   const ext = (file.name.split(".").pop() ?? "").toLowerCase();
@@ -49,20 +80,12 @@ export async function saveUpload(file: File, userId: number): Promise<AssetObjec
     throw new Error(`文件超过大小限制（${kind} 最大 ${rule.maxMB}MB）`);
   }
 
-  // 原名去扩展名后 sanitize：保留中英文/数字/-_.，其余替换为 _，最长 50 字符
-  const base = file.name
-    .replace(/\.[^.]+$/, "")
-    .replace(/[^\w一-龥.-]/g, "_")
-    .slice(0, 50) || "file";
-
-  const now = new Date();
-  const ymd =
-    now.getFullYear().toString() +
-    String(now.getMonth() + 1).padStart(2, "0") +
-    String(now.getDate()).padStart(2, "0");
-  const rand = randomBytes(4).toString("hex"); // 随机 8 位防重名
-  const name = `${base}-${ymd}-${rand}.${ext}`;
-  const key = `assets/${rule.dir}/${userId}/${name}`;
+  const built = buildUploadKey(file.name, kind, userId);
+  if (!built) {
+    // 理论上 detectKind 已拦截，防御性兜底
+    throw new Error(`不支持的文件类型 .${ext}`);
+  }
+  const { key, name } = built;
 
   const buf = Buffer.from(await file.arrayBuffer());
   await getOss().put(key, buf);
@@ -72,7 +95,7 @@ export async function saveUpload(file: File, userId: number): Promise<AssetObjec
     kind,
     name,
     size: file.size,
-    lastModified: now.toISOString(),
+    lastModified: new Date().toISOString(),
     url: signUrl(key, 3600), // 1 小时签名预览 URL
   };
 }
