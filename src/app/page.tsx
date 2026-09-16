@@ -62,8 +62,10 @@ const MODELS = [
   { value: "wan3.0-video", label: "Wan3.0-Video", desc: "标准版" },
   { value: "wan3.0-video-prime", label: "Wan3.0-Video-Prime", desc: "高速版" },
 ] as const;
-// 图片生成模型（LaoZhang / gpt-image-2-vip）
+// 图片生成模型（LaoZhang gpt-image 系列，接口一致仅模型名不同；首个为默认）
 const IMAGE_MODELS = [
+  { value: "gpt-image-2.5-flare-vip", label: "GPT Image 2.5 Flare", desc: "默认" },
+  { value: "gpt-image-2.5-sunburst-vip", label: "GPT Image 2.5 Sunburst", desc: "" },
   { value: "gpt-image-2-vip", label: "GPT Image 2 VIP", desc: "" },
 ] as const;
 const ALL_MODELS = [...MODELS, ...IMAGE_MODELS];
@@ -72,7 +74,7 @@ function modelLabelOf(value: string): string {
   return ALL_MODELS.find((m) => m.value === value)?.label ?? value;
 }
 const IMAGE_QUALITIES = ["low", "medium", "high"] as const;
-// 图片生成分辨率表（10 比例 × 3 档；gpt-image-2-vip 实测接受任意 WxH，不限文档列表）
+// 图片生成分辨率表（10 比例 × 3 档；gpt-image 系列实测接受任意 WxH，不限文档列表）
 const IMAGE_RESOLUTION_ROWS: { ratio: string; tiers: [string, string, string] }[] = [
   { ratio: "1:1", tiers: ["1024×1024", "2048×2048", "2880×2880"] },
   { ratio: "16:9", tiers: ["1376×768", "2048×1152", "3840×2160"] },
@@ -2056,7 +2058,7 @@ export default function Home() {
 
   const currentCreationType =
     CREATION_TYPES.find((c) => c.value === creationType) ?? CREATION_TYPES[0];
-  // 模型列表按创作类型过滤（图片类型只有 GPT Image 2 VIP）
+  // 模型列表按创作类型过滤（图片类型为 GPT Image 系列）
   const modelOptions = isImage ? IMAGE_MODELS : MODELS;
   const currentModel = modelOptions.find((m) => m.value === model) ?? modelOptions[0];
   const currentMode = MODES.find((m) => m.value === mode)!;
@@ -2069,7 +2071,7 @@ export default function Home() {
     }
     setCreationType(next);
     if (next === "image") {
-      setModel("gpt-image-2-vip");
+      setModel("gpt-image-2.5-flare-vip");
       setMode("reference");
       setFirstFrame(null);
       setLastFrame(null);

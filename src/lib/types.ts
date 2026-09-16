@@ -6,7 +6,7 @@ export type TaskStatus = "queued" | "running" | "succeeded" | "failed";
 /** 创作类型（generation_records.creation_type） */
 export type CreationType = "video" | "image";
 
-/** 图片生成尺寸（gpt-image-2-vip 已验证支持；auto 由模型自行判断） */
+/** 图片生成尺寸（gpt-image 系列已验证支持；auto 由模型自行判断） */
 export type ImageSize =
   | "1024x1024"
   | "1536x1024"
@@ -55,7 +55,12 @@ export interface GenerationParams {
   mode: GenMode;
   prompt?: string; // 与 media 必填其一
   media: MediaRef[]; // 存 OSS key / link 外链，不存临时 URL
-  model: "wan3.0-video" | "wan3.0-video-prime" | "gpt-image-2-vip"; // 视频标准版/高速版；gpt-image-2-vip 为图片生成
+  model:
+    | "wan3.0-video"
+    | "wan3.0-video-prime"
+    | "gpt-image-2.5-flare-vip"
+    | "gpt-image-2.5-sunburst-vip"
+    | "gpt-image-2-vip"; // 视频标准版/高速版；gpt-image-* 为图片生成（LaoZhang，接口一致仅模型名不同）
   resolution: "480P" | "720P" | "1080P";
   ratio: "adaptive" | "16:9" | "21:9" | "9:16" | "1:1" | "4:3" | "3:4"; // 21:9 由 provider 转换为 adaptive + prompt 声明
   duration: number; // 2-30 秒，-1 为智能时长

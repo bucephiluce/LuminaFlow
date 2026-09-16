@@ -116,13 +116,15 @@ async function requestImage(
   const b64 = data?.data?.[0]?.b64_json;
   if (!res.ok || !b64) {
     const msg = data?.error?.message ?? data?.message ?? `HTTP ${res.status}`;
-    throw new Error(`GPT Image 2 生成失败：${msg}`);
+    throw new Error(`图片生成失败（${input.model}）：${msg}`);
   }
   return b64 as string;
 }
 
 /**
- * GPT Image 2 VIP（LaoZhang 聚合 API，OpenAI images 协议）。
+ * LaoZhang gpt-image 系列（聚合 API，OpenAI images 协议）：
+ * gpt-image-2.5-flare-vip / gpt-image-2.5-sunburst-vip / gpt-image-2-vip，
+ * 接口一致仅模型名不同，模型名由任务参数透传（input.model）。
  * 与百炼异步任务不同，该接口是同步返回 b64_json 的长请求：
  * submit 只启动请求并立即返回本地 taskId，poll 查询内部 promise 结局
  * （未完结返回 running，不阻塞队列 worker）。
@@ -132,7 +134,7 @@ async function requestImage(
  */
 export const gptImage2Provider: GenerationProvider = {
   name: "gptImage2",
-  label: "GPT Image 2 VIP",
+  label: "GPT Image 系列",
 
   async submit(input: SubmitInput): Promise<SubmitResult> {
     const taskId = `gptimg2-${randomBytes(8).toString("hex")}`;

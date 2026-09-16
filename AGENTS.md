@@ -6,7 +6,7 @@
 ## 项目速览
 
 - Next.js 16（App Router）+ React 19 + TS + Tailwind v4 全栈单工程，无重型组件库。
-- 业务：AI 视频/图片生成工作台。视频接入阿里云百炼 Wan3.0（DashScope 异步任务 API）；图片接入 LaoZhang gpt-image-2-vip（OpenAI images 协议，同步长请求）；MySQL（RDS）做持久层；素材与生成产物存自有 OSS。
+- 业务：AI 视频/图片生成工作台。视频接入阿里云百炼 Wan3.0（DashScope 异步任务 API）；图片接入 LaoZhang gpt-image 系列（gpt-image-2.5-flare-vip / gpt-image-2.5-sunburst-vip / gpt-image-2-vip，OpenAI images 协议，同步长请求，三模型接口一致仅模型名不同，默认 flare）；MySQL（RDS）做持久层；素材与生成产物存自有 OSS。
 - 启动：`npm run dev`（3000 端口）；验收：`npm run build` + `npm run lint` 必须零错误。
 - 配置集中在根目录 `luminaflow.config.json`（gitignored，模板为 `.example.json`），读取封装在 `src/lib/config.ts`。**不要新建 .env 文件**。
 - 登录账号：`admin` / `luminaflow`（`scripts/migrate.mjs` 种入）。
@@ -47,7 +47,7 @@
 - **生成产物命名用 32 位随机码**（`randomBytes(16)`），不用顺序 id，防遍历。
 - **prompt 编辑器是 contentEditable 非受控富文本**（`src/app/page.tsx`），素材药丸是真实内嵌节点（data-token）；文本提取用纯函数 `src/lib/promptText.ts`（单测 `scripts/test-prompt-text.mjs`，改提取逻辑必跑）。
 - **创作区状态快照** `src/lib/composerStore.ts`（模块级单例）：切到资产页再回来状态保留，F5 丢失是已知行为。
-- **provider 抽象**：`src/lib/providers/`（接口 types.ts / 注册表 registry.ts / wan30.ts 视频 / gptImage2.ts 图片）。新增生图或其他视频模型按 README「如何新增一个 provider」执行；`generation_records.creation_type` 区分 video/image。**两个约定**：① 同步接口（如 LaoZhang）按 gptImage2 模式接——submit 启动请求即返回本地 taskId，poll 非阻塞查询结局；拿到 b64 经队列注入的 `onImageReady` 回调**立即落 OSS 并释放内存**（回调内做删除竞态检查，转存失败即任务失败），poll 返回 OSS key；`recover()` 把重启前 running 的图片任务重置为 queued 重提（**重新计费**，注释与 README 已写明）；同步接口 provider 还要实现 `cancel(taskId)`（中止 fetch + 清内存，queue 在任务删除/驱逐/兜底判死时调用；pending entry 超 15 分钟未取走也会被 poll 顺手清扫）；② 图片任务的 imageSize/imageQuality 复用 `ratio`/`resolution` 两列落库（queue.ts 里双向映射，免表结构变更）；③ **尺寸直选**：format 弹层尺寸区（1K/2K/4K 三排 × 10 比例共 30 档 + auto）选中值直接作为 imageSize（×→x）传给 API——route 校验为 auto 或每维 256-8192 的任意 WxH，gpt-image-2-vip 实测任意尺寸精确返回；不再经 prompt 文本标记传递尺寸。
+- **provider 抽象**：`src/lib/providers/`（接口 types.ts / 注册表 registry.ts / wan30.ts 视频 / gptImage2.ts 图片）。新增生图或其他视频模型按 README「如何新增一个 provider」执行；`generation_records.creation_type` 区分 video/image。**两个约定**：① 同步接口（如 LaoZhang）按 gptImage2 模式接——submit 启动请求即返回本地 taskId，poll 非阻塞查询结局；拿到 b64 经队列注入的 `onImageReady` 回调**立即落 OSS 并释放内存**（回调内做删除竞态检查，转存失败即任务失败），poll 返回 OSS key；`recover()` 把重启前 running 的图片任务重置为 queued 重提（**重新计费**，注释与 README 已写明）；同步接口 provider 还要实现 `cancel(taskId)`（中止 fetch + 清内存，queue 在任务删除/驱逐/兜底判死时调用；pending entry 超 15 分钟未取走也会被 poll 顺手清扫）；② 图片任务的 imageSize/imageQuality 复用 `ratio`/`resolution` 两列落库（queue.ts 里双向映射，免表结构变更）；③ **尺寸直选**：format 弹层尺寸区（1K/2K/4K 三排 × 10 比例共 30 档 + auto）选中值直接作为 imageSize（×→x）传给 API——route 校验为 auto 或每维 256-8192 的任意 WxH，gpt-image 系列实测任意尺寸精确返回；不再经 prompt 文本标记传递尺寸。
 - **并发按创作类型拆池**：queue.ts 的 tick() 对 video/image 分别计 running、分别限流（`maxConcurrency`=10 / `imageMaxConcurrency`=50），互不占槽；stats() 返回两池合并值供前端展示。
 - **登录**：scrypt 密码哈希 + 自签 HMAC cookie（`lf_session`，7 天，生产 secure）；登录接口内存限流（IP+username 连续失败 5 次锁 15 分钟）。注册接口 `POST /api/auth/register` 已预留但 UI 未暴露，**默认关闭**（`luminaflow.config.json` 的 `openRegister`，开了才可用）。
 

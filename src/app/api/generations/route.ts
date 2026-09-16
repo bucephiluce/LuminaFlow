@@ -22,8 +22,12 @@ const RESOLUTIONS = ["480P", "720P", "1080P"] as const;
 const RATIOS = ["adaptive", "16:9", "21:9", "9:16", "1:1", "4:3", "3:4"] as const;
 const MODELS = ["wan3.0-video", "wan3.0-video-prime"] as const;
 const MODES: GenMode[] = ["text", "frames", "reference"];
-// 图片生成（gpt-image-2-vip）白名单
-const IMAGE_MODELS = ["gpt-image-2-vip"] as const;
+// 图片生成（LaoZhang gpt-image 系列）白名单，首个为默认模型
+const IMAGE_MODELS = [
+  "gpt-image-2.5-flare-vip",
+  "gpt-image-2.5-sunburst-vip",
+  "gpt-image-2-vip",
+] as const;
 const IMAGE_QUALITIES: ImageQuality[] = ["low", "medium", "high"];
 /**
  * 图片尺寸校验：auto 或任意 WxH（实测模型接受任意尺寸精确返回），
@@ -241,7 +245,7 @@ export async function POST(request: Request) {
     creationType === "image"
       ? IMAGE_MODELS.includes(body.model as (typeof IMAGE_MODELS)[number])
         ? (body.model as GenerationParams["model"])
-        : "gpt-image-2-vip"
+        : "gpt-image-2.5-flare-vip"
       : MODELS.includes(body.model as (typeof MODELS)[number])
         ? (body.model as GenerationParams["model"])
         : "wan3.0-video";

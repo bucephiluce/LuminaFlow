@@ -9,7 +9,7 @@ export interface AppConfig {
     /** DashScope 服务地址 */
     baseUrl: string;
   };
-  /** LaoZhang 聚合 API（gpt-image-2-vip 图片生成，仅服务端使用） */
+  /** LaoZhang 聚合 API（gpt-image 系列图片生成，仅服务端使用） */
   laozhang: {
     apiKey: string;
     baseUrl: string;

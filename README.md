@@ -1,6 +1,6 @@
 # LuminaFlow
 
-AI 视频/图片生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格）。当前接入 **通义万相 Wan3.0 视频生成**（阿里云百炼 / DashScope）与 **GPT Image 2 VIP 图片生成**（LaoZhang 聚合 API，OpenAI images 协议），架构上通过 provider 抽象 + 注册表支持后续接入更多生图/视频模型。
+AI 视频/图片生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格）。当前接入 **通义万相 Wan3.0 视频生成**（阿里云百炼 / DashScope）与 **GPT Image 系列图片生成**（LaoZhang 聚合 API，OpenAI images 协议；gpt-image-2.5-flare-vip / gpt-image-2.5-sunburst-vip / gpt-image-2-vip 三模型接口一致），架构上通过 provider 抽象 + 注册表支持后续接入更多生图/视频模型。
 
 > 维护者请先读 [AGENTS.md](AGENTS.md)：工作流、约定与已踩过的坑都在那里。
 
@@ -9,11 +9,11 @@ AI 视频/图片生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格�
 - 登录认证：用户名/密码登录（httpOnly 会话 cookie，7 天，生产环境 secure），未登录访问一律跳转 /login（API 返回 401）；**登录防爆破限流**（IP+username 连续失败 5 次锁 15 分钟，内存滑动窗口）；**注册接口默认关闭**（`openRegister`）
 - 左侧固定窄导航（✨ 生成 / 🗂 资产）+ 生成页内**二级对话栏**（w-56，可收起）：「开启创作」+「新对话」按钮 + 最近对话列表（封面小图 + 标题，点击切换，悬停删除，底部退出登录）
 - 对话体系：生成记录按对话分组；默认进入「默认创作」；对话仍叫「新对话」时自动用首条 prompt 前 6 字命名，封面自动取最新成功记录
-- 创作类型（工具栏切换）：**视频生成**（Wan3.0-Video 标准版 / Wan3.0-Video-Prime 高速版）/ **图片生成**（GPT Image 2 VIP，$0.03/次）
+- 创作类型（工具栏切换）：**视频生成**（Wan3.0-Video 标准版 / Wan3.0-Video-Prime 高速版）/ **图片生成**（GPT Image 2.5 Flare 默认 / 2.5 Sunburst / 2 VIP，$0.03/次）
 - 视频生成两种模式（工具栏切换，对应 Wan3.0 多模态输入的互斥规则）：
   - **全能模式**：参考图 ≤10、参考视频 ≤5、参考音频 ≤5、文档 `file` ≤1、网页链接 `link` ≤1（file 与 link 互斥），prompt 中可用「图1」「视频1」「音频1」按同类素材顺序引用（@ 按钮或输入 @ 触发，输入框内内嵌缩略图渲染）；**零素材只填 prompt 也可提交（即文生视频）**
   - **首尾帧**：首帧图必传 + 尾帧图可选
-- 图片生成：format 弹层尺寸区为 **1K/2K/4K 三排 × 10 比例共 30 档分辨率直选**（另有「自动 auto」，默认 1536×1024），**选中值直接作为 API 的 size 参数提交**（gpt-image-2-vip 实测接受任意 WxH 精确返回，route 校验放宽为 auto 或每维 256-8192 的任意 WxH）、质量 low/medium/high（默认 high）、数量 1-4；**参考图 ≤5 张（有参考图走图生图 /images/edits，无则文生图 /images/generations）**，prompt 中可用「图1」~「图5」按参考图顺序引用（@ 按钮或键入 @ 触发，**multipart 中 image 文件顺序与编号一致：图1=第 1 张参考图**），产物为 PNG
+- 图片生成：format 弹层尺寸区为 **1K/2K/4K 三排 × 10 比例共 30 档分辨率直选**（另有「自动 auto」，默认 1536×1024），**选中值直接作为 API 的 size 参数提交**（gpt-image 系列实测接受任意 WxH 精确返回，route 校验放宽为 auto 或每维 256-8192 的任意 WxH）、质量 low/medium/high（默认 high）、数量 1-4；**参考图 ≤5 张（有参考图走图生图 /images/edits，无则文生图 /images/generations）**，prompt 中可用「图1」~「图5」按参考图顺序引用（@ 按钮或键入 @ 触发，**multipart 中 image 文件顺序与编号一致：图1=第 1 张参考图**），产物为 PNG
 - 素材体系（自有阿里云 OSS，按用户隔离目录）：上传为**浏览器直连 OSS**（POST Policy 直传，文件流量不过服务器）：前端取 `/api/uploads/policy` 凭证后经签名 multipart POST 直传 bucket，完成后 `/api/uploads/complete` 登记；芯片带上传进度、可删除取消、并发上限 3（key 规则 `assets/<images|videos|audios|docs>/<userId>/<原名>-<yyyymmdd>-<随机8位>.<ext>`，前端按 policy 的 maxMB 预检大小）；预览签名 URL 1 小时、提交生成时现签 6 小时（签名结果带缓存，轮询期间 URL 稳定）；可从资产库复用素材不重复上传；任务记录的 media 只存 OSS key；生成产物上传 `assets/generated/<videos|images>/<userId>/`，DB 只存 key、响应层现签 6 小时签名 URL
 - 资产库页（/assets）：类型 tab + 排序，按日期分组，缩略图/首帧/图标卡，悬停删除，点击预览；图片/视频 tab 同列上传素材与生成产物（产物带「生成」徽标）；列表按用户过滤；**单资产下载**（卡片角落按钮，走 `/api/assets/download` 代理）与**多选打包下载**（多选模式勾选，跨 tab 保留选择，≤50 个走 `/api/assets/download-zip` 流式 zip）
 - composer：固定视口底部（渐变衬底），工具栏含创作类型/模型/模式/比例+分辨率+数量+时长组合控件/@ 引用/⚙ 高级参数（含声音开关）
