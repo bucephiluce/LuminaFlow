@@ -1,6 +1,6 @@
 # LuminaFlow
 
-AI 视频/图片生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格）。当前接入 **通义万相 Wan3.0 视频生成**（阿里云百炼 / DashScope）与 **GPT Image 系列图片生成**（LaoZhang 聚合 API，OpenAI images 协议；gpt-image-2.5-flare-vip / gpt-image-2.5-sunburst-vip / gpt-image-2-vip 三模型接口一致），架构上通过 provider 抽象 + 注册表支持后续接入更多生图/视频模型。
+AI 视频/图片生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格）。当前接入 **通义万相 Wan3.0 视频生成**（阿里云百炼 / DashScope）与 **GPT Image 系列图片生成**（LaoZhang 聚合 API，OpenAI images 协议；gpt-image-2-vip / gpt-image-2.5-web / gpt-image-2.5-flare-vip / gpt-image-2.5-sunburst-vip 四模型接口一致），架构上通过 provider 抽象 + 注册表支持后续接入更多生图/视频模型。
 
 > 维护者请先读 [AGENTS.md](AGENTS.md)：工作流、约定与已踩过的坑都在那里。
 
@@ -9,7 +9,7 @@ AI 视频/图片生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格�
 - 登录认证：用户名/密码登录（httpOnly 会话 cookie，7 天，生产环境 secure），未登录访问一律跳转 /login（API 返回 401）；**登录防爆破限流**（IP+username 连续失败 5 次锁 15 分钟，内存滑动窗口）；**注册接口默认关闭**（`openRegister`）
 - 左侧固定窄导航（✨ 生成 / 🗂 资产）+ 生成页内**二级对话栏**（w-56，可收起）：「开启创作」+「新对话」按钮 + 最近对话列表（封面小图 + 标题，点击切换，悬停删除，底部退出登录）
 - 对话体系：生成记录按对话分组；默认进入「默认创作」；对话仍叫「新对话」时自动用首条 prompt 前 6 字命名，封面自动取最新成功记录
-- 创作类型（工具栏切换）：**视频生成**（Wan3.0-Video 标准版 / Wan3.0-Video-Prime 高速版）/ **图片生成**（GPT Image 2.5 Flare 默认 / 2.5 Sunburst / 2 VIP，$0.03/次）
+- 创作类型（工具栏切换）：**视频生成**（Wan3.0-Video 标准版 / Wan3.0-Video-Prime 高速版）/ **图片生成**（GPT Image 2 VIP 默认，$0.03/次；GPT Image 2.5 Web；2.5 Flare/Sunburst 上游暂不可用）
 - 视频生成两种模式（工具栏切换，对应 Wan3.0 多模态输入的互斥规则）：
   - **全能模式**：参考图 ≤10、参考视频 ≤5、参考音频 ≤5、文档 `file` ≤1、网页链接 `link` ≤1（file 与 link 互斥），prompt 中可用「图1」「视频1」「音频1」按同类素材顺序引用（@ 按钮或输入 @ 触发，输入框内内嵌缩略图渲染）；**零素材只填 prompt 也可提交（即文生视频）**
   - **首尾帧**：首帧图必传 + 尾帧图可选

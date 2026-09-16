@@ -60,6 +60,7 @@ export interface GenerationParams {
     | "wan3.0-video-prime"
     | "gpt-image-2.5-flare-vip"
     | "gpt-image-2.5-sunburst-vip"
+    | "gpt-image-2.5-web"
     | "gpt-image-2-vip"; // 视频标准版/高速版；gpt-image-* 为图片生成（LaoZhang，接口一致仅模型名不同）
   resolution: "480P" | "720P" | "1080P";
   ratio: "adaptive" | "16:9" | "21:9" | "9:16" | "1:1" | "4:3" | "3:4"; // 21:9 由 provider 转换为 adaptive + prompt 声明

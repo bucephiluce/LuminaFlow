@@ -6,7 +6,7 @@
 ## 项目速览
 
 - Next.js 16（App Router）+ React 19 + TS + Tailwind v4 全栈单工程，无重型组件库。
-- 业务：AI 视频/图片生成工作台。视频接入阿里云百炼 Wan3.0（DashScope 异步任务 API）；图片接入 LaoZhang gpt-image 系列（gpt-image-2.5-flare-vip / gpt-image-2.5-sunburst-vip / gpt-image-2-vip，OpenAI images 协议，同步长请求，三模型接口一致仅模型名不同，默认 flare）；MySQL（RDS）做持久层；素材与生成产物存自有 OSS。
+- 业务：AI 视频/图片生成工作台。视频接入阿里云百炼 Wan3.0（DashScope 异步任务 API）；图片接入 LaoZhang gpt-image 系列（gpt-image-2-vip / gpt-image-2.5-web / gpt-image-2.5-flare-vip / gpt-image-2.5-sunburst-vip，OpenAI images 协议，同步长请求，接口一致仅模型名不同，默认 gpt-image-2-vip；2.5 的 -vip 渠道上游容量不足暂不可用，老张公告恢复后可调回默认）；MySQL（RDS）做持久层；素材与生成产物存自有 OSS。
 - 启动：`npm run dev`（3000 端口）；验收：`npm run build` + `npm run lint` 必须零错误。
 - 配置集中在根目录 `luminaflow.config.json`（gitignored，模板为 `.example.json`），读取封装在 `src/lib/config.ts`。**不要新建 .env 文件**。
 - 登录账号：`admin` / `luminaflow`（`scripts/migrate.mjs` 种入）。
