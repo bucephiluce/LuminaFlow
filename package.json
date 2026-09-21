@@ -1,29 +1,22 @@
 {
   "name": "luminaflow",
-  "version": "0.1.0",
   "private": true,
-  "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "eslint"
+  "version": "0.2.0",
+  "packageManager": "pnpm@11.21.0",
+  "engines": {
+    "node": ">=24"
   },
-  "dependencies": {
-    "ali-oss": "^6.23.0",
-    "mysql2": "^3.24.2",
-    "next": "16.3.2",
-    "react": "19.2.8",
-    "react-dom": "19.2.8"
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "pnpm -r build",
+    "lint": "eslint .",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r --if-present test",
+    "db:migrate": "node scripts/db-migrate.mjs",
+    "migrate:env": "node scripts/migrate-env.mjs"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4",
-    "@types/ali-oss": "^6.23.3",
-    "@types/node": "^20",
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.3.2",
-    "tailwindcss": "^4",
-    "typescript": "^5"
+    "typescript": "^5.9.3"
   }
 }

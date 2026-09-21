@@ -6,8 +6,7 @@ const COOKIE_NAME = "lf_session";
 /**
  * 登录守卫（Edge 运行时，无法 fs 读配置文件）：
  * 这里只做「会话 cookie 是否存在」的轻量检查决定跳转/401；
- * 签名真伪由 Node 侧 getCurrentUser（src/lib/auth.ts）严格校验，
- * 所有受保护 API 均经过 getCurrentUser，安全不降级。
+ * 签名真伪由 API 服务（apps/api，Node 侧）严格校验，安全不降级。
  */
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;

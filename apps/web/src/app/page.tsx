@@ -125,7 +125,7 @@ const ACCEPT: Record<UploadKind, string> = {
   video: ".mp4,.mov",
   doc: ".docx,.doc,.xlsx,.xls,.pptx,.ppt,.pdf,.txt,.key,.pages,.numbers,.md",
 };
-/** 各类型大小上限（与服务端 src/lib/uploads.ts 的 RULES 一致，前端预检用；policy 的 content-length-range 是硬兜底） */
+/** 各类型大小上限（与 API 服务 uploads 规则的 RULES 一致，前端预检用；policy 的 content-length-range 是硬兜底） */
 const MAX_MB: Record<UploadKind, number> = {
   image: 20,
   audio: 15,

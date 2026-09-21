@@ -1,17 +1,14 @@
 import { defineConfig, globalIgnores } from "eslint/config";
-import nextVitals from "eslint-config-next/core-web-vitals";
-import nextTs from "eslint-config-next/typescript";
 
+// 根目录仅占位：真正的 lint 规则在各包内（如 apps/web/eslint.config.mjs），
+// 根 `eslint .` 只用于兜住 scripts/ 等散文件的语法级检查
 const eslintConfig = defineConfig([
-  ...nextVitals,
-  ...nextTs,
-  // Override default ignores of eslint-config-next.
   globalIgnores([
-    // Default ignores of eslint-config-next:
-    ".next/**",
-    "out/**",
-    "build/**",
-    "next-env.d.ts",
+    "**/node_modules/**",
+    "**/.next/**",
+    "**/dist/**",
+    "apps/**",
+    "packages/**",
   ]),
 ]);
 
