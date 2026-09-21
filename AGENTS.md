@@ -85,7 +85,7 @@
 - 加载在 `packages/server/src/config.ts`：从本文件目录向上找 `pnpm-workspace.yaml` 定位仓库根（**不依赖 cwd**，api/worker/脚本启动目录可不同），`LUMINAFLOW_ENV_FILE` 可覆盖 .env 路径；`getConfig()` 缓存 + 启动校验，缺失项**只报变量名不打印值**（防密钥进日志）。
 - 服务端密钥（DB/Redis/OSS/模型/SESSION_SECRET）一律无 `NEXT_PUBLIC_` 前缀；web 不需要任何浏览器可见配置（同源代理，rewrites 目标取 `API_INTERNAL_URL`）。
 - **Redis 要求**：`maxmemory-policy noeviction`（禁止淘汰队列键，否则任务会丢）、建议 AOF；所有业务键带 `REDIS_KEY_PREFIX`（默认 `luminaflow`）命名空间前缀，BullMQ prefix 同前缀。
-- 当前用阿里云 Redis **公网端点**（`r-...pd.redis.rds.aliyuncs.com`）开发/生产直连。运维注意：① `maxmemory-policy` 需在**阿里云控制台**改 noeviction（`CONFIG SET` 返回 OK 但被代理吞掉不生效）；② 实例版本 5.0.14，BullMQ 建议 ≥6.2（冒烟实测功能正常，建议控制台升级）。
+- 当前用阿里云 Redis **公网端点**（`r-...pd.redis.rds.aliyuncs.com`，Redis 7.0）开发/生产直连。运维注意：`maxmemory-policy` 需在**阿里云控制台**改 noeviction（`CONFIG SET` 返回 OK 但被代理吞掉不生效，当前为 volatile-lru——BullMQ 键无 TTL 不在淘汰范围，风险仅限限流计数键）。
 
 ## 数据库与迁移
 
