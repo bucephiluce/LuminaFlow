@@ -1,0 +1,476 @@
+// Agent 路由集成测试：fastify.inject + fake deps，不触真实 DB/OSS/网络。
+// fake db：pool.query 走 onQuery 返回假数据；getConnection 返回记录型事务连接，
+// 用于断言 postAgentMessageTx 的「user 消息 + outbox agent.run」同事务落库。
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { SESSION_COOKIE, type DbPool } from "@luminaflow/server";
+import { buildApp } from "../src/app";
+import type { OssClient } from "../src/deps";
+import { makeDeps, TEST_USER, validSessionCookie } from "./fakes";
+
+const SKILL_MD = "---\nname: 短剧脚本\ndescription: 出分镜剧本\n---\n正文";
+
+/** agent_sessions 假行（snake_case，对齐 DB 返回） */
+function sessionRow(over: Record<string, unknown> = {}) {
+  return {
+    id: 11,
+    user_id: TEST_USER.id,
+    title: "新会话",
+    skill_slug: null,
+    stage: "collecting",
+    status: "active",
+    running: 0,
+    model_prefs: null,
+    context: null,
+    summary: null,
+    summary_up_to: null,
+    error: null,
+    created_at: new Date(0),
+    updated_at: new Date(0),
+    ...over,
+  };
+}
+
+/** 记录型 fake db：poolCalls 捕 pool 查询，connCalls 捕事务内查询（BEGIN/COMMIT 也入列） */
+function makeDb(onQuery?: (sql: string, args: unknown[]) => unknown) {
+  const poolCalls: { sql: string; args: unknown[] }[] = [];
+  const connCalls: { sql: string; args?: unknown[] }[] = [];
+  let insertSeq = 500;
+  const db = {
+    query: async (sql: string, args: unknown[]) => {
+      poolCalls.push({ sql, args });
+      return [onQuery?.(sql, args) ?? [], []];
+    },
+    getConnection: async () => ({
+      beginTransaction: async () => connCalls.push({ sql: "BEGIN" }),
+      commit: async () => connCalls.push({ sql: "COMMIT" }),
+      rollback: async () => connCalls.push({ sql: "ROLLBACK" }),
+      release: () => {},
+      query: async (sql: string, args: unknown[]) => {
+        connCalls.push({ sql, args });
+        if (sql.includes("INSERT INTO agent_messages")) {
+          return [{ insertId: insertSeq++ }, []];
+        }
+        return [{}, []];
+      },
+    }),
+  } as unknown as DbPool;
+  return { db, poolCalls, connCalls };
+}
+
+/** 默认 onQuery：会话按 id/用户都能查到 */
+function defaultOnQuery(row = sessionRow()) {
+  return (sql: string): unknown => {
+    if (sql.startsWith("SELECT * FROM agent_sessions WHERE id = ? AND user_id")) {
+      return [row];
+    }
+    if (sql.startsWith("SELECT * FROM agent_sessions WHERE id = ?")) return [row];
+    if (sql.startsWith("INSERT INTO agent_sessions")) return { insertId: row.id };
+    if (sql.startsWith("SELECT * FROM agent_sessions WHERE user_id")) return [row];
+    return [];
+  };
+}
+
+function makeOss(opts: { skillMd?: string; prefixes?: string[]; puts?: string[] } = {}) {
+  return {
+    get: async () => {
+      if (opts.skillMd) return { content: Buffer.from(opts.skillMd, "utf8") };
+      const e = new Error("NoSuchKey") as Error & { code: string };
+      e.code = "NoSuchKey";
+      throw e;
+    },
+    list: async () => ({ prefixes: opts.prefixes ?? [], objects: [] }),
+    put: async (key: string) => {
+      opts.puts?.push(key);
+      return {};
+    },
+  } as unknown as OssClient;
+}
+
+function authed(url: string, method: "GET" | "POST" = "GET") {
+  return {
+    method,
+    url,
+    headers: { cookie: `${SESSION_COOKIE.name}=${validSessionCookie()}` },
+  } as const;
+}
+
+/** 带 JSON body 的已登录 POST 选项 */
+function authedPost(url: string, payload: unknown) {
+  return {
+    method: "POST" as const,
+    url,
+    headers: {
+      cookie: `${SESSION_COOKIE.name}=${validSessionCookie()}`,
+      "content-type": "application/json",
+    },
+    payload: payload as Record<string, unknown>,
+  };
+}
+
+/** 构造 multipart/form-data body（字段 + 文件） */
+function multipartBody(
+  parts: { name: string; value?: string; filename?: string; content?: string }[]
+) {
+  const boundary = "----agenttestboundary";
+  const chunks: string[] = [];
+  for (const p of parts) {
+    chunks.push(`--${boundary}\r\n`);
+    if (p.filename !== undefined) {
+      chunks.push(
+        `Content-Disposition: form-data; name="${p.name}"; filename="${p.filename}"\r\n` +
+          `Content-Type: application/octet-stream\r\n\r\n${p.content ?? ""}\r\n`
+      );
+    } else {
+      chunks.push(
+        `Content-Disposition: form-data; name="${p.name}"\r\n\r\n${p.value ?? ""}\r\n`
+      );
+    }
+  }
+  chunks.push(`--${boundary}--\r\n`);
+  return {
+    payload: chunks.join(""),
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  };
+}
+
+/* ==================== 鉴权 ==================== */
+
+test("未登录访问 Agent 路由 → 401", async () => {
+  const app = await buildApp(makeDeps());
+  const res = await app.inject({ method: "GET", url: "/api/agent/sessions" });
+  assert.equal(res.statusCode, 401);
+  assert.deepEqual(res.json(), { error: "未登录" });
+  await app.close();
+});
+
+/* ==================== POST /api/agent/sessions ==================== */
+
+test("创建会话成功 201，响应不含 context/summary 内部字段", async () => {
+  const { db } = makeDb(defaultOnQuery());
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(authedPost("/api/agent/sessions", {}));
+  assert.equal(res.statusCode, 201);
+  const body = res.json();
+  assert.equal(body.session.id, 11);
+  assert.equal(body.session.stage, "collecting");
+  assert.equal(body.session.status, "active");
+  assert.equal("context" in body.session, false);
+  assert.equal("summary" in body.session, false);
+  await app.close();
+});
+
+test("创建会话：skill 不存在 → 400", async () => {
+  const app = await buildApp(makeDeps({ oss: makeOss() })); // get 恒抛 NoSuchKey
+  const res = await app.inject(
+    authedPost("/api/agent/sessions", { skillSlug: "no-such-skill" })
+  );
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.json(), { error: "技能不存在" });
+  await app.close();
+});
+
+test("创建会话：非法 modelPrefs → 400", async () => {
+  const app = await buildApp(makeDeps());
+  const res = await app.inject(
+    authedPost("/api/agent/sessions", { modelPrefs: { imageModel: "dalle-3" } })
+  );
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.json(), { error: "非法的图片模型" });
+  await app.close();
+});
+
+/* ==================== GET 列表/详情 ==================== */
+
+test("GET sessions：只查本人（SQL 带 user_id），返回列表", async () => {
+  const { db, poolCalls } = makeDb(defaultOnQuery());
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(authed("/api/agent/sessions"));
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().sessions.length, 1);
+  const q = poolCalls.find((c) => c.sql.includes("FROM agent_sessions WHERE user_id"))!;
+  assert.deepEqual(q.args, [TEST_USER.id]);
+  await app.close();
+});
+
+test("GET sessions/:id：他人会话 → 404", async () => {
+  // 归属查询返回空（非本人）
+  const { db } = makeDb(() => []);
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(authed("/api/agent/sessions/11"));
+  assert.equal(res.statusCode, 404);
+  assert.deepEqual(res.json(), { error: "会话不存在" });
+  await app.close();
+});
+
+test("GET sessions/:id：返回消息与任务，videoPath 响应层签名", async () => {
+  const taskRow = {
+    id: 55,
+    user_id: TEST_USER.id,
+    conversation_id: null,
+    agent_session_id: 11,
+    creation_type: "video",
+    provider: "wan30",
+    provider_task_id: "remote-1",
+    status: "succeeded",
+    mode: "text",
+    prompt: "猫在跑",
+    media: "[]",
+    model: "wan3.0-video",
+    ratio: "16:9",
+    resolution: "720P",
+    duration: 5,
+    audio: 1,
+    prompt_extend: 0,
+    watermark: 0,
+    seed: null,
+    video_path: "assets/generated/videos/7/ab.mp4",
+    error: null,
+    created_at: new Date(0),
+    updated_at: new Date(0),
+  };
+  const msgRow = {
+    id: 1,
+    session_id: 11,
+    role: "user",
+    kind: "text",
+    content: "你好",
+    payload: null,
+    token_usage: null,
+    status: "done",
+    created_at: new Date(0),
+  };
+  const base = defaultOnQuery();
+  const { db } = makeDb((sql, _args) => {
+    if (sql.includes("FROM agent_messages")) return [msgRow];
+    if (sql.includes("FROM generation_records WHERE agent_session_id")) {
+      return [taskRow];
+    }
+    return base(sql);
+  });
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(authed("/api/agent/sessions/11"));
+  assert.equal(res.statusCode, 200);
+  const body = res.json();
+  assert.equal(body.messages.length, 1);
+  assert.equal(body.messages[0].content, "你好");
+  assert.equal(body.tasks.length, 1);
+  assert.equal(
+    body.tasks[0].videoPath,
+    "https://signed.example/assets/generated/videos/7/ab.mp4"
+  );
+  assert.equal(body.tasks[0].videoKey, "assets/generated/videos/7/ab.mp4");
+  await app.close();
+});
+
+/* ==================== POST messages ==================== */
+
+test("POST messages：failed 会话 → 400", async () => {
+  const { db } = makeDb(defaultOnQuery(sessionRow({ status: "failed" })));
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/messages", { content: "继续" })
+  );
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.json(), { error: "会话已挂起，请新建会话" });
+  await app.close();
+});
+
+test("POST messages：附件越权 → 400", async () => {
+  const { db } = makeDb(defaultOnQuery());
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/messages", {
+      content: "看这张图",
+      attachments: ["assets/images/8/other.png"],
+    })
+  );
+  assert.equal(res.statusCode, 400);
+  assert.match(res.json().error, /非法的附件 key/);
+  await app.close();
+});
+
+test("POST messages：成功——同事务落 user 消息 + outbox agent.run，201", async () => {
+  const { db, connCalls } = makeDb(defaultOnQuery());
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/messages", {
+      content: "帮我做个短剧",
+      attachments: ["assets/images/7/a.png"],
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  const messageId = res.json().messageId as number;
+  assert.ok(messageId >= 500);
+
+  // 同事务：BEGIN → 消息 → outbox → COMMIT
+  assert.equal(connCalls[0].sql, "BEGIN");
+  const msgInsert = connCalls.find((c) => c.sql.includes("INSERT INTO agent_messages"))!;
+  assert.equal(msgInsert.args![0], 11); // sessionId
+  assert.equal(msgInsert.args![1], "帮我做个短剧"); // content
+  assert.match(msgInsert.args![2] as string, /assets\/images\/7\/a\.png/); // payload 附件
+  const outbox = connCalls.find((c) => c.sql.includes("INSERT INTO outbox_events"))!;
+  assert.match(outbox.sql, /'agent\.run'/);
+  assert.deepEqual(JSON.parse(outbox.args![0] as string), {
+    sessionId: 11,
+    triggerMessageId: messageId,
+  });
+  assert.equal(connCalls.at(-1)!.sql, "COMMIT");
+  await app.close();
+});
+
+/* ==================== POST confirm ==================== */
+
+test("POST confirm：stage 不匹配 → 400", async () => {
+  // 会话在 collecting，动作要求 script_review
+  const { db } = makeDb(defaultOnQuery(sessionRow({ stage: "collecting" })));
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/confirm", { action: "confirm_script" })
+  );
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.json(), { error: "当前阶段不支持该操作" });
+  await app.close();
+});
+
+test("POST confirm：select_assets 缺 keys → 400", async () => {
+  const { db } = makeDb(defaultOnQuery(sessionRow({ stage: "asset_select" })));
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/confirm", { action: "select_assets" })
+  );
+  assert.equal(res.statusCode, 400);
+  assert.match(res.json().error, /请选择/);
+  await app.close();
+});
+
+test("POST confirm：select_assets 成功——payload 带 action/keys，默认文案", async () => {
+  const { db, connCalls } = makeDb(
+    defaultOnQuery(sessionRow({ stage: "asset_select" }))
+  );
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/confirm", {
+      action: "select_assets",
+      selectedAssetKeys: ["assets/generated/images/7/x.png"],
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  const msgInsert = connCalls.find((c) => c.sql.includes("INSERT INTO agent_messages"))!;
+  assert.equal(msgInsert.args![1], "确认选定资产"); // 无 note 用默认文案
+  const payload = JSON.parse(msgInsert.args![2] as string);
+  assert.equal(payload.action, "select_assets");
+  assert.deepEqual(payload.selectedAssetKeys, ["assets/generated/images/7/x.png"]);
+  assert.ok(connCalls.some((c) => c.sql.includes("'agent.run'")));
+  await app.close();
+});
+
+/* ==================== skills ==================== */
+
+test("GET /api/skills：返回技能列表", async () => {
+  const oss = makeOss({ skillMd: SKILL_MD, prefixes: ["skills/drama/"] });
+  const app = await buildApp(makeDeps({ oss }));
+  const res = await app.inject(authed("/api/skills"));
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.json(), {
+    skills: [{ slug: "drama", name: "短剧脚本", description: "出分镜剧本" }],
+  });
+  await app.close();
+});
+
+test("POST /api/skills/upload：非 admin → 403", async () => {
+  const app = await buildApp(makeDeps());
+  const { payload, contentType } = multipartBody([
+    { name: "slug", value: "s1" },
+    { name: "file", filename: "SKILL.md", content: SKILL_MD },
+  ]);
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/skills/upload",
+    headers: {
+      cookie: `${SESSION_COOKIE.name}=${validSessionCookie()}`,
+      "content-type": contentType,
+    },
+    payload,
+  });
+  assert.equal(res.statusCode, 403);
+  assert.deepEqual(res.json(), { error: "仅管理员可上传技能" });
+  await app.close();
+});
+
+/** admin 身份的 deps（id=1 / username=admin） */
+function adminDeps(over: Parameters<typeof makeDeps>[0] = {}) {
+  return makeDeps({
+    getUserById: async (userId) =>
+      userId === 1
+        ? { id: 1, username: "admin", nickname: "Admin", avatarUrl: null }
+        : null,
+    ...over,
+  });
+}
+
+test("POST /api/skills/upload：缺 slug → 400", async () => {
+  const app = await buildApp(adminDeps());
+  const { payload, contentType } = multipartBody([
+    { name: "file", filename: "SKILL.md", content: SKILL_MD },
+  ]);
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/skills/upload",
+    headers: {
+      cookie: `${SESSION_COOKIE.name}=${validSessionCookie(1)}`,
+      "content-type": contentType,
+    },
+    payload,
+  });
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.json(), { error: "缺少 slug 字段" });
+  await app.close();
+});
+
+test("POST /api/skills/upload：成功——全部文件写到 skills/<slug>/ 下", async () => {
+  const puts: string[] = [];
+  const app = await buildApp(adminDeps({ oss: makeOss({ puts }) }));
+  const { payload, contentType } = multipartBody([
+    { name: "slug", value: "drama" },
+    { name: "file", filename: "SKILL.md", content: SKILL_MD },
+    // 目录上传场景：相对路径走 fieldname（filename 会被 busboy 归一为 basename）
+    { name: "scripts/gen.sh", filename: "gen.sh", content: "echo hi" },
+  ]);
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/skills/upload",
+    headers: {
+      cookie: `${SESSION_COOKIE.name}=${validSessionCookie(1)}`,
+      "content-type": contentType,
+    },
+    payload,
+  });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.json(), { ok: true, slug: "drama" });
+  assert.deepEqual(puts, ["skills/drama/SKILL.md", "skills/drama/scripts/gen.sh"]);
+  await app.close();
+});
+
+test("POST /api/skills/upload：坏 frontmatter → 400 具体文案，不落文件", async () => {
+  const puts: string[] = [];
+  const app = await buildApp(adminDeps({ oss: makeOss({ puts }) }));
+  const { payload, contentType } = multipartBody([
+    { name: "slug", value: "drama" },
+    { name: "file", filename: "SKILL.md", content: "没有头" },
+  ]);
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/skills/upload",
+    headers: {
+      cookie: `${SESSION_COOKIE.name}=${validSessionCookie(1)}`,
+      "content-type": contentType,
+    },
+    payload,
+  });
+  assert.equal(res.statusCode, 400);
+  assert.match(res.json().error, /frontmatter/);
+  assert.equal(puts.length, 0);
+  await app.close();
+});

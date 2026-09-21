@@ -3,6 +3,9 @@
 // 类型与 API 形状移植自旧 Next 单工程（git fdec3a2），字段名与结构保持一致。
 
 import { Type, type Static } from "@sinclair/typebox";
+import type { AgentRunJob, AgentProgressJob } from "./agent";
+
+export * from "./agent";
 
 /* ==================== 共享领域类型（移植自 apps/web/src/lib/types.ts） ==================== */
 
@@ -93,7 +96,8 @@ export interface GenerationParams {
 export interface GenerationTask {
   id: string; // 本地任务 id
   userId: number; // 属主用户（OSS 产物按用户隔离目录）
-  conversationId: number; // 所属对话
+  conversationId: number | null; // 所属对话（Agent 创建的任务为 null）
+  agentSessionId?: number | null; // 所属 Agent 会话（普通对话创建的任务无此字段）
   creationType: CreationType; // 创作类型（video/image）
   provider: string; // provider 注册名，如 "wan30"
   providerTaskId?: string; // 远端任务 id（submit 成功后写入）
@@ -237,7 +241,9 @@ const GenerationParamsSchema = Type.Object({
 const GenerationTaskSchema = Type.Object({
   id: Type.String(),
   userId: Type.Number(),
-  conversationId: Type.Number(),
+  // Agent 创建的任务不属于普通对话（0003 起 conversation_id 可空）
+  conversationId: Type.Union([Type.Number(), Type.Null()]),
+  agentSessionId: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
   creationType: CreationTypeSchema,
   provider: Type.String(),
   providerTaskId: Type.Optional(Type.String()),
@@ -501,10 +507,15 @@ export type JobPayload =
   | VideoPollJob
   | VideoTransferJob
   | ImageRunJob
-  | WorkflowStepJob;
+  | WorkflowStepJob
+  | AgentRunJob
+  | AgentProgressJob;
 
 /** 发件箱事件类型 */
-export type OutboxEventType = "generation.dispatch" | "workflow.start";
+export type OutboxEventType =
+  | "generation.dispatch"
+  | "workflow.start"
+  | "agent.run";
 
 /** BullMQ 队列名常量 */
 export const QUEUE_NAMES = {
@@ -512,6 +523,7 @@ export const QUEUE_NAMES = {
   image: "generation-image",
   workflow: "workflow",
   outbox: "outbox",
+  agent: "agent",
 } as const;
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
 
@@ -527,11 +539,24 @@ export function makeJobId(
   stepKey: string
 ): string;
 export function makeJobId(
-  kind: "vsub" | "vpoll" | "vtr" | "img" | "wf",
+  kind: "arun",
+  sessionId: number,
+  triggerMessageId: number
+): string;
+export function makeJobId(
+  kind: "aprog",
+  sessionId: number,
+  recordId: number
+): string;
+export function makeJobId(
+  kind: "vsub" | "vpoll" | "vtr" | "img" | "wf" | "arun" | "aprog",
   id: number,
-  stepKey?: string
+  extra?: string | number
 ): string {
-  return kind === "wf" ? `wf-${id}-${stepKey}` : `${kind}-${id}`;
+  if (kind === "wf" || kind === "arun" || kind === "aprog") {
+    return `${kind}-${id}-${extra}`;
+  }
+  return `${kind}-${id}`;
 }
 
 /* ==================== 工作流契约 ==================== */

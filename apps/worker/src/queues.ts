@@ -6,6 +6,8 @@ import { Queue, Worker, type Job, type JobsOptions, type Processor } from "bullm
 import {
   makeJobId,
   QUEUE_NAMES,
+  type AgentProgressJob,
+  type AgentRunJob,
   type ImageRunJob,
   type VideoPollJob,
   type VideoSubmitJob,
@@ -64,6 +66,26 @@ export function workflowStepJobOpts(runId: number, stepKey: string): JobsOptions
   };
 }
 
+/** agent.run：用户消息/确认动作驱动一轮 LLM 工具循环（attempts:3，用尽挂起会话等人工） */
+export function agentRunJobOpts(sessionId: number, triggerMessageId: number): JobsOptions {
+  return {
+    jobId: makeJobId("arun", sessionId, triggerMessageId),
+    attempts: 3,
+    backoff: { type: "exponential", delay: 2_000 },
+    removeOnComplete: true,
+  };
+}
+
+/** agent.progress：生成任务终态推进会话 stage（条件迁移保幂等，重试安全） */
+export function agentProgressJobOpts(sessionId: number, recordId: number): JobsOptions {
+  return {
+    jobId: makeJobId("aprog", sessionId, recordId),
+    attempts: 3,
+    backoff: { type: "exponential", delay: 2_000 },
+    removeOnComplete: true,
+  };
+}
+
 /* ==================== Queue 工厂 ==================== */
 
 export interface WorkerQueues {
@@ -71,6 +93,7 @@ export interface WorkerQueues {
   image: Queue<ImageRunJob>;
   workflow: Queue<WorkflowStepJob>;
   outbox: Queue;
+  agent: Queue<AgentRunJob | AgentProgressJob>;
 }
 
 export function createQueues(config: AppConfig): WorkerQueues {
@@ -81,6 +104,7 @@ export function createQueues(config: AppConfig): WorkerQueues {
     image: new Queue(QUEUE_NAMES.image, { connection, prefix }),
     workflow: new Queue(QUEUE_NAMES.workflow, { connection, prefix }),
     outbox: new Queue(QUEUE_NAMES.outbox, { connection, prefix }),
+    agent: new Queue(QUEUE_NAMES.agent, { connection, prefix }),
   };
 }
 
@@ -90,6 +114,7 @@ export async function closeQueues(queues: WorkerQueues): Promise<void> {
     queues.image.close(),
     queues.workflow.close(),
     queues.outbox.close(),
+    queues.agent.close(),
   ]);
 }
 
@@ -101,6 +126,8 @@ export interface WorkerHandlers {
   image: Processor<ImageRunJob>;
   workflow: Processor<WorkflowStepJob>;
   outbox: Processor;
+  /** agent 队列路由：按 job.name 分发 agent.run / agent.progress */
+  agent: Processor<AgentRunJob | AgentProgressJob>;
 }
 
 export interface WorkerSet {
@@ -108,6 +135,7 @@ export interface WorkerSet {
   image: Worker;
   workflow: Worker;
   outbox: Worker;
+  agent: Worker;
   all(): Worker[];
 }
 
@@ -134,12 +162,18 @@ export function createWorkers(config: AppConfig, handlers: WorkerHandlers): Work
     prefix,
     concurrency: 1, // 派发器串行扫表即可，repeat 3s 一拍
   });
+  const agent = new Worker(QUEUE_NAMES.agent, handlers.agent, {
+    connection,
+    prefix,
+    concurrency: config.workerAgentConcurrency,
+  });
   return {
     video,
     image,
     workflow,
     outbox,
-    all: () => [video, image, workflow, outbox],
+    agent,
+    all: () => [video, image, workflow, outbox, agent],
   };
 }
 

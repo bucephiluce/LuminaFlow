@@ -12,7 +12,10 @@ import type { DbPool } from "./db";
 
 export interface DispatchGenerationInput {
   userId: number;
-  conversationId: number;
+  /** 所属对话；Agent 创建的任务为 null（0003 起 generation_records.conversation_id 可空） */
+  conversationId: number | null;
+  /** 所属 Agent 会话（普通对话任务不传；0003 起 generation_records.agent_session_id） */
+  agentSessionId?: number;
   creationType: CreationType;
   provider: string;
   params: GenerationParams;
@@ -39,7 +42,8 @@ export async function dispatchGenerationTx(
   db: DbPool,
   input: DispatchGenerationInput
 ): Promise<number[]> {
-  const { userId, conversationId, creationType, provider, params, count } = input;
+  const { userId, conversationId, agentSessionId, creationType, provider, params, count } =
+    input;
   // 图片任务复用 ratio/resolution 列存 imageSize/imageQuality（免表结构变更）
   const isImage = creationType === "image";
   const conn = await db.getConnection();
@@ -49,11 +53,12 @@ export async function dispatchGenerationTx(
     for (let i = 0; i < count; i++) {
       const [r] = await conn.query(
         `INSERT INTO generation_records
-         (conversation_id, user_id, creation_type, provider, mode, prompt, media,
+         (conversation_id, agent_session_id, user_id, creation_type, provider, mode, prompt, media,
           model, ratio, resolution, duration, audio, prompt_extend, watermark, seed, status)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued')`,
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued')`,
         [
           conversationId,
+          agentSessionId ?? null,
           userId,
           creationType,
           provider,
@@ -77,10 +82,17 @@ export async function dispatchGenerationTx(
         [JSON.stringify({ recordId })]
       );
     }
-    // 触动对话的 updated_at，让对话列表按最近活动排序
-    await conn.query("UPDATE conversations SET updated_at = NOW() WHERE id = ?", [
-      conversationId,
-    ]);
+    // 触动所属会话的 updated_at，让列表按最近活动排序（对话任务 / Agent 任务二选一）
+    if (conversationId !== null) {
+      await conn.query("UPDATE conversations SET updated_at = NOW() WHERE id = ?", [
+        conversationId,
+      ]);
+    }
+    if (agentSessionId !== undefined) {
+      await conn.query("UPDATE agent_sessions SET updated_at = NOW() WHERE id = ?", [
+        agentSessionId,
+      ]);
+    }
     await conn.commit();
     return recordIds;
   } catch (err) {

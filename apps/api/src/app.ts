@@ -17,6 +17,8 @@ import { uploadRoutes } from "./routes/uploads";
 import { assetRoutes } from "./routes/assets";
 import { healthRoutes } from "./routes/health";
 import { workflowRoutes } from "./routes/workflows";
+import { agentRoutes } from "./routes/agent";
+import { skillRoutes } from "./routes/skills";
 
 /** 上传大小上限取 RULES 各类型的最大值（当前 100MB），仅作用于 multipart 中转回退路由 */
 const MULTIPART_MAX_BYTES =
@@ -37,7 +39,10 @@ export async function buildApp(deps: AppDeps) {
   await app.register(cookie);
   await app.register(formbody); // download-zip 兼容 form-urlencoded 表单提交
   await app.register(multipart, {
-    limits: { fileSize: MULTIPART_MAX_BYTES, files: 1 }, // 单文件，仅 /api/uploads 回退路径使用
+    // fileSize 上限按素材最大值（uploads 回退路由）；files 放宽到 20 供 skill 多文件上传
+    //（@fastify/multipart 经 fastify-plugin 包装，重复注册会去重，limits 只能全局一份；
+    //  skill 路由内另自限 1MB/文件）
+    limits: { fileSize: MULTIPART_MAX_BYTES, files: 20 },
   });
 
   // JSON 解析：空 body 容忍为 {}（对齐旧 Next 行为——无负载 POST 如 retry/logout 不报 400）；
@@ -103,6 +108,8 @@ export async function buildApp(deps: AppDeps) {
   await app.register(assetRoutes(deps));
   await app.register(healthRoutes(deps));
   await app.register(workflowRoutes(deps));
+  await app.register(agentRoutes(deps));
+  await app.register(skillRoutes(deps));
 
   return app;
 }

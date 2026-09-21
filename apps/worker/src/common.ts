@@ -21,6 +21,8 @@ export const IMAGE_RUN_MAX_MS = 15 * 60_000;
 export const VIDEO_TRANSFER_MAX_ATTEMPTS = 3;
 /** workflow.step 最大尝试次数（与 queues.ts 的 attempts:2 一致） */
 export const WORKFLOW_STEP_MAX_ATTEMPTS = 2;
+/** agent.run 最大尝试次数（与 queues.ts 的 attempts:3 一致；用尽后挂起会话等人工） */
+export const AGENT_RUN_MAX_ATTEMPTS = 3;
 
 /** media key 签名 URL 有效期：6 小时（百炼需在有效期内取到素材，与旧实现一致） */
 export const MEDIA_SIGN_EXPIRES_S = 21600;

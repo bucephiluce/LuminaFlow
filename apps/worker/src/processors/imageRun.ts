@@ -49,6 +49,12 @@ export interface ImageRunDeps {
     error?: string;
     meta?: Record<string, unknown>;
   }): Promise<void>;
+  /**
+   * Agent 终态钩子：本处理器把任务推进到终态（succeeded/failed/submit_unknown）
+   * 且条件 UPDATE 判赢后调用。main 注入「投 agent.progress」；task.agentSessionId
+   * 为空时 main 侧为 no-op，这里无条件上报。
+   */
+  onTerminal?(task: GenerationTask): Promise<void>;
   sleep(ms: number): Promise<void>;
   logger: WorkerLogger;
 }
@@ -120,7 +126,7 @@ export function createImageRunProcessor(deps: ImageRunDeps) {
             // 兜底超时：中止请求、判死释放槽（对齐旧 30 分钟兜底语义，图片给 15 分钟）
             deps.cancel(task.provider, taskId);
             const error = "任务超时（超过 15 分钟未完成）";
-            await deps.failTask(recordId, error);
+            if (await deps.failTask(recordId, error)) await deps.onTerminal?.(task);
             await deps.recordAttempt({ recordId, kind: "image.run", status: "failed", error });
             log.warn("[image.run] 任务超龄，置 failed");
             await slot.releaseOnce();
@@ -133,10 +139,12 @@ export function createImageRunProcessor(deps: ImageRunDeps) {
           const error = result.error ?? "生成失败";
           if (result.errorKind === "network") {
             // 无响应（超时/断连）：可能已受理计费，禁止自动重试
-            await deps.markSubmitUnknown(recordId, `提交结果未知：${error}`);
+            if (await deps.markSubmitUnknown(recordId, `提交结果未知：${error}`)) {
+              await deps.onTerminal?.(task);
+            }
           } else {
             // http（收到响应）/ local（本地转存失败等）：确定判死
-            await deps.failTask(recordId, error);
+            if (await deps.failTask(recordId, error)) await deps.onTerminal?.(task);
           }
           await deps.recordAttempt({ recordId, kind: "image.run", status: "failed", error });
           log.warn({ error, errorKind: result.errorKind }, "[image.run] 生成失败");
@@ -151,7 +159,7 @@ export function createImageRunProcessor(deps: ImageRunDeps) {
             key = await deps.saveImage(task.userId, result.imageBase64);
           } catch (err) {
             const error = `产物转存失败：${errMsg(err)}`;
-            await deps.failTask(recordId, error);
+            if (await deps.failTask(recordId, error)) await deps.onTerminal?.(task);
             await deps.recordAttempt({ recordId, kind: "image.run", status: "failed", error });
             await slot.releaseOnce();
             return;
@@ -159,7 +167,7 @@ export function createImageRunProcessor(deps: ImageRunDeps) {
         }
         if (!key) {
           const error = "任务成功但未返回产物";
-          await deps.failTask(recordId, error);
+          if (await deps.failTask(recordId, error)) await deps.onTerminal?.(task);
           await deps.recordAttempt({ recordId, kind: "image.run", status: "failed", error });
           await slot.releaseOnce();
           return;
@@ -185,15 +193,20 @@ export function createImageRunProcessor(deps: ImageRunDeps) {
           meta: { key },
         });
         log.info({ key }, "[image.run] 生成成功");
+        await deps.onTerminal?.(task); // succeedTransfer 已判赢（上面 ok=true）
         await slot.releaseOnce();
         return;
       }
     } catch (err) {
       const message = errMsg(err);
       if (hasHttpResponse(err)) {
-        await deps.failTask(recordId, `提交失败：${message}`);
+        if (await deps.failTask(recordId, `提交失败：${message}`)) {
+          await deps.onTerminal?.(task);
+        }
       } else {
-        await deps.markSubmitUnknown(recordId, `提交结果未知：${message}`);
+        if (await deps.markSubmitUnknown(recordId, `提交结果未知：${message}`)) {
+          await deps.onTerminal?.(task);
+        }
       }
       await deps.recordAttempt({ recordId, kind: "image.run", status: "failed", error: message });
       log.warn({ err: message }, "[image.run] 执行失败");

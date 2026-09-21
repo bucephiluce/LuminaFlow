@@ -1,0 +1,187 @@
+// agent.progress 处理器单测：生成任务终态推进会话 stage（条件迁移幂等）。
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { AgentStage, GenerationTask } from "@luminaflow/contracts";
+import type { AgentSessionInternal } from "@luminaflow/server";
+import {
+  createAgentProgressProcessor,
+  type AgentProgressDeps,
+} from "../src/processors/agentProgress";
+import type { AgentAppendInput } from "../src/processors/agentRun";
+import { fakeJob, makeTask, nullLogger, spy } from "./helpers";
+
+const SESSION_ID = 42;
+
+function makeSession(over: Partial<AgentSessionInternal> = {}): AgentSessionInternal {
+  return {
+    id: SESSION_ID,
+    userId: 7,
+    title: "t",
+    skillSlug: null,
+    stage: "image_generating",
+    status: "active",
+    running: false,
+    modelPrefs: null,
+    context: {},
+    summary: null,
+    summaryUpTo: null,
+    error: null,
+    createdAt: 0,
+    updatedAt: 0,
+    ...over,
+  };
+}
+
+/** 会话任务（图片/视频，终态可配） */
+function sessionTask(over: Partial<GenerationTask> = {}): GenerationTask {
+  return makeTask({
+    conversationId: null,
+    agentSessionId: SESSION_ID,
+    creationType: "image",
+    status: "succeeded",
+    videoPath: "assets/generated/images/7/x.png",
+    ...over,
+  });
+}
+
+function makeDeps(over: Partial<AgentProgressDeps> = {}) {
+  const appended: AgentAppendInput[] = [];
+  const transitionStage = spy<[number, AgentStage, AgentStage], Promise<boolean>>(
+    async () => true
+  );
+  const markDone = spy<[number], Promise<void>>(async () => {});
+  const failSession = spy<[number, string], Promise<void>>(async () => {});
+  const deps: AgentProgressDeps = {
+    getSession: async () => makeSession(),
+    listTasks: async () => [sessionTask()],
+    transitionStage: transitionStage.fn,
+    markDone: markDone.fn,
+    failSession: failSession.fn,
+    appendMessage: async (input) => {
+      appended.push(input);
+      return 1;
+    },
+    logger: nullLogger,
+    ...over,
+  };
+  return { deps, appended, transitionStage, markDone, failSession };
+}
+
+test("image 部分成功 → asset_select + task_status 消息（assetKeys/failedIds）", async () => {
+  const { deps, appended, transitionStage } = makeDeps({
+    listTasks: async () => [
+      sessionTask({ id: "1", status: "succeeded", videoPath: "assets/generated/images/7/a.png" }),
+      sessionTask({ id: "2", status: "failed", videoPath: undefined }),
+    ],
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 2 });
+  await createAgentProgressProcessor(deps)(job);
+
+  assert.deepEqual(transitionStage.calls, [[SESSION_ID, "image_generating", "asset_select"]]);
+  assert.equal(appended.length, 1);
+  assert.equal(appended[0].kind, "task_status");
+  assert.match(appended[0].content, /成功 1 项/);
+  assert.match(appended[0].content, /失败 1 项/);
+  assert.deepEqual(appended[0].payload, {
+    assetKeys: ["assets/generated/images/7/a.png"],
+    failedIds: [2],
+  });
+});
+
+test("image 全失败 → 会话挂起 + error 消息", async () => {
+  const { deps, appended, transitionStage, failSession } = makeDeps({
+    listTasks: async () => [
+      sessionTask({ id: "1", status: "failed" }),
+      sessionTask({ id: "2", status: "submit_unknown" }),
+    ],
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 2 });
+  await createAgentProgressProcessor(deps)(job);
+
+  assert.equal(transitionStage.calls.length, 0); // 不做 stage 迁移
+  assert.equal(failSession.calls.length, 1);
+  assert.equal(appended.at(-1)!.kind, "error");
+  assert.match(appended.at(-1)!.content, /全部生成失败/);
+});
+
+test("video 有成功 → delivered + markDone + 交付消息（videoKeys）", async () => {
+  const { deps, appended, transitionStage, markDone } = makeDeps({
+    getSession: async () => makeSession({ stage: "video_generating" }),
+    listTasks: async () => [
+      sessionTask({
+        id: "1",
+        creationType: "video",
+        status: "succeeded",
+        videoPath: "assets/generated/videos/7/a.mp4",
+      }),
+    ],
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 1 });
+  await createAgentProgressProcessor(deps)(job);
+
+  assert.deepEqual(transitionStage.calls, [[SESSION_ID, "video_generating", "delivered"]]);
+  assert.equal(markDone.calls.length, 1);
+  assert.match(appended.at(-1)!.content, /交付 1 个视频/);
+  assert.deepEqual(appended.at(-1)!.payload, {
+    videoKeys: ["assets/generated/videos/7/a.mp4"],
+  });
+});
+
+test("video 全失败 → 会话挂起", async () => {
+  const { deps, failSession, markDone } = makeDeps({
+    getSession: async () => makeSession({ stage: "video_generating" }),
+    listTasks: async () => [
+      sessionTask({ id: "1", creationType: "video", status: "failed" }),
+    ],
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 1 });
+  await createAgentProgressProcessor(deps)(job);
+  assert.equal(failSession.calls.length, 1);
+  assert.equal(markDone.calls.length, 0);
+});
+
+test("批次未全部终态 → 不动作（等下一个终态事件）", async () => {
+  const { deps, appended, transitionStage } = makeDeps({
+    listTasks: async () => [
+      sessionTask({ id: "1", status: "succeeded" }),
+      sessionTask({ id: "2", status: "running" }),
+    ],
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 1 });
+  await createAgentProgressProcessor(deps)(job);
+  assert.equal(transitionStage.calls.length, 0);
+  assert.equal(appended.length, 0);
+});
+
+test("其他 stage 收到 progress → 幂等忽略", async () => {
+  const { deps, appended, transitionStage } = makeDeps({
+    getSession: async () => makeSession({ stage: "collecting" }),
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 1 });
+  await createAgentProgressProcessor(deps)(job);
+  assert.equal(transitionStage.calls.length, 0);
+  assert.equal(appended.length, 0);
+});
+
+test("会话非 active → 忽略（不查任务）", async () => {
+  let listCalled = false;
+  const { deps } = makeDeps({
+    getSession: async () => makeSession({ status: "failed" }),
+    listTasks: async () => ((listCalled = true), []),
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 1 });
+  await createAgentProgressProcessor(deps)(job);
+  assert.equal(listCalled, false);
+});
+
+test("条件迁移判输（并发终态事件）→ 不写重复消息", async () => {
+  const { deps, appended, markDone } = makeDeps({
+    getSession: async () => makeSession({ stage: "video_generating" }),
+    transitionStage: async () => false, // 另一个事件已推进
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 1 });
+  await createAgentProgressProcessor(deps)(job);
+  assert.equal(markDone.calls.length, 0);
+  assert.equal(appended.length, 0);
+});

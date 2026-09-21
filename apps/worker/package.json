@@ -12,6 +12,7 @@
     "test": "node --import tsx --test test/*.test.ts"
   },
   "dependencies": {
+    "@langchain/core": "1.2.12",
     "@luminaflow/contracts": "workspace:*",
     "@luminaflow/server": "workspace:*",
     "bullmq": "5.81.5",

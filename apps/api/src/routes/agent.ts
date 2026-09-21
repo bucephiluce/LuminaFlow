@@ -1,0 +1,329 @@
+// Agent 会话路由：sessions CRUD / 发消息 / 结构化确认。
+// 全部需登录（鉴权钩子罩住），归属校验走 getOwnAgentSession（非本人 404，文案对齐「对话不存在」）。
+// 写路径（messages/confirm）不做 LLM 调用：只落 user 消息 + outbox agent.run 事件
+// （postAgentMessageTx 事务），由 worker 消费后驱动会话；API 保持无状态快速响应。
+
+import type { FastifyPluginAsyncTypebox } from "@fastify/type-provider-typebox";
+import { Type } from "@sinclair/typebox";
+import {
+  AgentConfirmBodySchema,
+  AgentMessageAcceptedResponseSchema,
+  AgentSessionDetailResponseSchema,
+  AgentSessionResponseSchema,
+  AgentSessionsResponseSchema,
+  CreateAgentSessionBodySchema,
+  ErrorResponseSchema,
+  PostAgentMessageBodySchema,
+  type AgentConfirmBody,
+  type AgentSession,
+  type AgentStage,
+} from "@luminaflow/contracts";
+import {
+  createAgentSession,
+  getOwnAgentSession,
+  isAssetKey,
+  isOwnAssetKey,
+  isValidSkillSlug,
+  listAgentMessages,
+  listAgentSessions,
+  listSessionTasks,
+  postAgentMessageTx,
+  readSkill,
+  type AgentSessionInternal,
+} from "@luminaflow/server";
+import type { AppDeps } from "../deps";
+
+const IdParamsSchema = Type.Object({ id: Type.String() });
+
+/**
+ * 模型白名单：与 routes/generations.ts 的 MODELS/IMAGE_MODELS 一致
+ * （provider 注册表不暴露模型清单，会话级偏好复用同一份白名单）。
+ */
+const VIDEO_MODELS = ["wan3.0-video", "wan3.0-video-prime"];
+const IMAGE_MODELS = [
+  "gpt-image-2-vip",
+  "gpt-image-2.5-web",
+  "gpt-image-2.5-flare-vip",
+  "gpt-image-2.5-sunburst-vip",
+];
+
+/** 确认动作 → 要求的当前 stage（不匹配 400） */
+const CONFIRM_STAGE: Record<AgentConfirmBody["action"], AgentStage> = {
+  confirm_script: "script_review",
+  confirm_asset_prompts: "asset_prompts_review",
+  select_assets: "asset_select",
+  confirm_video: "video_review",
+};
+
+/** 各确认动作的默认用户消息文案（note 为空时用） */
+const CONFIRM_DEFAULT_TEXT: Record<AgentConfirmBody["action"], string> = {
+  confirm_script: "确认剧本",
+  confirm_asset_prompts: "确认资产提示词",
+  select_assets: "确认选定资产",
+  confirm_video: "确认视频计划",
+};
+
+/** 内部视图 → API 视图（剥离 context/summary/summaryUpTo/userId） */
+function toApiSession(s: AgentSessionInternal): AgentSession {
+  return {
+    id: s.id,
+    title: s.title,
+    skillSlug: s.skillSlug,
+    stage: s.stage,
+    status: s.status,
+    running: s.running,
+    modelPrefs: s.modelPrefs,
+    error: s.error,
+    createdAt: s.createdAt,
+    updatedAt: s.updatedAt,
+  };
+}
+
+export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
+  const { db, oss, signUrl } = deps;
+
+  return async (app) => {
+    /** POST /api/agent/sessions — 新建 Agent 会话（可选绑定 skill 与模型偏好） */
+    app.post(
+      "/api/agent/sessions",
+      {
+        schema: {
+          body: CreateAgentSessionBodySchema,
+          response: {
+            201: AgentSessionResponseSchema,
+            "4xx": ErrorResponseSchema,
+            "5xx": ErrorResponseSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        const user = request.currentUser!;
+        const { skillSlug, modelPrefs } = request.body;
+
+        // skill 存在性校验（slug 非法/文件缺失/坏 frontmatter 统一按「技能不存在」处理）
+        if (skillSlug) {
+          if (!isValidSkillSlug(skillSlug)) {
+            return reply.code(400).send({ error: "技能不存在" });
+          }
+          const skill = await readSkill(oss, skillSlug).catch(() => null);
+          if (!skill) {
+            return reply.code(400).send({ error: "技能不存在" });
+          }
+        }
+
+        // 模型偏好白名单（非空才校验；空=自动走系统默认）
+        if (
+          modelPrefs?.imageModel &&
+          !IMAGE_MODELS.includes(modelPrefs.imageModel)
+        ) {
+          return reply.code(400).send({ error: "非法的图片模型" });
+        }
+        if (
+          modelPrefs?.videoModel &&
+          !VIDEO_MODELS.includes(modelPrefs.videoModel)
+        ) {
+          return reply.code(400).send({ error: "非法的视频模型" });
+        }
+
+        const session = await createAgentSession(db, {
+          userId: user.id,
+          skillSlug: skillSlug ?? null,
+          modelPrefs: modelPrefs ?? null,
+        });
+        return reply.code(201).send({ session: toApiSession(session) });
+      }
+    );
+
+    /** GET /api/agent/sessions — 当前用户的会话列表（updated_at 倒序） */
+    app.get(
+      "/api/agent/sessions",
+      {
+        schema: {
+          response: {
+            200: AgentSessionsResponseSchema,
+            "5xx": ErrorResponseSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        const sessions = await listAgentSessions(db, request.currentUser!.id);
+        return reply.send({ sessions });
+      }
+    );
+
+    /** GET /api/agent/sessions/:id — 会话 + 消息 + 本会话生成任务（产物 URL 响应层现签） */
+    app.get(
+      "/api/agent/sessions/:id",
+      {
+        schema: {
+          params: IdParamsSchema,
+          response: {
+            200: AgentSessionDetailResponseSchema,
+            "4xx": ErrorResponseSchema,
+            "5xx": ErrorResponseSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        const user = request.currentUser!;
+        const id = Number(request.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          return reply.code(400).send({ error: "非法的会话 id" });
+        }
+        const session = await getOwnAgentSession(db, id, user.id);
+        if (!session) {
+          return reply.code(404).send({ error: "会话不存在" });
+        }
+        const [messages, tasks] = await Promise.all([
+          listAgentMessages(db, id),
+          listSessionTasks(db, id),
+        ]);
+        // videoPath 存 OSS key，响应层现签 6 小时签名 URL（同 generations.ts GET；signUrl 缓存保稳定，坑 3）
+        for (const t of tasks) {
+          if (t.videoPath && isAssetKey(t.videoPath)) {
+            t.videoKey = t.videoPath;
+            t.videoPath = signUrl(t.videoPath, 21600);
+          }
+        }
+        return reply.send({
+          session: toApiSession(session),
+          messages: messages.map((m) => ({
+            id: m.id,
+            sessionId: m.sessionId,
+            role: m.role,
+            kind: m.kind,
+            content: m.content,
+            ...(m.payload !== null && m.payload !== undefined
+              ? { payload: m.payload }
+              : {}),
+            status: m.status,
+            createdAt: m.createdAt,
+          })),
+          tasks,
+        });
+      }
+    );
+
+    /** POST /api/agent/sessions/:id/messages — 用户发言：落消息 + 派发 agent.run（事务） */
+    app.post(
+      "/api/agent/sessions/:id/messages",
+      {
+        schema: {
+          params: IdParamsSchema,
+          body: PostAgentMessageBodySchema,
+          response: {
+            201: AgentMessageAcceptedResponseSchema,
+            "4xx": ErrorResponseSchema,
+            "5xx": ErrorResponseSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        const user = request.currentUser!;
+        const id = Number(request.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          return reply.code(400).send({ error: "非法的会话 id" });
+        }
+        const session = await getOwnAgentSession(db, id, user.id);
+        if (!session) {
+          return reply.code(404).send({ error: "会话不存在" });
+        }
+        // 只有 active 会话可继续对话（挂起/已交付的会话留档，重启 = 新建会话）
+        if (session.status === "failed") {
+          return reply.code(400).send({ error: "会话已挂起，请新建会话" });
+        }
+        if (session.status !== "active") {
+          return reply.code(400).send({ error: "会话已交付完成，请新建会话" });
+        }
+
+        const content = request.body.content.trim();
+        if (!content) {
+          return reply.code(400).send({ error: "消息内容不能为空" });
+        }
+        if (content.length > 20000) {
+          return reply.code(400).send({ error: "消息内容不能超过 20000 字符" });
+        }
+        // 附件（OSS 图片 key，进多模态上下文）逐个过归属校验
+        const attachments = request.body.attachments ?? [];
+        for (const key of attachments) {
+          if (!isOwnAssetKey(key, user.id)) {
+            return reply
+              .code(400)
+              .send({ error: `非法的附件 key：${String(key)}` });
+          }
+        }
+
+        const messageId = await postAgentMessageTx(db, {
+          sessionId: id,
+          content,
+          ...(attachments.length > 0 ? { payload: { attachments } } : {}),
+        });
+        return reply.code(201).send({ messageId });
+      }
+    );
+
+    /** POST /api/agent/sessions/:id/confirm — 结构化确认动作（剧本/资产提示词/选资产/视频计划） */
+    app.post(
+      "/api/agent/sessions/:id/confirm",
+      {
+        schema: {
+          params: IdParamsSchema,
+          body: AgentConfirmBodySchema,
+          response: {
+            201: AgentMessageAcceptedResponseSchema,
+            "4xx": ErrorResponseSchema,
+            "5xx": ErrorResponseSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        const user = request.currentUser!;
+        const id = Number(request.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          return reply.code(400).send({ error: "非法的会话 id" });
+        }
+        const session = await getOwnAgentSession(db, id, user.id);
+        if (!session) {
+          return reply.code(404).send({ error: "会话不存在" });
+        }
+        if (session.status === "failed") {
+          return reply.code(400).send({ error: "会话已挂起，请新建会话" });
+        }
+        if (session.status !== "active") {
+          return reply.code(400).send({ error: "会话已交付完成，请新建会话" });
+        }
+
+        // 动作与当前 stage 必须对应（防前端乱序/重复提交打乱状态机）
+        const { action, selectedAssetKeys, note } = request.body;
+        if (CONFIRM_STAGE[action] !== session.stage) {
+          return reply.code(400).send({ error: "当前阶段不支持该操作" });
+        }
+        // 选资产动作：keys 必填且逐个过归属校验（写进消息 payload，worker 据此落定选定资产）
+        if (action === "select_assets") {
+          if (!selectedAssetKeys || selectedAssetKeys.length === 0) {
+            return reply.code(400).send({ error: "请选择要用于视频生成的资产" });
+          }
+          for (const key of selectedAssetKeys) {
+            if (!isOwnAssetKey(key, user.id)) {
+              return reply
+                .code(400)
+                .send({ error: `非法的资产 key：${String(key)}` });
+            }
+          }
+        }
+
+        const trimmedNote = note?.trim();
+        const messageId = await postAgentMessageTx(db, {
+          sessionId: id,
+          content: trimmedNote || CONFIRM_DEFAULT_TEXT[action],
+          payload: {
+            action,
+            ...(selectedAssetKeys ? { selectedAssetKeys } : {}),
+            ...(trimmedNote ? { note: trimmedNote } : {}),
+          },
+        });
+        return reply.code(201).send({ messageId });
+      }
+    );
+  };
+}

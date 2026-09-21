@@ -80,6 +80,16 @@ export interface AppConfig {
   /** 单个 worker 进程的消费并发 */
   workerVideoConcurrency: number;
   workerImageConcurrency: number;
+  workerAgentConcurrency: number;
+  /** Agent LLM（复用 dashscope.apiKey，OpenAI 兼容协议） */
+  agent: {
+    model: string;
+    baseUrl: string;
+    /** 会话上下文估算 token 超此值触发记忆压缩（滚动摘要） */
+    contextMaxTokens: number;
+    /** 单次 LLM 调用超时毫秒 */
+    timeoutMs: number;
+  };
   api: { port: number; host: string; internalUrl: string };
   /** worker 健康检查 HTTP 端口（GET /health） */
   workerHealthPort: number;
@@ -178,6 +188,21 @@ export function getConfig(): AppConfig {
       1,
       parseNum(env.WORKER_IMAGE_CONCURRENCY, 10)
     ),
+    workerAgentConcurrency: Math.max(
+      1,
+      parseNum(env.WORKER_AGENT_CONCURRENCY, 3)
+    ),
+    agent: {
+      model: env.AGENT_LLM_MODEL ?? "deepseek-v4.1-flash",
+      baseUrl:
+        env.AGENT_LLM_BASE_URL ??
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      contextMaxTokens: Math.max(
+        1000,
+        parseNum(env.AGENT_CONTEXT_MAX_TOKENS, 8000)
+      ),
+      timeoutMs: Math.max(5000, parseNum(env.AGENT_LLM_TIMEOUT_MS, 120000)),
+    },
     api: {
       port: parseNum(env.API_PORT, 3001),
       host: env.API_HOST ?? "0.0.0.0",

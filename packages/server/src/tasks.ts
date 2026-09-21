@@ -20,7 +20,8 @@ import type { DbPool } from "./db";
 export interface TaskRow {
   id: number;
   user_id: number;
-  conversation_id: number;
+  conversation_id: number | null; // 0003 起可空（Agent 任务不属于普通对话）
+  agent_session_id?: number | null;
   creation_type: string;
   provider: string;
   provider_task_id: string | null;
@@ -56,6 +57,7 @@ export function rowToTask(row: TaskRow): GenerationTask {
     id: String(row.id),
     userId: row.user_id,
     conversationId: row.conversation_id,
+    agentSessionId: row.agent_session_id ?? null,
     creationType,
     provider: row.provider,
     providerTaskId: row.provider_task_id ?? undefined,

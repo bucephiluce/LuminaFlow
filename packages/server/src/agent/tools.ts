@@ -1,0 +1,463 @@
+// Agent 工具集：6 个 LangChain tool（zod 定义输入 schema，langchain@1.5 的 tool() API：
+// tool(fn, { name, description, schema })，schema 接受 zod v3/v4 object）。
+// 每次执行（成功/失败）都经 recordAgentToolCall 留痕到 agent_tool_calls 审计表。
+// 归属/参数规则与 apps/api/src/routes/generations.ts 一致：素材 key 过 isOwnAssetKey、
+// 白名单外参数容错回落默认（LLM 工具参数不可靠，容错优于报错）。
+
+import { tool } from "langchain";
+import type { StructuredToolInterface } from "@langchain/core/tools";
+import { z } from "zod";
+import type OSS from "ali-oss";
+import type {
+  GenerationParams,
+  ImageQuality,
+  ImageSize,
+  MediaRef,
+} from "@luminaflow/contracts";
+import type { AppConfig } from "../config";
+import type { DbPool } from "../db";
+import { isOwnAssetKey, type SignUrlFn } from "../oss";
+import {
+  DEFAULT_PROVIDER,
+  IMAGE_PROVIDER,
+} from "../providers/registry";
+import { dispatchGenerationTx } from "../outbox";
+import { rowToTask, type TaskRow } from "../tasks";
+import { listSkills, readSkill } from "./skills";
+import { mergeSessionContext, recordAgentToolCall } from "./sessions";
+
+export interface AgentToolDeps {
+  db: DbPool;
+  oss: OSS;
+  signUrl: SignUrlFn;
+  config: AppConfig;
+  userId: number;
+  sessionId: number;
+  /** 图片/视频模型（来自会话 model_prefs，缺省由调用方填系统默认） */
+  imageModel: GenerationParams["model"];
+  videoModel: GenerationParams["model"];
+  /** 留痕失败只告警不毁工具调用（可选） */
+  logger?: { warn: (msg: string) => void };
+}
+
+/* ---- 与 generations 路由一致的参数白名单/容错规则（不改 apps/api，故此处复刻） ---- */
+const VIDEO_RATIOS = ["adaptive", "16:9", "21:9", "9:16", "1:1", "4:3", "3:4"] as const;
+const VIDEO_RESOLUTIONS = ["480P", "720P", "1080P"] as const;
+const IMAGE_QUALITIES: ImageQuality[] = ["low", "medium", "high"];
+
+/**
+ * 图片尺寸校验（规则同 routes/generations.ts 的 parseImageSize）：
+ * auto 或任意 WxH，硬性约束：最大边 ≤3840、宽高都是 16 的倍数、
+ * 长边:短边 ≤3:1、总像素 655,360~8,294,400。非法 → null（调用方回落默认）。
+ */
+function parseImageSize(v: unknown): ImageSize | null {
+  if (v === "auto") return "auto";
+  if (typeof v === "string") {
+    const m = /^(\d{3,4})x(\d{3,4})$/.exec(v);
+    if (m) {
+      const w = Number(m[1]);
+      const h = Number(m[2]);
+      const long = Math.max(w, h);
+      const short = Math.min(w, h);
+      const pixels = w * h;
+      if (
+        long <= 3840 &&
+        w % 16 === 0 &&
+        h % 16 === 0 &&
+        long <= short * 3 &&
+        pixels >= 655360 &&
+        pixels <= 8294400
+      ) {
+        return v as ImageSize;
+      }
+    }
+  }
+  return null;
+}
+
+const TEXT_EXTS = new Set(["txt", "md", "json"]);
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif"]);
+/** 文本资产读取上限（字符数，防把整本书灌进上下文） */
+const TEXT_READ_LIMIT = 32 * 1024;
+
+function extOf(key: string): string {
+  const m = /\.([a-z0-9]+)$/i.exec(key);
+  return m ? m[1].toLowerCase() : "";
+}
+
+/** 构建 6 个 Agent 工具（工厂函数，全部依赖显式注入） */
+export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] {
+  const { db, oss, signUrl, userId, sessionId } = deps;
+
+  /**
+   * 执行包装：统一 try/catch + 留痕。错误以 JSON 文本回给模型（让其自行纠正），
+   * 不向上抛（避免单个工具失败中断整轮 agent.run）。留痕失败只告警。
+   */
+  async function run(
+    name: string,
+    input: unknown,
+    fn: () => Promise<unknown>
+  ): Promise<string> {
+    try {
+      const output = await fn();
+      const text = typeof output === "string" ? output : JSON.stringify(output);
+      await recordAgentToolCall(db, {
+        sessionId,
+        tool: name,
+        input,
+        status: "succeeded",
+        output: text,
+      }).catch((e) => deps.logger?.warn(`[agent] 工具留痕失败（${name}）：${String(e)}`));
+      return text;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await recordAgentToolCall(db, {
+        sessionId,
+        tool: name,
+        input,
+        status: "failed",
+        error: message,
+      }).catch((e) => deps.logger?.warn(`[agent] 工具留痕失败（${name}）：${String(e)}`));
+      return JSON.stringify({ error: message });
+    }
+  }
+
+  const readAssetTool = tool(
+    async ({ key }) =>
+      run("read_asset", { key }, async () => {
+        if (!isOwnAssetKey(key, userId)) {
+          throw new Error("无权读取该资产（key 不属于当前用户）");
+        }
+        const ext = extOf(key);
+        if (TEXT_EXTS.has(ext)) {
+          const r = await oss.get(key);
+          let text = (r.content as Buffer).toString("utf8");
+          let truncated = false;
+          if (text.length > TEXT_READ_LIMIT) {
+            text = text.slice(0, TEXT_READ_LIMIT);
+            truncated = true;
+          }
+          return { type: "text", content: text, truncated };
+        }
+        if (IMAGE_EXTS.has(ext)) {
+          // 工具结果走文本通道，模型实际看不到图；图片理解靠用户消息附件的多模态注入。
+          // 这里只返回签名 URL 供模型转述/引用（约 1 小时有效）。
+          return {
+            type: "image",
+            url: signUrl(key),
+            note: "签名图片 URL（约 1 小时有效）。你无法通过本工具查看图片内容，需要理解图片时请用户在消息中以附件发送。",
+          };
+        }
+        throw new Error(`不支持的资产类型（.${ext || "?"}），仅支持 txt/md/json 文本与常见图片`);
+      }),
+    {
+      name: "read_asset",
+      description:
+        "读取当前用户的一个 OSS 资产。文本类（.txt/.md/.json）返回内容（≤32KB 截断）；图片类返回签名 URL（注意：本工具走文本通道，你看不到图片内容，需要理解图片时请用户在消息中以附件发送）。",
+      schema: z.object({
+        key: z.string().describe("OSS 资产 key，如 assets/images/<userId>/xxx.png"),
+      }),
+    }
+  );
+
+  const listSkillsTool = tool(
+    async () => run("list_skills", {}, async () => ({ skills: await listSkills(oss) })),
+    {
+      name: "list_skills",
+      description: "列出平台可用的制作技能（skill）：slug/名称/描述。",
+      schema: z.object({}),
+    }
+  );
+
+  const readSkillTool = tool(
+    async ({ slug }) =>
+      run("read_skill", { slug }, async () => {
+        const skill = await readSkill(oss, slug);
+        if (!skill) throw new Error(`skill 不存在：${slug}`);
+        return skill;
+      }),
+    {
+      name: "read_skill",
+      description: "读取某个 skill 的完整说明（工作流程与产出要求）。",
+      schema: z.object({ slug: z.string().describe("skill 标识（小写字母/数字/连字符）") }),
+    }
+  );
+
+  const createImageTasksTool = tool(
+    async ({ items }) =>
+      run("create_image_tasks", { items }, async () => {
+        const recordIds: number[] = [];
+        for (const item of items) {
+          const prompt = item.prompt.trim();
+          if (!prompt) throw new Error("prompt 不能为空");
+          if (prompt.length > 20000) throw new Error("prompt 不能超过 20000 字符");
+          // 白名单外参数容错回落默认（同 generations 路由语义）
+          const imageSize = parseImageSize(item.imageSize) ?? "1536x1024";
+          const imageQuality = IMAGE_QUALITIES.includes(item.imageQuality as ImageQuality)
+            ? (item.imageQuality as ImageQuality)
+            : "high";
+          const params: GenerationParams = {
+            mode: "reference",
+            prompt,
+            media: [],
+            model: deps.imageModel,
+            resolution: "720P", // 图片任务占位（列复用存 imageQuality）
+            ratio: "adaptive", // 图片任务占位（列复用存 imageSize）
+            duration: -1,
+            audio: false,
+            promptExtend: false,
+            watermark: false,
+            imageSize,
+            imageQuality,
+          };
+          const ids = await dispatchGenerationTx(db, {
+            userId,
+            conversationId: null, // Agent 任务不属于普通对话
+            agentSessionId: sessionId,
+            creationType: "image",
+            provider: IMAGE_PROVIDER,
+            params,
+            count: 1,
+          });
+          recordIds.push(...ids);
+        }
+        return { recordIds };
+      }),
+    {
+      name: "create_image_tasks",
+      description:
+        "批量创建图片生成任务（1-8 个）。仅在用户已确认资产提示词后调用（会产生真实计费）。返回任务 id 列表。",
+      schema: z.object({
+        items: z
+          .array(
+            z.object({
+              prompt: z.string().min(1).describe("图片生成提示词"),
+              imageSize: z
+                .string()
+                .optional()
+                .describe("尺寸，如 1536x1024 或 auto；非法值回落默认"),
+              imageQuality: z
+                .string()
+                .optional()
+                .describe("质量：low/medium/high，默认 high"),
+            })
+          )
+          .min(1)
+          .max(8),
+      }),
+    }
+  );
+
+  const createVideoTasksTool = tool(
+    async ({ items }) =>
+      run("create_video_tasks", { items }, async () => {
+        const recordIds: number[] = [];
+        for (const item of items) {
+          const prompt = item.prompt.trim();
+          if (!prompt) throw new Error("prompt 不能为空");
+          if (prompt.length > 20000) throw new Error("prompt 不能超过 20000 字符");
+          // 参考资产逐个过归属校验（同 generations 路由 mediaIds 处理），转 MediaRef
+          const media: MediaRef[] = (item.referenceAssetKeys ?? []).map((key) => {
+            if (!isOwnAssetKey(key, userId)) {
+              throw new Error(`非法的素材 key：${key}`);
+            }
+            return { type: "reference_image" as const, key };
+          });
+          const ratio = VIDEO_RATIOS.includes(item.ratio as (typeof VIDEO_RATIOS)[number])
+            ? (item.ratio as GenerationParams["ratio"])
+            : "adaptive";
+          const resolution = VIDEO_RESOLUTIONS.includes(
+            item.resolution as (typeof VIDEO_RESOLUTIONS)[number]
+          )
+            ? (item.resolution as GenerationParams["resolution"])
+            : "720P";
+          // 时长容错：合法为 2-30 整数或 -1（智能时长），非法回落 -1
+          const d = item.duration;
+          const duration =
+            d !== undefined && Number.isInteger(d) && ((d >= 2 && d <= 30) || d === -1)
+              ? d
+              : -1;
+          const params: GenerationParams = {
+            mode: media.length > 0 ? "reference" : "text",
+            prompt,
+            media,
+            model: deps.videoModel,
+            resolution,
+            ratio,
+            duration,
+            audio: item.audio ?? true,
+            promptExtend: false,
+            watermark: false,
+          };
+          const ids = await dispatchGenerationTx(db, {
+            userId,
+            conversationId: null,
+            agentSessionId: sessionId,
+            creationType: "video",
+            provider: DEFAULT_PROVIDER,
+            params,
+            count: 1,
+          });
+          recordIds.push(...ids);
+        }
+        return { recordIds };
+      }),
+    {
+      name: "create_video_tasks",
+      description:
+        "批量创建视频生成任务（1-4 个）。仅在用户已确认视频计划后调用（会产生真实计费）。参考资产必须是当前用户的 OSS 图片 key。返回任务 id 列表。",
+      schema: z.object({
+        items: z
+          .array(
+            z.object({
+              prompt: z.string().min(1).describe("视频生成提示词"),
+              referenceAssetKeys: z
+                .array(z.string())
+                .max(10)
+                .optional()
+                .describe("参考图片的 OSS key 列表（须属当前用户）"),
+              ratio: z.string().optional().describe("比例：16:9/9:16/1:1/4:3/3:4/21:9/adaptive"),
+              resolution: z.string().optional().describe("清晰度：480P/720P/1080P"),
+              duration: z.number().optional().describe("时长秒数 2-30，或 -1 智能时长"),
+              audio: z.boolean().optional().describe("是否含音轨，默认 true"),
+            })
+          )
+          .min(1)
+          .max(4),
+      }),
+    }
+  );
+
+  const getTaskStatusTool = tool(    async ({ recordIds }) =>
+      run("get_task_status", { recordIds }, async () => {
+        // 只查属于本 session 的任务（他人/其他会话的一律不可见）
+        const ids = [...new Set(recordIds)];
+        const placeholders = ids.map(() => "?").join(",");
+        const [rows] = await db.query(
+          `SELECT * FROM generation_records WHERE id IN (${placeholders}) AND agent_session_id = ?`,
+          [...ids, sessionId]
+        );
+        const tasks = (rows as TaskRow[]).map(rowToTask).map((t) => ({
+          id: Number(t.id),
+          creationType: t.creationType,
+          status: t.status,
+          videoKey: t.videoPath,
+          error: t.error,
+        }));
+        return { tasks };
+      }),
+    {
+      name: "get_task_status",
+      description: "查询本会话创建的生图/生视频任务状态（queued/running/succeeded/failed/submit_unknown）。",
+      schema: z.object({
+        recordIds: z.array(z.number().int().positive()).min(1).max(50),
+      }),
+    }
+  );
+
+  /* ---- 提案工具：LLM 的结构化产出经 function calling 落地（draft 存 session context，待用户确认） ---- */
+
+  /** 存 draft 到会话 context（worker 收尾时据此推进 stage 并写 proposal 消息） */
+  async function saveDraft(type: string, data: unknown): Promise<string> {
+    await mergeSessionContext(db, sessionId, { draft: { type, data } });
+    return "提案已生成并展示给用户，等待用户确认（确认前不要创建任何生成任务）";
+  }
+
+  const proposeScriptTool = tool(
+    async ({ scenes }) =>
+      run("propose_script", { scenes }, () => saveDraft("script", { scenes })),
+    {
+      name: "propose_script",
+      description:
+        "提交分镜剧本提案（收集需求阶段完成后调用）。剧本会展示给用户确认，确认后才进入资产提示词阶段。",
+      schema: z.object({
+        scenes: z
+          .array(
+            z.object({
+              no: z.number().int().positive().describe("分镜序号"),
+              title: z.string().min(1).describe("分镜标题"),
+              description: z.string().min(1).describe("画面/剧情描述"),
+            })
+          )
+          .min(1)
+          .max(50),
+      }),
+    }
+  );
+
+  const proposeAssetPromptsTool = tool(
+    async ({ items }) =>
+      run("propose_asset_prompts", { items }, () =>
+        saveDraft("asset_prompts", { items })
+      ),
+    {
+      name: "propose_asset_prompts",
+      description:
+        "提交资产提示词提案（剧本确认后调用）。每个资产一条生图提示词，展示给用户确认后才可创建生图任务。",
+      schema: z.object({
+        items: z
+          .array(
+            z.object({
+              key: z.string().min(1).describe("资产编号，如 asset-1（后续选定/引用用）"),
+              purpose: z.string().min(1).describe("用途说明，如「主图-角色正面」"),
+              prompt: z.string().min(1).describe("图片生成提示词"),
+              imageSize: z.string().optional().describe("尺寸，如 1536x1024 或 auto"),
+            })
+          )
+          .min(1)
+          .max(20),
+      }),
+    }
+  );
+
+  const proposeVideoPlanTool = tool(
+    async ({ items }) =>
+      run("propose_video_plan", { items }, async () => {
+        // 参考资产逐个过归属校验（同 create_video_tasks 的规则）
+        for (const item of items) {
+          for (const key of item.referenceAssetKeys) {
+            if (!isOwnAssetKey(key, userId)) {
+              throw new Error(`非法的素材 key：${key}`);
+            }
+          }
+        }
+        return saveDraft("video_plan", { items });
+      }),
+    {
+      name: "propose_video_plan",
+      description:
+        "提交视频计划提案（用户选定资产后调用）：每个分镜的提示词+参考资产+生成参数，展示给用户确认后才可创建视频任务。参考资产必须是当前用户的 OSS 图片 key。",
+      schema: z.object({
+        items: z
+          .array(
+            z.object({
+              key: z.string().min(1).describe("分镜编号，如 scene-1"),
+              prompt: z.string().min(1).describe("视频生成提示词"),
+              referenceAssetKeys: z
+                .array(z.string())
+                .max(10)
+                .describe("参考图片的 OSS key 列表（须属当前用户）"),
+              ratio: z.string().optional().describe("比例：16:9/9:16/1:1/4:3/3:4/21:9/adaptive"),
+              resolution: z.string().optional().describe("清晰度：480P/720P/1080P"),
+              duration: z.number().optional().describe("时长秒数 2-30，或 -1 智能时长"),
+              audio: z.boolean().optional().describe("是否含音轨，默认 true"),
+            })
+          )
+          .min(1)
+          .max(20),
+      }),
+    }
+  );
+
+  return [
+    readAssetTool,
+    listSkillsTool,
+    readSkillTool,
+    createImageTasksTool,
+    createVideoTasksTool,
+    getTaskStatusTool,
+    proposeScriptTool,
+    proposeAssetPromptsTool,
+    proposeVideoPlanTool,
+  ];
+}

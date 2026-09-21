@@ -1,0 +1,295 @@
+// agent 工具集单测：fake db/oss 注入，验证归属校验、数量上限、参数容错与调用留痕。
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type OSS from "ali-oss";
+import type { DbPool } from "../src/db";
+import { buildAgentTools, type AgentToolDeps } from "../src/agent/tools";
+import type { AppConfig } from "../src/config";
+
+const USER_ID = 7;
+const SESSION_ID = 42;
+
+/** fake db：pool.query 走 handler；getConnection 返回记录型事务连接（dispatchGenerationTx 用） */
+function makeFakeDb(opts?: {
+  onQuery?: (sql: string, args: unknown[]) => unknown;
+}): {
+  db: DbPool;
+  poolCalls: { sql: string; args: unknown[] }[];
+  connCalls: { sql: string; args: unknown[] }[];
+} {
+  const poolCalls: { sql: string; args: unknown[] }[] = [];
+  const connCalls: { sql: string; args: unknown[] }[] = [];
+  let insertSeq = 100;
+  const conn = {
+    beginTransaction: async () => {},
+    commit: async () => {},
+    rollback: async () => {},
+    release: () => {},
+    query: async (sql: string, args: unknown[]) => {
+      connCalls.push({ sql, args });
+      if (sql.includes("INSERT INTO generation_records")) {
+        return [{ insertId: insertSeq++ }, []];
+      }
+      return [{}, []];
+    },
+  };
+  const db = {
+    query: async (sql: string, args: unknown[]) => {
+      poolCalls.push({ sql, args });
+      return [opts?.onQuery?.(sql, args) ?? [], []];
+    },
+    getConnection: async () => conn,
+  } as unknown as DbPool;
+  return { db, poolCalls, connCalls };
+}
+
+function makeOss(getContent?: Buffer): OSS {
+  return {
+    get: async () => ({ content: getContent ?? Buffer.from("文件内容", "utf8") }),
+    list: async () => ({ prefixes: [], objects: [] }),
+  } as unknown as OSS;
+}
+
+function makeDeps(over: Partial<AgentToolDeps> = {}): AgentToolDeps {
+  const { db } = makeFakeDb();
+  return {
+    db,
+    oss: makeOss(),
+    signUrl: (key) => `signed://${key}`,
+    config: {} as AppConfig,
+    userId: USER_ID,
+    sessionId: SESSION_ID,
+    imageModel: "gpt-image-2-vip",
+    videoModel: "wan3.0-video",
+    ...over,
+  };
+}
+
+function findTool(tools: ReturnType<typeof buildAgentTools>, name: string) {
+  const t = tools.find((x) => x.name === name);
+  assert.ok(t, `工具 ${name} 应存在`);
+  return t!;
+}
+
+/** 从 pool 调用里取最后一条 agent_tool_calls 留痕的 args */
+function lastToolCallRecord(poolCalls: { sql: string; args: unknown[] }[]) {
+  const c = [...poolCalls].reverse().find((x) => x.sql.includes("agent_tool_calls"));
+  assert.ok(c, "应有工具留痕");
+  return c!.args as (string | number | null)[];
+}
+
+test("read_asset：越权 key 被拒（返回 error + failed 留痕）", async () => {
+  const { db, poolCalls } = makeFakeDb();
+  const tools = buildAgentTools(makeDeps({ db }));
+  const out = JSON.parse(
+    (await findTool(tools, "read_asset").invoke({ key: "assets/images/8/other.png" })) as string
+  );
+  assert.match(out.error, /无权读取/);
+  const rec = lastToolCallRecord(poolCalls);
+  assert.equal(rec[2], "read_asset");
+  assert.equal(rec[5], "failed");
+});
+
+test("read_asset：文本资产返回内容，超 32KB 截断", async () => {
+  const big = Buffer.from("长".repeat(40 * 1024), "utf8");
+  const tools = buildAgentTools(makeDeps({ oss: makeOss(big) }));
+  const out = JSON.parse(
+    (await findTool(tools, "read_asset").invoke({ key: "assets/docs/7/notes.md" })) as string
+  );
+  assert.equal(out.type, "text");
+  assert.equal(out.truncated, true);
+  assert.equal(out.content.length, 32 * 1024);
+});
+
+test("read_asset：图片资产返回签名 URL 与提示说明", async () => {
+  const tools = buildAgentTools(makeDeps());
+  const out = JSON.parse(
+    (await findTool(tools, "read_asset").invoke({ key: "assets/images/7/a.png" })) as string
+  );
+  assert.equal(out.type, "image");
+  assert.equal(out.url, "signed://assets/images/7/a.png");
+  assert.match(out.note, /无法通过本工具查看图片/);
+});
+
+test("create_image_tasks：正常创建（conversationId=null + agentSessionId 落库）并留痕", async () => {
+  const { db, poolCalls, connCalls } = makeFakeDb();
+  const tools = buildAgentTools(makeDeps({ db }));
+  const out = JSON.parse(
+    (await findTool(tools, "create_image_tasks").invoke({
+      items: [{ prompt: "一只猫", imageSize: "1024x1024", imageQuality: "low" }],
+    })) as string
+  );
+  assert.deepEqual(out.recordIds, [100]);
+  const insert = connCalls.find((c) => c.sql.includes("INSERT INTO generation_records"))!;
+  const args = insert.args as unknown[];
+  assert.equal(args[0], null); // conversation_id
+  assert.equal(args[1], SESSION_ID); // agent_session_id
+  assert.equal(args[3], "image");
+  assert.equal(args[8], "gpt-image-2-vip");
+  assert.equal(args[9], "1024x1024"); // imageSize 落 ratio 列
+  assert.equal(args[10], "low"); // imageQuality 落 resolution 列
+  // agent_sessions.updated_at 被触动
+  assert.ok(connCalls.some((c) => c.sql.includes("UPDATE agent_sessions")));
+  const rec = lastToolCallRecord(poolCalls);
+  assert.equal(rec[2], "create_image_tasks");
+  assert.equal(rec[5], "succeeded");
+});
+
+test("create_image_tasks：超 8 个被 schema 拒绝", async () => {
+  const tools = buildAgentTools(makeDeps());
+  const items = Array.from({ length: 9 }, (_, i) => ({ prompt: `p${i}` }));
+  await assert.rejects(() =>
+    findTool(tools, "create_image_tasks").invoke({ items })
+  );
+});
+
+test("create_image_tasks：非法尺寸/质量容错回落默认", async () => {
+  const { db, connCalls } = makeFakeDb();
+  const tools = buildAgentTools(makeDeps({ db }));
+  await findTool(tools, "create_image_tasks").invoke({
+    items: [{ prompt: "猫", imageSize: "999x999", imageQuality: "ultra" }],
+  });
+  const args = connCalls.find((c) => c.sql.includes("INSERT INTO generation_records"))!
+    .args as unknown[];
+  assert.equal(args[9], "1536x1024"); // 非法尺寸回落默认
+  assert.equal(args[10], "high"); // 非法质量回落默认
+});
+
+test("create_video_tasks：越权参考资产被拒（error + failed 留痕）", async () => {
+  const { db, poolCalls, connCalls } = makeFakeDb();
+  const tools = buildAgentTools(makeDeps({ db }));
+  const out = JSON.parse(
+    (await findTool(tools, "create_video_tasks").invoke({
+      items: [{ prompt: "猫在跑", referenceAssetKeys: ["assets/images/8/other.png"] }],
+    })) as string
+  );
+  assert.match(out.error, /非法的素材 key/);
+  assert.equal(connCalls.length, 0); // 未落任何任务
+  assert.equal(lastToolCallRecord(poolCalls)[5], "failed");
+});
+
+test("create_video_tasks：参考资产转 MediaRef，非法参数容错回落", async () => {
+  const { db, connCalls } = makeFakeDb();
+  const tools = buildAgentTools(makeDeps({ db }));
+  const out = JSON.parse(
+    (await findTool(tools, "create_video_tasks").invoke({
+      items: [
+        {
+          prompt: "猫在跑",
+          referenceAssetKeys: ["assets/images/7/a.png"],
+          ratio: "3:2", // 非法 → adaptive
+          resolution: "4K", // 非法 → 720P
+          duration: 99, // 非法 → -1
+        },
+      ],
+    })) as string
+  );
+  assert.equal(out.recordIds.length, 1);
+  const args = connCalls.find((c) => c.sql.includes("INSERT INTO generation_records"))!
+    .args as unknown[];
+  assert.equal(args[3], "video");
+  assert.equal(args[5], "reference"); // 有素材 → reference 模式
+  assert.deepEqual(JSON.parse(args[7] as string), [
+    { type: "reference_image", key: "assets/images/7/a.png" },
+  ]);
+  assert.equal(args[8], "wan3.0-video");
+  assert.equal(args[9], "adaptive");
+  assert.equal(args[10], "720P");
+  assert.equal(args[11], -1);
+});
+
+test("get_task_status：SQL 强制本 session 条件，返回映射字段", async () => {
+  const row = {
+    id: 55,
+    user_id: USER_ID,
+    conversation_id: null,
+    agent_session_id: SESSION_ID,
+    creation_type: "image",
+    provider: "gptImage2",
+    provider_task_id: null,
+    status: "succeeded",
+    mode: "reference",
+    prompt: "猫",
+    media: "[]",
+    model: "gpt-image-2-vip",
+    ratio: "1024x1024",
+    resolution: "high",
+    duration: -1,
+    audio: 0,
+    prompt_extend: 0,
+    watermark: 0,
+    seed: null,
+    video_path: "assets/generated/images/7/ab.png",
+    error: null,
+    created_at: new Date(0),
+    updated_at: new Date(0),
+  };
+  const { db, poolCalls } = makeFakeDb({ onQuery: () => [row] });
+  const tools = buildAgentTools(makeDeps({ db }));
+  const out = JSON.parse(
+    (await findTool(tools, "get_task_status").invoke({ recordIds: [55] })) as string
+  );
+  const statusQuery = poolCalls.find((c) => c.sql.includes("generation_records"))!;
+  assert.match(statusQuery.sql, /AND agent_session_id = \?/); // 只认本 session 任务
+  assert.deepEqual(statusQuery.args, [55, SESSION_ID]);
+  assert.deepEqual(out.tasks, [
+    {
+      id: 55,
+      creationType: "image",
+      status: "succeeded",
+      videoKey: "assets/generated/images/7/ab.png",
+    },
+  ]);
+});
+
+test("list_skills / read_skill 走 OSS 技能存取", async () => {
+  const SKILL_MD = "---\nname: n\ndescription: d\n---\n正文";
+  const oss = {
+    list: async () => ({ prefixes: ["skills/s1/"], objects: [] }),
+    get: async () => ({ content: Buffer.from(SKILL_MD, "utf8") }),
+  } as unknown as OSS;
+  const tools = buildAgentTools(makeDeps({ oss }));
+  const list = JSON.parse((await findTool(tools, "list_skills").invoke({})) as string);
+  assert.deepEqual(list.skills, [{ slug: "s1", name: "n", description: "d" }]);
+  const detail = JSON.parse(
+    (await findTool(tools, "read_skill").invoke({ slug: "s1" })) as string
+  );
+  assert.equal(detail.body, "正文");
+});
+
+test("propose_script：draft 经 mergeSessionContext 落 context 并留痕", async () => {
+  const { db, poolCalls } = makeFakeDb({
+    onQuery: (sql) =>
+      sql.startsWith("SELECT context") ? [{ context: '{"a":1}' }] : [],
+  });
+  const tools = buildAgentTools(makeDeps({ db }));
+  const out = (await findTool(tools, "propose_script").invoke({
+    scenes: [{ no: 1, title: "开场", description: "主角登场" }],
+  })) as string;
+  assert.match(out, /等待用户确认/);
+  const update = poolCalls.find((c) => c.sql.startsWith("UPDATE agent_sessions SET context"))!;
+  const written = JSON.parse(update.args[0] as string);
+  assert.equal(written.a, 1); // 浅合并保留原键
+  assert.equal(written.draft.type, "script");
+  assert.equal(written.draft.data.scenes.length, 1);
+  assert.equal(lastToolCallRecord(poolCalls)[5], "succeeded");
+});
+
+test("propose_video_plan：越权 referenceAssetKeys 被拒（不落 draft）", async () => {
+  const { db, poolCalls } = makeFakeDb();
+  const tools = buildAgentTools(makeDeps({ db }));
+  const out = JSON.parse(
+    (await findTool(tools, "propose_video_plan").invoke({
+      items: [
+        { key: "scene-1", prompt: "猫在跑", referenceAssetKeys: ["assets/images/8/x.png"] },
+      ],
+    })) as string
+  );
+  assert.match(out.error, /非法的素材 key/);
+  assert.equal(
+    poolCalls.filter((c) => c.sql.startsWith("UPDATE agent_sessions SET context")).length,
+    0
+  );
+  assert.equal(lastToolCallRecord(poolCalls)[5], "failed");
+});

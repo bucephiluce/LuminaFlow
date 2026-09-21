@@ -29,6 +29,21 @@ const INTERRUPTED_MESSAGE =
 export async function recoverOnStartup(deps: RecoverDeps): Promise<void> {
   const log = deps.logger.child({ job: "recover" });
 
+  // ── Agent 会话锁释放：worker 崩溃时 running=1 的会话锁全部放回。
+  // 中断的 agent.run job 由 BullMQ stalled 机制重投（重跑一轮 LLM，只有 token 成本，
+  // 不产生计费生成——任务创建工具的副作用以库中状态为准，收尾按 context 幂等推进）。
+  try {
+    const [r] = await deps.db.query(
+      "UPDATE agent_sessions SET running = 0 WHERE running = 1"
+    );
+    const released = (r as { affectedRows: number }).affectedRows;
+    if (released > 0) {
+      log.info({ released }, "[recover] 已释放崩溃遗留的 Agent 会话锁");
+    }
+  } catch (err) {
+    log.warn({ err: errMsg(err) }, "[recover] Agent 会话锁释放失败（不阻塞启动）");
+  }
+
   // ── 生成记录恢复 ──
   try {
     const rows = await listActiveRecords(deps.db);

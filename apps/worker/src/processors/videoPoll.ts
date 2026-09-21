@@ -36,6 +36,8 @@ export interface VideoPollDeps {
   }): Promise<void>;
   /** 入队 video.transfer（载荷 {recordId, videoUrl}，jobId vtr-<recordId>） */
   enqueueTransfer(recordId: number, videoUrl: string): Promise<void>;
+  /** Agent 终态钩子（判赢后调用；main 注入投 agent.progress，无 agentSessionId 为 no-op） */
+  onTerminal?(task: GenerationTask): Promise<void>;
   logger: WorkerLogger;
 }
 
@@ -58,6 +60,7 @@ export function createVideoPollProcessor(deps: VideoPollDeps) {
     // 兜底超时：远端任务永远不完结时置 failed，释放并发槽（旧 MAX_TASK_AGE_MS）
     if (Date.now() - task.createdAt > MAX_TASK_AGE_MS) {
       if (await deps.failTask(recordId, "任务超时（超过 30 分钟未完成）")) {
+        await deps.onTerminal?.(task);
         await slot.releaseOnce();
       }
       await deps.recordAttempt({
@@ -85,6 +88,7 @@ export function createVideoPollProcessor(deps: VideoPollDeps) {
       if (result.status === "failed") {
         const error = result.error ?? "生成失败";
         if (await deps.failTask(recordId, error)) {
+          await deps.onTerminal?.(task);
           await slot.releaseOnce();
         }
         await deps.recordAttempt({ recordId, kind: "video.poll", status: "failed", error });
@@ -107,6 +111,7 @@ export function createVideoPollProcessor(deps: VideoPollDeps) {
       }
       // succeeded 但无产物
       if (await deps.failTask(recordId, "任务成功但未返回产物")) {
+        await deps.onTerminal?.(task);
         await slot.releaseOnce();
       }
       await deps.recordAttempt({
@@ -125,6 +130,7 @@ export function createVideoPollProcessor(deps: VideoPollDeps) {
         // 连续失败超限：判死释放槽（旧 MAX_POLL_FAILURES 语义）
         const error = `连续 ${failures} 次查询失败，任务终止：${message}`;
         if (await deps.failTask(recordId, error)) {
+          await deps.onTerminal?.(task);
           await slot.releaseOnce();
         }
         await deps.recordAttempt({ recordId, kind: "video.poll", status: "failed", error });

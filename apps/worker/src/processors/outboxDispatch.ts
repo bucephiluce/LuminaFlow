@@ -25,6 +25,8 @@ export interface OutboxDispatchDeps {
   /** 从 workflow_runs 快照读第一个步骤 key；run 不存在/无步骤返回 null */
   getWorkflowFirstStep(runId: number): Promise<string | null>;
   enqueueWorkflowStep(runId: number, stepKey: string): Promise<void>;
+  /** 投 agent 队列的 agent.run（jobId arun-<sessionId>-<triggerMessageId> 幂等） */
+  enqueueAgentRun(sessionId: number, triggerMessageId: number): Promise<void>;
   logger: WorkerLogger;
 }
 
@@ -77,6 +79,17 @@ export function createOutboxDispatchProcessor(deps: OutboxDispatchDeps) {
             await deps.enqueueWorkflowStep(runId, first);
           } else {
             log.warn({ runId }, "[outbox] 工作流运行不存在或无步骤，跳过派发");
+          }
+          await deps.markDispatched(row.id);
+        } else if (eventType === "agent.run") {
+          // Agent 用户消息/确认动作：投 agent 队列（sessionId/triggerMessageId 由
+          // postAgentMessageTx 同事务落库，形状可信；异常形状跳过避免 poison）
+          const sessionId = Number(payload.sessionId);
+          const triggerMessageId = Number(payload.triggerMessageId);
+          if (sessionId > 0 && triggerMessageId > 0) {
+            await deps.enqueueAgentRun(sessionId, triggerMessageId);
+          } else {
+            log.warn({ payload }, "[outbox] agent.run 载荷形状异常，跳过");
           }
           await deps.markDispatched(row.id);
         } else {

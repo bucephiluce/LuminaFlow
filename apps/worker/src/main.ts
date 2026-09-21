@@ -12,7 +12,11 @@
 
 import type { Job } from "bullmq";
 import {
+  acquireSessionRun,
+  appendAgentMessage,
+  buildAgentTools,
   closeDbPool,
+  createAgentChatModel,
   createDbPool,
   createInflightLimiter,
   createLogger,
@@ -20,15 +24,28 @@ import {
   createProviderRegistry,
   createRedis,
   createSignUrl,
+  failAgentSession,
   failTask,
   fetchPendingOutbox,
+  getAgentSession,
   getConfig,
   getTaskById,
+  listAgentMessages,
+  listSessionTasks,
   markOutboxDispatched,
   markOutboxFailed,
   markRunning,
+  markSessionDone,
   markSubmitUnknown,
+  mergeSessionContext,
+  readSkill,
+  releaseSessionRun,
+  runAgentToolLoop,
   succeedTransfer,
+  summarizeMessages,
+  transitionSessionStage,
+  updateSessionStage,
+  updateSessionSummary,
   type DbPool,
   type InflightLimiter,
 } from "@luminaflow/server";
@@ -51,6 +68,14 @@ import {
   createImageRunProcessor,
   type ImageRunDeps,
 } from "./processors/imageRun";
+import {
+  createAgentProgressProcessor,
+  type AgentProgressDeps,
+} from "./processors/agentProgress";
+import {
+  createAgentRunProcessor,
+  type AgentRunDeps,
+} from "./processors/agentRun";
 import {
   createOutboxDispatchProcessor,
   type OutboxDispatchDeps,
@@ -75,6 +100,8 @@ import {
   closeQueues,
   createQueues,
   createWorkers,
+  agentProgressJobOpts,
+  agentRunJobOpts,
   imageRunJobOpts,
   jobRecordId,
   registerOutboxRepeater,
@@ -136,6 +163,10 @@ function attachFailureFallback(
   workers.image.on("error", (err) =>
     logger.error({ err: errMsg(err) }, "[worker] 图片队列 Worker 错误（Redis 连接将自动重试）")
   );
+  // agent.run 的终败收口在 processor 内做（attempts 用尽挂起会话），这里只接 Worker 级错误
+  workers.agent.on("error", (err) =>
+    logger.error({ err: errMsg(err) }, "[worker] Agent 队列 Worker 错误（Redis 连接将自动重试）")
+  );
 }
 
 async function main(): Promise<void> {
@@ -183,6 +214,33 @@ async function main(): Promise<void> {
     queues.workflow
       .add("workflow.step", { runId, stepKey }, workflowStepJobOpts(runId, stepKey))
       .then(() => {});
+  const enqueueAgentRun = (sessionId: number, triggerMessageId: number) =>
+    queues.agent
+      .add("agent.run", { sessionId, triggerMessageId }, agentRunJobOpts(sessionId, triggerMessageId))
+      .then(() => {});
+
+  /**
+   * Agent 终态钩子（四个生成任务处理器共用）：任务到终态且 agent_session_id 非空时
+   * 投 agent.progress（jobId aprog-<sessionId>-<recordId> 幂等，重复投递被 BullMQ 去重）。
+   * 投递失败只记日志：任务本身已终态，下次 worker 重启的恢复扫描不覆盖此钩子——
+   * 故这里失败时告警级别，需人工排查（极端情况：会话停在 *_generating 可人工 fail）。
+   */
+  const onAgentTerminal = (task: { id: string; agentSessionId?: number | null }) =>
+    task.agentSessionId
+      ? queues.agent
+          .add(
+            "agent.progress",
+            { sessionId: task.agentSessionId, recordId: Number(task.id) },
+            agentProgressJobOpts(task.agentSessionId, Number(task.id))
+          )
+          .then(() => {})
+          .catch((err) =>
+            logger.warn(
+              { err: errMsg(err), recordId: task.id, sessionId: task.agentSessionId },
+              "[main] agent.progress 投递失败"
+            )
+          )
+      : Promise.resolve();
 
   const recordAttempt = (input: {
     recordId: number;
@@ -203,6 +261,7 @@ async function main(): Promise<void> {
     markSubmitUnknown: (id, error) => markSubmitUnknown(db, id, error),
     recordAttempt,
     enqueuePoll: enqueueVideoPoll,
+    onTerminal: onAgentTerminal,
     logger,
   };
 
@@ -216,6 +275,7 @@ async function main(): Promise<void> {
       queues.video
         .add("video.transfer", { recordId, videoUrl }, videoTransferJobOpts(recordId))
         .then(() => {}),
+    onTerminal: onAgentTerminal,
     logger,
   };
 
@@ -227,6 +287,7 @@ async function main(): Promise<void> {
     succeedTransfer: (id, key) => succeedTransfer(db, id, key),
     failTask: (id, error) => failTask(db, id, error),
     recordAttempt,
+    onTerminal: onAgentTerminal,
     logger,
   };
 
@@ -245,6 +306,7 @@ async function main(): Promise<void> {
     saveImage: (userId, b64) => mediaStore.saveImage(userId, b64),
     deleteObject: (key) => oss.delete(key).then(() => {}),
     recordAttempt,
+    onTerminal: onAgentTerminal,
     sleep,
     logger,
   };
@@ -259,6 +321,7 @@ async function main(): Promise<void> {
     getWorkflowFirstStep: async (runId) =>
       (await getWorkflowRun(db, runId))?.steps[0]?.key ?? null,
     enqueueWorkflowStep,
+    enqueueAgentRun,
     logger,
   };
 
@@ -278,12 +341,49 @@ async function main(): Promise<void> {
     logger,
   };
 
+  // Agent 执行侧：LLM 工具循环（agent.run）+ 生成终态推进（agent.progress）。
+  // 系统默认模型与 generations 路由白名单默认值一致（gpt-image-2-vip / wan3.0-video）。
+  const agentRunDeps: AgentRunDeps = {
+    getSession: (id) => getAgentSession(db, id),
+    acquire: (id) => acquireSessionRun(db, id),
+    release: (id) => releaseSessionRun(db, id),
+    listMessages: (id) => listAgentMessages(db, id),
+    readSkillBody: async (slug) => (await readSkill(oss, slug))?.body ?? null,
+    signUrl: (key) => signUrl(key),
+    appendMessage: (input) => appendAgentMessage(db, input),
+    mergeContext: (id, patch) => mergeSessionContext(db, id, patch),
+    updateStage: (id, stage) => updateSessionStage(db, id, stage),
+    failSession: (id, error) => failAgentSession(db, id, error),
+    updateSummary: (id, summary, upTo) => updateSessionSummary(db, id, summary, upTo),
+    makeTools: (input) =>
+      buildAgentTools({ db, oss, signUrl, config, logger, ...input }),
+    // 每轮新建 chat model 实例（工厂无副作用；单次 run 内 bindTools 复用）
+    runLoop: (input) => runAgentToolLoop(createAgentChatModel(config), input),
+    summarize: (input) => summarizeMessages(createAgentChatModel(config), input),
+    contextMaxTokens: config.agent.contextMaxTokens,
+    defaultImageModel: "gpt-image-2-vip",
+    defaultVideoModel: "wan3.0-video",
+    logger,
+  };
+
+  const agentProgressDeps: AgentProgressDeps = {
+    getSession: (id) => getAgentSession(db, id),
+    listTasks: (id) => listSessionTasks(db, id),
+    transitionStage: (id, from, to) => transitionSessionStage(db, id, from, to),
+    markDone: (id) => markSessionDone(db, id),
+    failSession: (id, error) => failAgentSession(db, id, error),
+    appendMessage: (input) => appendAgentMessage(db, input),
+    logger,
+  };
+
   const videoSubmit = createVideoSubmitProcessor(videoSubmitDeps);
   const videoPoll = createVideoPollProcessor(videoPollDeps);
   const videoTransfer = createVideoTransferProcessor(videoTransferDeps);
   const imageRun = createImageRunProcessor(imageRunDeps);
   const workflowStep = createWorkflowStepProcessor(workflowDeps);
   const outboxDispatch = createOutboxDispatchProcessor(outboxDeps);
+  const agentRun = createAgentRunProcessor(agentRunDeps);
+  const agentProgress = createAgentProgressProcessor(agentProgressDeps);
 
   const workers = createWorkers(config, {
     // video 队列按作业名路由（三类作业共用一条队列，保证同 recordId 的作业有序资源域）
@@ -302,6 +402,12 @@ async function main(): Promise<void> {
     image: async (job) => imageRun(job as never),
     workflow: async (job) => workflowStep(job as never),
     outbox: async (job) => outboxDispatch(job as never),
+    // agent 队列按作业名路由（agent.run 驱动 LLM 循环 / agent.progress 终态推进 stage）
+    agent: async (job) => {
+      if (job.name === "agent.run") return agentRun(job as never);
+      if (job.name === "agent.progress") return agentProgress(job as never);
+      throw new Error(`未知的 Agent 队列作业名：${job.name}`);
+    },
   });
   attachFailureFallback(workers, { db, limiter, logger });
 
@@ -334,6 +440,7 @@ async function main(): Promise<void> {
       [queues.image.name]: await countsOf(queues.image),
       [queues.workflow.name]: await countsOf(queues.workflow),
       [queues.outbox.name]: await countsOf(queues.outbox),
+      [queues.agent.name]: await countsOf(queues.agent),
     }),
   });
 
