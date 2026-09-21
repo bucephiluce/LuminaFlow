@@ -1,0 +1,25 @@
+{
+  "name": "@luminaflow/worker",
+  "version": "0.2.0",
+  "private": true,
+  "main": "src/main.ts",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@luminaflow/contracts": "workspace:*",
+    "@luminaflow/server": "workspace:*",
+    "bullmq": "5.81.5",
+    "ioredis": "5.11.1",
+    "tsx": "4.23.15"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.6",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,383 @@
+// Worker 入口：装配配置/DB/Redis/OSS/provider/在途信号量，注册 BullMQ Worker，
+// 启动恢复扫描 + 发件箱重复派发 + 健康检查，处理优雅退出。
+//
+// 启动顺序（依赖方向）：
+//   getConfig → logger → db pool → redis → oss/signUrl → providerRegistry →
+//   inflightLimiter → reconcileFromDb（自愈崩溃泄漏）→ 恢复扫描 → 注册 Worker →
+//   outbox 重复作业 → 健康检查 HTTP。
+//
+// Redis 可用性：BullMQ Worker 本身依赖 Redis——Redis 挂掉时 Worker 报错并自动
+// 重连，进程不会静默退化为内存执行（本就无内存队列）；发件箱里的 pending 事件
+// 保持待派发，恢复后由 outbox 派发器自动补偿。
+
+import type { Job } from "bullmq";
+import {
+  closeDbPool,
+  createDbPool,
+  createInflightLimiter,
+  createLogger,
+  createOssClient,
+  createProviderRegistry,
+  createRedis,
+  createSignUrl,
+  failTask,
+  fetchPendingOutbox,
+  getConfig,
+  getTaskById,
+  markOutboxDispatched,
+  markOutboxFailed,
+  markRunning,
+  markSubmitUnknown,
+  succeedTransfer,
+  type DbPool,
+  type InflightLimiter,
+} from "@luminaflow/server";
+import type { WorkerLogger } from "./common";
+import { errMsg, MEDIA_SIGN_EXPIRES_S, sleep } from "./common";
+import {
+  ensureStepRunning,
+  bumpStepAttempts,
+  failStepRun,
+  failWorkflowRun,
+  getStepRun,
+  getWorkflowRun,
+  insertTaskAttempt,
+  succeedStepRun,
+  succeedWorkflowRun,
+} from "./db";
+import { startHealthServer } from "./health";
+import { createMediaStore } from "./media";
+import {
+  createImageRunProcessor,
+  type ImageRunDeps,
+} from "./processors/imageRun";
+import {
+  createOutboxDispatchProcessor,
+  type OutboxDispatchDeps,
+} from "./processors/outboxDispatch";
+import {
+  createVideoPollProcessor,
+  type VideoPollDeps,
+} from "./processors/videoPoll";
+import {
+  createVideoSubmitProcessor,
+  type VideoSubmitDeps,
+} from "./processors/videoSubmit";
+import {
+  createVideoTransferProcessor,
+  type VideoTransferDeps,
+} from "./processors/videoTransfer";
+import {
+  createWorkflowStepProcessor,
+  type WorkflowStepDeps,
+} from "./processors/workflowStep";
+import {
+  closeQueues,
+  createQueues,
+  createWorkers,
+  imageRunJobOpts,
+  jobRecordId,
+  registerOutboxRepeater,
+  videoPollJobOpts,
+  videoSubmitJobOpts,
+  videoTransferJobOpts,
+  workflowStepJobOpts,
+  type WorkerQueues,
+  type WorkerSet,
+} from "./queues";
+import { INTERRUPTED_MESSAGE, recoverOnStartup } from "./recover";
+
+/** 优雅退出等待在途作业的上限：图片同步长请求最多等 60s 后强退 */
+const SHUTDOWN_TIMEOUT_MS = 60_000;
+
+/** stalled / 意外终败兜底：attempts 用尽的作业在 failed 事件里收口任务状态并释放槽位 */
+function attachFailureFallback(
+  workers: WorkerSet,
+  deps: { db: DbPool; limiter: InflightLimiter; logger: WorkerLogger }
+): void {
+  const { db, limiter, logger } = deps;
+
+  const settle = async (
+    job: Job | undefined,
+    err: Error,
+    kind: "video" | "image"
+  ) => {
+    const recordId = jobRecordId(job);
+    if (recordId === undefined || !job) return;
+    const log = logger.child({ taskId: recordId, jobName: job.name, jobId: job.id });
+    try {
+      if (job.name === "video.submit" || job.name === "image.run") {
+        // attempts:1 的作业走到 failed 事件 = stalled（Worker 重启中断）或意外异常：
+        // 提交结果未知（可能已受理计费），置 submit_unknown 等人工核实。
+        // 条件 UPDATE 赢了才释放槽（processor 已正常处理的不会命中，恰好一次）
+        const won = await markSubmitUnknown(db, recordId, INTERRUPTED_MESSAGE);
+        if (won) await limiter.release(kind);
+        log.warn({ err: errMsg(err) }, "[fallback] 作业异常终止，任务置 submit_unknown");
+      } else if (job.name === "video.transfer" && job.attemptsMade >= 3) {
+        // 兜底：processor 内已处理正常终败（不抛错），这里是意外异常路径
+        const won = await failTask(db, recordId, `产物转存失败：${errMsg(err)}`);
+        if (won) await limiter.release("video");
+        log.warn({ err: errMsg(err) }, "[fallback] 转存作业终败，任务置 failed");
+      } else if (job.name === "video.poll" && job.attemptsMade >= 3) {
+        const won = await failTask(db, recordId, `轮询异常终止：${errMsg(err)}`);
+        if (won) await limiter.release("video");
+        log.warn({ err: errMsg(err) }, "[fallback] 轮询作业终败，任务置 failed");
+      }
+    } catch (settleErr) {
+      log.error({ err: errMsg(settleErr) }, "[fallback] 终态收口失败");
+    }
+  };
+
+  workers.video.on("failed", (job, err) => void settle(job, err, "video"));
+  workers.image.on("failed", (job, err) => void settle(job, err, "image"));
+  workers.video.on("error", (err) =>
+    logger.error({ err: errMsg(err) }, "[worker] 视频队列 Worker 错误（Redis 连接将自动重试）")
+  );
+  workers.image.on("error", (err) =>
+    logger.error({ err: errMsg(err) }, "[worker] 图片队列 Worker 错误（Redis 连接将自动重试）")
+  );
+}
+
+async function main(): Promise<void> {
+  const config = getConfig();
+  const logger = createLogger("worker", config.logLevel);
+  logger.info("[main] worker 启动中");
+
+  // ── 基础设施 ──
+  const db = createDbPool(config);
+  const redis = createRedis(config);
+  const oss = createOssClient(config);
+  const signUrl = createSignUrl(oss);
+  const providers = createProviderRegistry(config, logger);
+  const limiter = createInflightLimiter(redis, config);
+  const mediaStore = createMediaStore(oss);
+
+  // gptImage2 结局清扫：provider 实例定期 sweep（超时未取走的 entry 中止清除）
+  const sweepTimer = setInterval(() => {
+    for (const p of providers.list()) {
+      (p as { sweep?: () => void }).sweep?.();
+    }
+  }, 60_000);
+  sweepTimer.unref();
+
+  // ── 崩溃泄漏自愈：以库里 running 实际计数重置全局在途信号量 ──
+  const counts = await limiter.reconcileFromDb(db);
+  logger.info({ counts }, "[main] 在途信号量已按库中 running 计数重置");
+
+  // ── 队列与处理器装配 ──
+  const queues: WorkerQueues = createQueues(config);
+
+  const enqueueVideoSubmit = (recordId: number) =>
+    queues.video
+      .add("video.submit", { recordId }, videoSubmitJobOpts(recordId))
+      .then(() => {});
+  const enqueueVideoPoll = (recordId: number) =>
+    queues.video
+      .add("video.poll", { recordId, pollCount: 0 }, videoPollJobOpts(recordId))
+      .then(() => {});
+  const enqueueImageRun = (recordId: number) =>
+    queues.image
+      .add("image.run", { recordId }, imageRunJobOpts(recordId))
+      .then(() => {});
+  const enqueueWorkflowStep = (runId: number, stepKey: string) =>
+    queues.workflow
+      .add("workflow.step", { runId, stepKey }, workflowStepJobOpts(runId, stepKey))
+      .then(() => {});
+
+  const recordAttempt = (input: {
+    recordId: number;
+    kind: string;
+    status: "succeeded" | "failed";
+    error?: string;
+    meta?: Record<string, unknown>;
+  }) => insertTaskAttempt(db, input);
+
+  const videoSubmitDeps: VideoSubmitDeps = {
+    getTask: (id) => getTaskById(db, id),
+    acquire: () => limiter.acquire("video"),
+    release: () => limiter.release("video"),
+    submit: (name, input) => providers.get(name).submit(input),
+    signMedia: (key) => signUrl(key, MEDIA_SIGN_EXPIRES_S),
+    markRunning: (id, tid) => markRunning(db, id, tid),
+    failTask: (id, error) => failTask(db, id, error),
+    markSubmitUnknown: (id, error) => markSubmitUnknown(db, id, error),
+    recordAttempt,
+    enqueuePoll: enqueueVideoPoll,
+    logger,
+  };
+
+  const videoPollDeps: VideoPollDeps = {
+    getTask: (id) => getTaskById(db, id),
+    release: () => limiter.release("video"),
+    poll: (name, tid) => providers.get(name).poll(tid),
+    failTask: (id, error) => failTask(db, id, error),
+    recordAttempt,
+    enqueueTransfer: (recordId, videoUrl) =>
+      queues.video
+        .add("video.transfer", { recordId, videoUrl }, videoTransferJobOpts(recordId))
+        .then(() => {}),
+    logger,
+  };
+
+  const videoTransferDeps: VideoTransferDeps = {
+    getTask: (id) => getTaskById(db, id),
+    release: () => limiter.release("video"),
+    saveVideo: (userId, url) => mediaStore.saveVideo(userId, url),
+    deleteObject: (key) => oss.delete(key).then(() => {}),
+    succeedTransfer: (id, key) => succeedTransfer(db, id, key),
+    failTask: (id, error) => failTask(db, id, error),
+    recordAttempt,
+    logger,
+  };
+
+  const imageRunDeps: ImageRunDeps = {
+    getTask: (id) => getTaskById(db, id),
+    acquire: () => limiter.acquire("image"),
+    release: () => limiter.release("image"),
+    submit: (name, input) => providers.get(name).submit(input),
+    poll: (name, tid) => providers.get(name).poll(tid),
+    cancel: (name, tid) => providers.get(name).cancel?.(tid),
+    signMedia: (key) => signUrl(key, MEDIA_SIGN_EXPIRES_S),
+    markRunning: (id, tid) => markRunning(db, id, tid),
+    succeedTransfer: (id, key) => succeedTransfer(db, id, key),
+    failTask: (id, error) => failTask(db, id, error),
+    markSubmitUnknown: (id, error) => markSubmitUnknown(db, id, error),
+    saveImage: (userId, b64) => mediaStore.saveImage(userId, b64),
+    deleteObject: (key) => oss.delete(key).then(() => {}),
+    recordAttempt,
+    sleep,
+    logger,
+  };
+
+  const outboxDeps: OutboxDispatchDeps = {
+    fetchPending: (limit) => fetchPendingOutbox(db, limit),
+    markDispatched: (id) => markOutboxDispatched(db, id),
+    markFailed: (id, error) => markOutboxFailed(db, id, error),
+    getTaskType: async (id) => (await getTaskById(db, id))?.creationType ?? null,
+    enqueueVideoSubmit,
+    enqueueImageRun,
+    getWorkflowFirstStep: async (runId) =>
+      (await getWorkflowRun(db, runId))?.steps[0]?.key ?? null,
+    enqueueWorkflowStep,
+    logger,
+  };
+
+  const workflowDeps: WorkflowStepDeps = {
+    getRun: (runId) => getWorkflowRun(db, runId),
+    getStepRun: (runId, stepKey) => getStepRun(db, runId, stepKey),
+    ensureStepRunning: (runId, stepKey, seq) =>
+      ensureStepRunning(db, runId, stepKey, seq),
+    succeedStep: (runId, stepKey, output) =>
+      succeedStepRun(db, runId, stepKey, output),
+    failStep: (runId, stepKey, error) => failStepRun(db, runId, stepKey, error),
+    bumpStepAttempts: (runId, stepKey, error) =>
+      bumpStepAttempts(db, runId, stepKey, error),
+    succeedRun: (runId, output) => succeedWorkflowRun(db, runId, output),
+    failRun: (runId, error) => failWorkflowRun(db, runId, error),
+    enqueueStep: enqueueWorkflowStep,
+    logger,
+  };
+
+  const videoSubmit = createVideoSubmitProcessor(videoSubmitDeps);
+  const videoPoll = createVideoPollProcessor(videoPollDeps);
+  const videoTransfer = createVideoTransferProcessor(videoTransferDeps);
+  const imageRun = createImageRunProcessor(imageRunDeps);
+  const workflowStep = createWorkflowStepProcessor(workflowDeps);
+  const outboxDispatch = createOutboxDispatchProcessor(outboxDeps);
+
+  const workers = createWorkers(config, {
+    // video 队列按作业名路由（三类作业共用一条队列，保证同 recordId 的作业有序资源域）
+    video: async (job) => {
+      if (job.name === "video.submit") {
+        return videoSubmit(job as never);
+      }
+      if (job.name === "video.poll") {
+        return videoPoll(job as never);
+      }
+      if (job.name === "video.transfer") {
+        return videoTransfer(job as never);
+      }
+      throw new Error(`未知的视频队列作业名：${job.name}`);
+    },
+    image: async (job) => imageRun(job as never),
+    workflow: async (job) => workflowStep(job as never),
+    outbox: async (job) => outboxDispatch(job as never),
+  });
+  attachFailureFallback(workers, { db, limiter, logger });
+
+  // ── 启动恢复扫描（注册 Worker 前执行，确保重启期间堆积的任务先接上） ──
+  await recoverOnStartup({
+    db,
+    enqueueVideoSubmit,
+    enqueueVideoPoll,
+    enqueueImageRun,
+    enqueueWorkflowStep,
+    markSubmitUnknown: (id, error) => markSubmitUnknown(db, id, error),
+    logger,
+  });
+
+  // ── outbox 重复派发作业（3s 一拍，幂等注册） ──
+  await registerOutboxRepeater(queues);
+
+  // ── 健康检查 ──
+  const countsOf = async (q: {
+    getJobCounts(...types: string[]): Promise<{ [index: string]: number }>;
+  }) => {
+    const c = await q.getJobCounts("waiting", "active");
+    return { waiting: c.waiting ?? 0, active: c.active ?? 0 };
+  };
+  const healthServer = startHealthServer({
+    port: config.workerHealthPort,
+    logger,
+    getQueueCounts: async () => ({
+      [queues.video.name]: await countsOf(queues.video),
+      [queues.image.name]: await countsOf(queues.image),
+      [queues.workflow.name]: await countsOf(queues.workflow),
+      [queues.outbox.name]: await countsOf(queues.outbox),
+    }),
+  });
+
+  logger.info(
+    {
+      videoConcurrency: config.workerVideoConcurrency,
+      imageConcurrency: config.workerImageConcurrency,
+      healthPort: config.workerHealthPort,
+    },
+    "[main] worker 已就绪"
+  );
+
+  // ── 优雅退出：先停接新作业 → 等在途完成（图像长请求最多 60s）→ 关队列/DB/Redis/HTTP ──
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    void (async () => {
+      logger.info({ signal }, "[main] 收到退出信号，开始优雅退出");
+      clearInterval(sweepTimer);
+      await Promise.all(workers.all().map((w) => w.pause())).catch(() => {});
+      logger.info("[main] 已停止接收新作业，等待在途作业完成");
+      const closed = Promise.all(workers.all().map((w) => w.close())).then(() => true);
+      const timedOut = sleep(SHUTDOWN_TIMEOUT_MS).then(() => false);
+      if (!(await Promise.race([closed, timedOut]))) {
+        logger.warn("[main] 等待在途作业超时（60s），强制退出");
+      }
+      await closeQueues(queues).catch(() => {});
+      healthServer.close();
+      await closeDbPool(db).catch(() => {});
+      redis.disconnect();
+      logger.info("[main] 退出完成");
+      process.exit(0);
+    })().catch((err) => {
+      logger.error({ err: errMsg(err) }, "[main] 优雅退出异常，强制退出");
+      process.exit(1);
+    });
+  };
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+}
+
+main().catch((err) => {
+  // 启动期致命错误（配置缺失/DB 不可达等）：打日志退出，由进程管理器拉起
+  console.error("[main] 启动失败：", err);
+  process.exit(1);
+});

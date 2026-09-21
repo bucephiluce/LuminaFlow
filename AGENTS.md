@@ -5,57 +5,110 @@
 
 ## 项目速览
 
-- Next.js 16（App Router）+ React 19 + TS + Tailwind v4 全栈单工程，无重型组件库。
-- 业务：AI 视频/图片生成工作台。视频接入阿里云百炼 Wan3.0（DashScope 异步任务 API）；图片接入 LaoZhang gpt-image 系列（gpt-image-2-vip / gpt-image-2.5-web / gpt-image-2.5-flare-vip / gpt-image-2.5-sunburst-vip，OpenAI images 协议，同步长请求，接口一致仅模型名不同，默认 gpt-image-2-vip；2.5 的 -vip 渠道上游容量不足暂不可用，老张公告恢复后可调回默认）；MySQL（RDS）做持久层；素材与生成产物存自有 OSS。
-- 启动：`npm run dev`（3000 端口）；验收：`npm run build` + `npm run lint` 必须零错误。
-- 配置集中在根目录 `luminaflow.config.json`（gitignored，模板为 `.example.json`），读取封装在 `src/lib/config.ts`。**不要新建 .env 文件**。
-- 登录账号：`admin` / `luminaflow`（`scripts/migrate.mjs` 种入）。
+- pnpm monorepo（pnpm@11.21.0 固定，Node >= 24，TS strict）：`apps/web`（Next.js 16 + React 19 + Tailwind v4，纯前端）+ `apps/api`（Fastify 5 + TypeBox，全部业务接口）+ `apps/worker`（BullMQ 5 + Redis 消费进程）+ `packages/contracts`（TypeBox 契约，浏览器安全）+ `packages/server`（仅服务端共享模块，全工厂函数、import 无副作用）。
+- 业务：AI 视频/图片生成工作台。视频接入阿里云百炼 Wan3.0（DashScope 异步任务 API）；图片接入 LaoZhang gpt-image 系列（gpt-image-2-vip / gpt-image-2.5-web / gpt-image-2.5-flare-vip / gpt-image-2.5-sunburst-vip，OpenAI images 协议，同步长请求，接口一致仅模型名不同，默认 gpt-image-2-vip；2.5 的 -vip 渠道上游容量不足暂不可用，老张公告恢复后可调回默认）；MySQL（RDS）做持久层；素材与生成产物存自有 OSS；Redis 做队列/在途信号量/登录限流。
+- 端口：web 3000 / api 3001 / worker 健康检查 3002。浏览器只访问 web，经 rewrites 同源代理到 api。
+- 启动：`pnpm dev`（三进程一键拉起）；验收：`pnpm build` + `pnpm lint` + `pnpm typecheck` + `pnpm test` 必须零错误。
+- 配置**只有环境变量**（进程 env > 根 `.env`），加载在 `packages/server/src/config.ts`。旧 `luminaflow.config.json` 已废弃（保留为本地备份不再被读取）。
+- 登录账号：`admin` / `luminaflow`（`pnpm db:migrate` 种入）。
 
 ## 工作约定
 
 - 代码注释、commit message 用中文，密度与风格跟周边代码一致。
-- 每轮需求验收（build + lint + 必要的人工/接口验证）后提交一个 commit，用户已授权，不用每次询问。
-- 改了后端逻辑（queue / providers / api / lib）后，必须重启 dev server 再做运行时验证（见坑 1）。
+- 每轮需求验收（build + lint + typecheck + test + 必要的人工/接口验证）后提交一个 commit，用户已授权，不用每次询问。
+- 改了后端逻辑（packages/server、apps/api、apps/worker）后，必须确认 api/worker 进程已重启再做运行时验证（dev 下 tsx watch 会自动重启；异常时手动重启对应进程）。旧坑 1 的 globalThis HMR 缓存问题已随架构消失，不用再杀 :3000。
+- 共享模块纪律：**没有万能 utils 包**；packages/contracts 禁止 import Node 内置模块/DB/OSS SDK（浏览器安全）；packages/server 全部工厂函数，import 不启动 worker/定时器/迁移、不读文件（getConfig() 首次调用才加载 .env）。
 
 ## 已知坑（都踩过，勿重复）
 
-1. **dev server 的 globalThis 缓存**：`queue.ts` / `oss.ts` / `db.ts` 都是 globalThis 单例，HMR 后旧代码残留。改后端后测试异常，先 `netstat -ano | grep :3000` 找 PID 用 `taskkill //PID <pid> //F` 杀掉重启再判断，别误判为代码错误。
+### 仍然有效（继承自旧架构）
+
+1. ~~dev server 的 globalThis 缓存~~：**已不再适用**。旧单工程的 globalThis 单例队列/oss/db 已删除，api/worker 是独立进程。
 2. **Git Bash 里 curl 发中文会按 GBK 编码乱码**：测 API 用 `node -e 'fetch(...)'` 代替 curl。
-3. **签名 URL 必须稳定**：`signUrl`（`src/lib/oss.ts`）带缓存，同一 key 临过期前返回同一 URL。任何「每次请求生成新签名 URL」的改动都会让前端 4s 轮询把每个视频反复全量下载——这是真实发生过的 OSS 流量事故。**新增签名场景必须走 `signUrl`**。
-4. **视频必须懒加载**：历史卡片、对话封面、资产网格一律用 `src/components/LazyVideo.tsx`（进入视口才挂 src，离开自动暂停），不要裸写 `<video src>`。生成图片直接用 `<img>`（加 eslint-disable 注释，同现有写法）。
-5. **21:9 等非官方比例是变通实现**：Wan3.0 ratio 官方仅支持 adaptive/16:9/4:3/1:1/3:4/9:16，直接传 21:9 会报 InvalidParameter。现在的做法：UI/DB 记 "21:9"，provider submit 时转成 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（`src/lib/providers/wan30.ts`）。新增比例照此办理。
-6. **Edge middleware 不能读配置文件**：`src/middleware.ts` 只做会话 cookie 存在性检查，验签在 Node 侧 `getCurrentUser`（所有受保护 API 都过它）。
+3. **签名 URL 必须稳定**：`signUrl`（`packages/server/src/oss.ts` 的 `createSignUrl`）进程内缓存 + **绝对过期时间向上对齐 300s 窗口**——同一窗口内任何实例对同一 key 签出的 URL 完全一致（跨实例稳定，api/worker 多进程不抖动）。任何「每次请求生成新签名 URL」的改动都会让前端 4s 轮询把每个视频反复全量下载——这是真实发生过的 OSS 流量事故。**新增签名场景必须走 `signUrl`**。
+4. **视频必须懒加载**：历史卡片、对话封面、资产网格一律用 `apps/web/src/components/LazyVideo.tsx`（进入视口才挂 src，离开自动暂停），不要裸写 `<video src>`。生成图片直接用 `<img>`（加 eslint-disable 注释，同现有写法）。
+5. **21:9 等非官方比例是变通实现**：Wan3.0 ratio 官方仅支持 adaptive/16:9/4:3/1:1/3:4/9:16，直接传 21:9 会报 InvalidParameter。现在的做法：UI/DB 记 "21:9"，provider submit 时转成 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（`packages/server/src/providers/wan30.ts`）。新增比例照此办理。
+6. ~~Edge middleware 不能读配置文件~~：**已不再适用**（web 已无服务端 lib、无配置文件可读）。但约束仍在：`apps/web/src/middleware.ts` 只做会话 cookie 存在性检查，验签在 api 侧 `verifySession`（所有受保护 API 都过它）。
 7. **下载走「签名 URL 直连」，bucket 无 CORS 也不影响**：历史误判是「浏览器 fetch 签名 URL 被 CORS 拦」（bucket 未配 CORS，`access-control-allow-origin` 缺失、预检 403，原 fetch blob 方案因此整体失效）。但 **`<a>` 链接点击/导航不走 CORS**——`/api/assets/sign?download=1&name=...` 预签名时带 `response-content-disposition: attachment`，OSS 直接以附件响应、浏览器弹保存框，文件流量不过服务器。`GET /api/assets/download` 流式代理保留作回退/特殊场景，前端不再引用。CORS 只在 **fetch 读取 / 浏览器直连上传**时才需要。打包 zip 因需服务端组装仍走 `/api/assets/download-zip`。
-8. **生成中任务禁删**：queued/running 任务单删（400）与对话级联删（400）都被后端拒绝，只有终态可删——已计费的进行中任务不允许被抹掉；`cancel()` 只留给兜底判死路径，删除路径不再触达进行中任务。
-9. **running 任务的 updated_at 别乱刷**：queue poll 时 remoteStatus 无变化不写库（写放大，且前端按 `id:status:updatedAt` 计算轮询签名、相同则跳过 setTasks 重渲染）；瞬态 poll 失败（网络抖动）只写内存 `task.error` 不落库，自愈后 running 任务详情不挂误导性错误行。
-10. **错误响应脱敏**：API 的 catch 一律 `console.error` 记原文、响应只给通用文案（「操作失败，请稍后重试」类），不把 OSS/MySQL 内部错误透给前端；业务校验类 400（参数非法、越权）仍给具体文案。
+8. **生成中任务禁删**：queued/running 任务单删（400）与对话级联删（400）都被后端拒绝，只有终态（succeeded/failed/submit_unknown）可删——已计费或计费状态未知的进行中任务不允许被抹掉；submit_unknown 的推荐处置是「人工重试」（`POST /api/generations/:id/retry`），也允许确认不要后删除。
+9. ~~running 任务的 updated_at 别乱刷~~：**由设计天然满足**。库里没有 remote_status 列；video.poll 等待期走延迟重排不写库，瞬态 poll 失败只记日志与 task_attempts 不落库 error，不会刷新 running 任务的 updated_at。
+10. **错误响应脱敏**：Fastify 统一 errorHandler（`apps/api/src/app.ts`）：4xx 业务校验给具体文案，5xx 记日志原文、响应只给「操作失败，请稍后重试」，不把 OSS/MySQL/Redis 内部错误透给前端。
 11. **缩略图签名统一走批量**：历史卡片素材图由 Home 层收集所有可见任务的 media key 一次 POST `/api/assets/sign`（signMap 透传 TaskCard → MediaThumbs），不各自请求；预览图 1h 过期靠 `ResignImg` 的 onError 对该 key 重签一次兜底（每 key 只试一次防 404 循环）。签名一律走 `signUrl` 缓存（坑 3）。
-12. **浏览器直传 OSS（Post Policy）的几条硬规矩**：① 浏览器必须走**公网 endpoint**——配置里的 `oss.region` 可能是内网地址（`oss-cn-beijing-internal`，内网免流量但浏览器不可达），拼直传 host 时去掉 `-internal` 后缀（`src/app/api/uploads/policy/route.ts` 已处理）；② ali-oss Node SDK 没有干净的 postPolicy API，policy 是 `node:crypto` 手写：base64(policy JSON) + HMAC-SHA1(accessKeySecret)，**不是** SDK 的签名；③ multipart 字段顺序固定 key→OSSAccessKeyId→policy→Signature→success_action_status→**file，file 必须最后**；④ `success_action_status=200` 让 OSS 以 200 空响应返回（默认 204 无 body，xhr.onload 里按 200 判断）；⑤ 凭证 5 分钟过期，xhr 403 即提示重试；芯片删除经 `uploadXhrs` Map abort（effect 统一同步 refChips/首尾帧槽位的存活集合），排队的上传凭 `uploadCancelled` 集合放弃。
+12. **浏览器直传 OSS（Post Policy）的几条硬规矩**：① 浏览器必须走**公网 endpoint**——配置里的 `OSS_REGION` 可能是内网地址（`oss-cn-beijing-internal`，内网免流量但浏览器不可达），拼直传 host 时去掉 `-internal` 后缀（`apps/api/src/routes/uploads.ts` 已处理）；② ali-oss Node SDK 没有干净的 postPolicy API，policy 是 `node:crypto` 手写：base64(policy JSON) + HMAC-SHA1(accessKeySecret)，**不是** SDK 的签名；③ multipart 字段顺序固定 key→OSSAccessKeyId→policy→Signature→success_action_status→**file，file 必须最后**；④ `success_action_status=200` 让 OSS 以 200 空响应返回（默认 204 无 body，xhr.onload 里按 200 判断）；⑤ 凭证 5 分钟过期，xhr 403 即提示重试；芯片删除经 `uploadXhrs` Map abort（effect 统一同步 refChips/首尾帧槽位的存活集合），排队的上传凭 `uploadCancelled` 集合放弃。
+
+### 新增（服务化重构后）
+
+13. **BullMQ v5 禁止自定义 jobId 含冒号**：分隔符用 `-`（`makeJobId`：`vsub-<id>` / `vpoll-<id>` / `vtr-<id>` / `img-<id>` / `wf-<runId>-<stepKey>`）。jobId 即幂等键，重复派发被 BullMQ 去重。
+14. **Fastify 对空 JSON body 默认 400**：`apps/api/src/app.ts` 已自定义 content type parser 容忍空 body（对齐旧 Next 行为——retry/logout 等无负载 POST 不报 400），别改回默认 parser。
+15. **图片任务中断行为变更**：旧版「重启自动重提（重新计费）」已改为「`submit_unknown` 人工重试」——同步长请求发出后无法确认远端是否已受理（上游不支持幂等键），自动重提可能重复计费。写相关文档/文案/代码时用新语义。
+16. **经 web 代理访问 `/api/health` 会被 middleware 401**（无 cookie 时）：监控/探活应直连 API :3001 或带 cookie；worker 健康检查是独立的 :3002 `/health`。
 
 ## UI 规范
 
-- 配色只用 `src/app/globals.css` `@theme` 里的语义色（paper/surface/ink/muted/faint/hairline/accent*/success*/danger*），禁止新引入 gray-/blue-/violet- 等原始色值类。
+- 配色只用 `apps/web/src/app/globals.css` `@theme` 里的语义色（paper/surface/ink/muted/faint/hairline/accent*/success*/danger*），禁止新引入 gray-/blue-/violet- 等原始色值类。
 - 光谱渐变（`.spectrum` / `.spectrum-text` / `.spectrum-border`）是签名元素，只用于三处：字标、composer 光晕描边、提交按钮。
-- 图标统一用 `src/components/icons.tsx` 的线性图标，禁止 emoji；DOM API 场景（contentEditable 药丸）用其中的 `KIND_SVG` 字符串。
+- 图标统一用 `apps/web/src/components/icons.tsx` 的线性图标，禁止 emoji；DOM API 场景（contentEditable 药丸）用其中的 `KIND_SVG` 字符串。
 - 圆角：卡片/弹层 rounded-2xl，胶囊按钮 rounded-full，素材芯片 rounded-xl，composer 28px 是特例。
 - 机器数据（队列数、耗时、文件尺寸）用 `font-mono`；拉丁字标用 `.font-display`（斜体衬线）。
 
 ## 架构关键点
 
-- **任务持久层是 MySQL `generation_records` 表**，内存 Map 只持有跃任务（queued/running）；重启后从库恢复。任务状态机改动以 `src/lib/queue.ts` 为准。
-- **OSS 目录按用户隔离**：上传 `assets/<images|videos|audios|docs>/<userId>/`；生成产物 `assets/generated/<videos|images>/<userId>/<随机32位>.<ext>`。访问控制靠 `isOwnAssetKey`（`src/lib/oss.ts`）——**新增任何资产相关接口（签名/删除/引用）都必须过这个校验**。多用户改造前的历史扁平文件（`assets/<dir>/<file>`）对所有用户可见（刻意保留的兼容），但**删除权限仅 admin**。
+- **BullMQ + Redis 是唯一调度入口**：旧的 globalThis 内存队列已删除。任务状态机/作业编排以 `apps/worker/src/main.ts` + `apps/worker/src/processors/` 为准；API 不碰队列（只写发件箱）。
+- **任务持久层是 MySQL `generation_records` 表**，状态含 queued/running/succeeded/failed/**submit_unknown**；重启恢复见下方「任务调度」。执行留痕在 `task_attempts` 表（可放 provider_task_id、费用信息 meta），业务历史在 MySQL，不靠 Redis 保留策略。
+- **OSS 目录按用户隔离**：上传 `assets/<images|videos|audios|docs>/<userId>/`；生成产物 `assets/generated/<videos|images>/<userId>/<随机32位>.<ext>`。访问控制靠 `isOwnAssetKey`（`packages/server/src/oss.ts`）——**新增任何资产相关接口（签名/删除/引用）都必须过这个校验**。多用户改造前的历史扁平文件（`assets/<dir>/<file>`）对所有用户可见（刻意保留的兼容），但**删除权限仅 admin**。
 - **生成产物命名用 32 位随机码**（`randomBytes(16)`），不用顺序 id，防遍历。
-- **prompt 编辑器是 contentEditable 非受控富文本**（`src/app/page.tsx`），素材药丸是真实内嵌节点（data-token）；文本提取用纯函数 `src/lib/promptText.ts`（单测 `scripts/test-prompt-text.mjs`，改提取逻辑必跑）。
-- **创作区状态快照** `src/lib/composerStore.ts`（模块级单例）：切到资产页再回来状态保留，F5 丢失是已知行为。
-- **provider 抽象**：`src/lib/providers/`（接口 types.ts / 注册表 registry.ts / wan30.ts 视频 / gptImage2.ts 图片）。新增生图或其他视频模型按 README「如何新增一个 provider」执行；`generation_records.creation_type` 区分 video/image。**两个约定**：① 同步接口（如 LaoZhang）按 gptImage2 模式接——submit 启动请求即返回本地 taskId，poll 非阻塞查询结局；拿到 b64 经队列注入的 `onImageReady` 回调**立即落 OSS 并释放内存**（回调内做删除竞态检查，转存失败即任务失败），poll 返回 OSS key；`recover()` 把重启前 running 的图片任务重置为 queued 重提（**重新计费**，注释与 README 已写明）；同步接口 provider 还要实现 `cancel(taskId)`（中止 fetch + 清内存，queue 在任务删除/驱逐/兜底判死时调用；pending entry 超 15 分钟未取走也会被 poll 顺手清扫）；② 图片任务的 imageSize/imageQuality 复用 `ratio`/`resolution` 两列落库（queue.ts 里双向映射，免表结构变更）；③ **尺寸直选**：format 弹层尺寸区（1K/2K/4K 三排 × 10 比例共 30 档 + auto）选中值直接作为 imageSize（×→x）传给 API——route 校验为 auto 或每维 256-8192 的任意 WxH，gpt-image 系列实测任意尺寸精确返回；不再经 prompt 文本标记传递尺寸。
-- **并发按创作类型拆池**：queue.ts 的 tick() 对 video/image 分别计 running、分别限流（`maxConcurrency`=10 / `imageMaxConcurrency`=50），互不占槽；stats() 返回两池合并值供前端展示。
-- **登录**：scrypt 密码哈希 + 自签 HMAC cookie（`lf_session`，7 天，生产 secure）；登录接口内存限流（IP+username 连续失败 5 次锁 15 分钟）。注册接口 `POST /api/auth/register` 已预留但 UI 未暴露，**默认关闭**（`luminaflow.config.json` 的 `openRegister`，开了才可用）。
+- **prompt 编辑器是 contentEditable 非受控富文本**（`apps/web/src/app/page.tsx`），素材药丸是真实内嵌节点（data-token）；文本提取用纯函数 `apps/web/src/lib/promptText.ts`（单测 `scripts/test-prompt-text.mjs`，改提取逻辑必跑）。
+- **创作区状态快照** `apps/web/src/lib/composerStore.ts`（模块级单例）：切到资产页再回来状态保留，F5 丢失是已知行为。
+- **provider 抽象**：`packages/server/src/providers/`（接口 types.ts / 注册表 registry.ts / wan30.ts 视频 / gptImage2.ts 图片 / mock.ts）。新增生图或其他视频模型按 README「如何新增一个 provider」执行；`generation_records.creation_type` 区分 video/image。**三个约定**：① 同步接口（如 LaoZhang）按 gptImage2 模式接——submit 启动请求即返回本地 taskId，poll 非阻塞查询结局；拿到 b64 经 worker 注入的 `onImageReady` 回调**立即落 OSS 并释放内存**（回调内做删除竞态检查，转存失败即任务失败），poll 返回 OSS key；同步接口 provider 还要实现 `cancel(taskId)`（中止 fetch + 清内存；pending entry 超时未取走会被定期 sweep 清扫）；② 图片任务的 imageSize/imageQuality 复用 `ratio`/`resolution` 两列落库（`packages/server/src/outbox.ts` 里双向映射，免表结构变更）；③ **尺寸直选**：format 弹层尺寸区（1K/2K/4K 三排 × 10 比例共 30 档 + auto）选中值直接作为 imageSize（×→x）传给 API——route 校验为 auto 或每维 256-8192 的任意 WxH，gpt-image 系列实测任意尺寸精确返回；不再经 prompt 文本标记传递尺寸。
+- **并发两层限流**（见下方「任务调度」）：worker 本地 concurrency + Redis 信号量供应商侧全局在途上限；`ENABLE_MOCK_PROVIDER=true` 时 provider 注册表整体替换为 mock（验收/测试用，不发起真实计费请求）。
+- **登录**：scrypt 密码哈希 + 自签 HMAC cookie（`lf_session`，7 天，生产 secure）；登录限流 IP+username 连续失败 5 次锁 15 分钟，**Redis 计数（跨实例共享）且 fail-closed**——Redis 挂则登录 503，宁可短暂不可用也不放开防爆破。注册接口 `POST /api/auth/register` 已预留但 UI 未暴露，**默认关闭**（`OPEN_REGISTER`，开了才可用）。
+
+## 任务调度（重点）
+
+- **创建任务**：API 在一个事务里写 `generation_records` + `outbox_events`（`dispatchGenerationTx`，packages/server/src/outbox.ts）；worker 的**发件箱派发器**（BullMQ Job Scheduler 重复作业，3s 一拍，串行扫表）把 pending 事件入队到 `generation-video` / `generation-image` 队列（workflow.start 事件入队 workflow 队列首步骤）。Redis 不可用时事件保持 pending（`GET /api/health` 的 `outboxPending` 可见），恢复后自动补偿；投递失败 attempts>=20 置 failed，**人工介入**（查 last_error 修复后手工改回 pending）。
+- **视频任务三个作业**（共用 `generation-video` 队列，保证同 recordId 的作业有序）：
+  - `video.submit`（attempts:1，占不到供应商槽则延迟 5s 重排不占执行槽）→ 成功写 provider_task_id、置 running、入队 poll；
+  - `video.poll`（每 10s `moveToDelayed` 自循环重排，同 jobId，等待期不占 worker 槽；30 分钟超龄 / 连续 20 次 poll 失败判死；poll 瞬态失败不落库）→ 成功入队 transfer；
+  - `video.transfer`（attempts:3，指数退避 2s 起）：下载远端产物转存自有 OSS。
+- **图片任务单作业** `image.run`（attempts:1）：同步长请求一体执行（submit + 等结局 + 转存）。attempts:1 意味着 worker 崩溃即 stalled，failed 事件兜底置 `submit_unknown`，**不自动重新计费**。
+- **并发两层**：① Worker 本地 concurrency（`WORKER_VIDEO_CONCURRENCY=5` / `WORKER_IMAGE_CONCURRENCY=10`）；② **Redis Lua 信号量做供应商侧全局在途上限**（`VIDEO_PROVIDER_MAX_INFLIGHT=10` / `IMAGE_PROVIDER_MAX_INFLIGHT=50`，`packages/server/src/inflight.ts`）——多 worker 实例共享不放大；启动时 `reconcileFromDb` 按库中 running 计数重置信号量（崩溃泄漏自愈）。槽位生命期：submit 获取 → 终态释放（succeeded 时转交 transfer，transfer 结束释放）。
+- **错误分类**：提交时收到 HTTP 响应 → `failed`；无响应（超时/断连/进程崩溃）→ `submit_unknown`（结果未知/待人工，**禁止盲目重新计费**，上游 DashScope/LaoZhang 均不支持幂等键）；查询/下载/转存可安全重试。
+- **幂等设计**：状态推进全部条件 UPDATE（赢了才推进/释放槽）、确定性 jobId 重复投递丢弃、转存后条件 UPDATE 失败删孤儿对象、worker failed 事件兜底收口（stalled/attempts 用尽时条件 UPDATE 置终态 + 释放槽）。不宣称恰好一次。
+- **人工重试**：`POST /api/generations/:id/retry`（failed/submit_unknown → queued + 新发件箱事件，条件 UPDATE 防并发重试，**会重新计费**，前端卡片有「重试」按钮）。
+- **启动恢复**（`apps/worker/src/recover.ts`，注册 Worker 前执行）：video queued 补 submit 作业、video running 有 provider_task_id 补 poll 作业（无则置 submit_unknown「状态残缺」）、image running → submit_unknown、workflow running 补第一个非终态步骤作业；submit_unknown 不自动处理（等人工 retry）。web/api 重启不影响 worker。
+- **优雅退出**：api 先停收请求再关 Redis/DB（10s 兜底强退）；worker 先 pause 停接新作业、等在途完成（图片长请求最多 60s）再关队列/DB/Redis/健康检查。
+
+## 配置体系（重点）
+
+- **唯一配置来源：环境变量**。进程 env > 仓库根 `.env`（dotenv 不覆盖已存在变量）；生产由部署平台直接注入。`.env.example` 是模板（入库，只有占位符 + 中文说明）；`.env` 真实配置（gitignore）。
+- 旧 `luminaflow.config.json` 已由 `pnpm migrate:env` 迁移（脚本不覆盖已有 .env——已存在时拒绝写入，`--force` 先备份 `.env.bak-<时间戳>`；控制台只打印变量名不打印值），旧文件保留为本地备份、运行时不再读取。
+- 加载在 `packages/server/src/config.ts`：从本文件目录向上找 `pnpm-workspace.yaml` 定位仓库根（**不依赖 cwd**，api/worker/脚本启动目录可不同），`LUMINAFLOW_ENV_FILE` 可覆盖 .env 路径；`getConfig()` 缓存 + 启动校验，缺失项**只报变量名不打印值**（防密钥进日志）。
+- 服务端密钥（DB/Redis/OSS/模型/SESSION_SECRET）一律无 `NEXT_PUBLIC_` 前缀；web 不需要任何浏览器可见配置（同源代理，rewrites 目标取 `API_INTERNAL_URL`）。
+- **Redis 要求**：`maxmemory-policy noeviction`（禁止淘汰队列键，否则任务会丢）、建议 AOF；所有业务键带 `REDIS_KEY_PREFIX`（默认 `luminaflow`）命名空间前缀，BullMQ prefix 同前缀。
+- 本地 Redis：`pnpm dev:redis`（`.local-redis/` 下的 Windows 原生 Redis，没有则按脚本提示 Docker）。生产不需要该脚本。
+- 注：用户提供的阿里云 Redis（r-bp1dd17ffec4f724...）是 **VPC 内网端点，开发机不可达**，生产部署到同 VPC 时直接用；`.env` 里有注释占位。
+
+## 数据库与迁移
+
+- **版本化迁移**：`pnpm db:migrate`（`node scripts/db-migrate.mjs`）——连接信息取进程 env > 根 .env；建库 → 按文件名顺序应用 `scripts/migrations/*.sql`（`_migrations` 表记录已应用项，重复执行跳过；MySQL DDL 无事务，失败即中止、修复后重跑跳过已成功文件）→ 种子 admin（幂等）。全程不打印敏感值。
+- `0001_init.sql` = 原有三表（users/conversations/generation_records，IF NOT EXISTS，存量库无副作用）；`0002_refactor.sql` = outbox_events / task_attempts / workflow_definitions / workflow_runs / workflow_step_runs + mock 工作流定义种子。表结构说明见 README「数据库设计」。
+- 老 MySQL 5.7 注意：utf8mb4 单键最长 767 字节，主键/唯一键 VARCHAR 上限 **191**。
+- 新增表 = 新写一个 `NNNN_xxx.sql` 迁移文件，**不要改已应用的文件**（_migrations 已记录的不会再跑）。
+
+## 工作流骨架与业务边界约定
+
+- 表设计：workflow_definitions（`name+version` 唯一，definition 为版本快照）/ workflow_runs（存 `definition_snapshot`，编辑草稿/新版本不影响运行实例）/ workflow_step_runs（`run_id+step_key` 唯一，级联删除）。
+- Mock 工作流 `mock-two-step`：`POST /api/workflows/mock/runs {input}` → stepA（trim + 截断 100 字）→ stepB（依赖 stepA.output，缺失则 run failed「步骤依赖未满足」）→ 结果存 run.output；`GET /api/workflows/runs/:id` 查 run+steps。**明确：这是验证步骤依赖/持久化/失败边界的最小样例，不是通用工作流引擎**；workflow.step 作业 attempts:2（backoff 3s）。
+- 业务边界约定（短剧方向，后续迭代基础）：项目/剧集/镜头/资产版本/生成任务的边界；画布节点引用业务 ID（布局与执行状态分离，React Flow 为方向）；Agent 经「有鉴权 + Schema + 调用记录」的工具接口访问能力。本轮仅落骨架与 Mock，**不实现产品页面**。
 
 ## 脚本
 
-- `scripts/migrate.mjs`：建库建表 + 种子 admin（幂等）。
-- `scripts/migrate-videos-to-oss.mjs`、`scripts/randomize-generated-names.mjs`：一次性历史数据迁移，**已执行完毕**，仅留档勿重复跑（幂等，跑了也无害）。
-- `scripts/test-prompt-text.mjs`：prompt 提取纯函数单测。
+- `scripts/db-migrate.mjs`：版本化迁移 + 种子 admin（幂等）。
+- `scripts/dev.mjs`：一键拉起 api/worker/web 三进程，任一退出全部退出（Windows 下 pnpm 是 .cmd，spawn 必须走 shell）。
+- `scripts/dev-redis.mjs`：本地 Redis 启动助手。
+- `scripts/migrate-env.mjs`：旧 JSON 配置 → .env（一次性，不覆盖已有 .env，不打印敏感值）。
+- `scripts/migrate.mjs`、`scripts/migrate-videos-to-oss.mjs`、`scripts/randomize-generated-names.mjs`、`scripts/rescue-failed-videos.mjs`：一次性历史脚本，**已执行完毕**，仅留档勿重复跑。
+- `scripts/test-prompt-text.mjs`：prompt 提取纯函数单测（路径已改 `apps/web/src/lib/promptText.ts`）。
 
 <!-- BEGIN:nextjs-agent-rules -->
 

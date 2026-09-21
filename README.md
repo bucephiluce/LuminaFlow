@@ -4,9 +4,31 @@ AI 视频/图片生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格�
 
 > 维护者请先读 [AGENTS.md](AGENTS.md)：工作流、约定与已踩过的坑都在那里。
 
+## 架构总览
+
+pnpm monorepo（pnpm@11.21.0 固定，Node >= 24，TypeScript strict），三个进程 + 两个共享包：
+
+```
+浏览器 ──同源──> apps/web (Next.js, :3000) ──rewrites /api/*──> apps/api (Fastify, :3001)
+                                                                   │  ├─ MySQL（generation_records / outbox_events / ...）
+                                                                   │  ├─ Redis（登录限流）
+                                                                   │  └─ OSS（签名 URL / 上传凭证）
+                       apps/worker (BullMQ 消费进程, 健康检查 :3002) ── MySQL + Redis + OSS + 模型供应商
+```
+
+| 包 | 职责 |
+| --- | --- |
+| `apps/web`（@luminaflow/web） | Next.js 16 + React 19 + Tailwind v4。只含页面/组件/登录守卫 middleware（仅 cookie 存在性检查），**无任何 Route Handler 与服务端 lib**；经 `next.config.ts` rewrites 把同源 `/api/*` 代理到 Fastify（目标 `API_INTERNAL_URL`，默认 `http://127.0.0.1:3001`，生产由部署平台注入） |
+| `apps/api`（@luminaflow/api） | Fastify 5 + TypeBox（@fastify/type-provider-typebox 5.x + @sinclair/typebox 0.34.x）。认证/授权/业务校验/全部业务接口/上传凭证/资产访问/工作流接口。**不写队列**：任务创建走事务发件箱 |
+| `apps/worker`（@luminaflow/worker） | BullMQ 5 + Redis 消费进程：视频 submit→延迟 poll→transfer、图片同步长请求、发件箱派发器（3s 重复作业）、Mock 工作流执行、启动恢复、优雅退出 |
+| `packages/contracts`（@luminaflow/contracts） | TypeBox Schema + 共享类型 + 任务载荷契约（JobPayload / QUEUE_NAMES / makeJobId）。浏览器安全纯 TS（web 目前仍用自带 `src/lib/types.ts`，形状一致） |
+| `packages/server`（@luminaflow/server） | 仅服务端的 config/db/oss/auth/redis/inflight/rateLimit/outbox/tasks/uploads/logger/providers，全部工厂函数，import 无副作用 |
+
+依赖方向：web → api；api → MySQL + Redis + OSS；worker → MySQL + Redis + OSS + 模型供应商。三个进程都需要 `.env`。
+
 ## 功能
 
-- 登录认证：用户名/密码登录（httpOnly 会话 cookie，7 天，生产环境 secure），未登录访问一律跳转 /login（API 返回 401）；**登录防爆破限流**（IP+username 连续失败 5 次锁 15 分钟，内存滑动窗口）；**注册接口默认关闭**（`openRegister`）
+- 登录认证：用户名/密码登录（httpOnly 会话 cookie，7 天，生产环境 secure），未登录访问一律跳转 /login（API 返回 401）；**登录防爆破限流**（IP+username 连续失败 5 次锁 15 分钟，Redis 计数、跨实例共享；Redis 不可用时登录接口 fail-closed 返回 503）；**注册接口默认关闭**（`OPEN_REGISTER`）
 - 左侧固定窄导航（✨ 生成 / 🗂 资产）+ 生成页内**二级对话栏**（w-56，可收起）：「开启创作」+「新对话」按钮 + 最近对话列表（封面小图 + 标题，点击切换，悬停删除，底部退出登录）
 - 对话体系：生成记录按对话分组；默认进入「默认创作」；对话仍叫「新对话」时自动用首条 prompt 前 6 字命名，封面自动取最新成功记录
 - 创作类型（工具栏切换）：**视频生成**（Wan3.0-Video 标准版 / Wan3.0-Video-Prime 高速版）/ **图片生成**（GPT Image 2 VIP 默认，$0.03/次；GPT Image 2.5 Web；2.5 Flare/Sunburst 上游暂不可用）
@@ -14,60 +36,110 @@ AI 视频/图片生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格�
   - **全能模式**：参考图 ≤10、参考视频 ≤5、参考音频 ≤5、文档 `file` ≤1、网页链接 `link` ≤1（file 与 link 互斥），prompt 中可用「图1」「视频1」「音频1」按同类素材顺序引用（@ 按钮或输入 @ 触发，输入框内内嵌缩略图渲染）；**零素材只填 prompt 也可提交（即文生视频）**
   - **首尾帧**：首帧图必传 + 尾帧图可选
 - 图片生成：format 弹层尺寸区为 **1K/2K/4K 三排 × 10 比例共 30 档分辨率直选**（另有「自动 auto」，默认 1536×1024），**选中值直接作为 API 的 size 参数提交**（gpt-image 系列实测接受任意 WxH 精确返回，route 校验放宽为 auto 或每维 256-8192 的任意 WxH）、质量 low/medium/high（默认 high）、数量 1-4；**参考图 ≤5 张（有参考图走图生图 /images/edits，无则文生图 /images/generations）**，prompt 中可用「图1」~「图5」按参考图顺序引用（@ 按钮或键入 @ 触发，**multipart 中 image 文件顺序与编号一致：图1=第 1 张参考图**），产物为 PNG
-- 素材体系（自有阿里云 OSS，按用户隔离目录）：上传为**浏览器直连 OSS**（POST Policy 直传，文件流量不过服务器）：前端取 `/api/uploads/policy` 凭证后经签名 multipart POST 直传 bucket，完成后 `/api/uploads/complete` 登记；芯片带上传进度、可删除取消、并发上限 3（key 规则 `assets/<images|videos|audios|docs>/<userId>/<原名>-<yyyymmdd>-<随机8位>.<ext>`，前端按 policy 的 maxMB 预检大小）；预览签名 URL 1 小时、提交生成时现签 6 小时（签名结果带缓存，轮询期间 URL 稳定）；可从资产库复用素材不重复上传；任务记录的 media 只存 OSS key；生成产物上传 `assets/generated/<videos|images>/<userId>/`，DB 只存 key、响应层现签 6 小时签名 URL
-- 资产库页（/assets）：类型 tab + 排序，按日期分组，缩略图/首帧/图标卡，悬停删除，点击预览；图片/视频 tab 同列上传素材与生成产物（产物带「生成」徽标）；列表按用户过滤；**单资产下载**（卡片角落按钮，走 `/api/assets/download` 代理）与**多选打包下载**（多选模式勾选，跨 tab 保留选择，≤50 个走 `/api/assets/download-zip` 流式 zip）
+- 素材体系（自有阿里云 OSS，按用户隔离目录）：上传为**浏览器直连 OSS**（POST Policy 直传，文件流量不过服务器）：前端取 `/api/uploads/policy` 凭证后经签名 multipart POST 直传 bucket，完成后 `/api/uploads/complete` 登记；芯片带上传进度、可删除取消、并发上限 3（key 规则 `assets/<images|videos|audios|docs>/<userId>/<原名>-<yyyymmdd>-<随机8位>.<ext>`，前端按 policy 的 maxMB 预检大小）；预览签名 URL 1 小时、提交生成时现签 6 小时（签名结果带缓存 + 300s 窗口对齐，轮询期间与跨实例 URL 稳定）；可从资产库复用素材不重复上传；任务记录的 media 只存 OSS key；生成产物上传 `assets/generated/<videos|images>/<userId>/`，DB 只存 key、响应层现签 6 小时签名 URL
+- 资产库页（/assets）：类型 tab + 排序，按日期分组，缩略图/首帧/图标卡，悬停删除，点击预览；图片/视频 tab 同列上传素材与生成产物（产物带「生成」徽标）；列表按用户过滤；**单资产下载**（卡片角落按钮，走签名 URL 直连）与**多选打包下载**（多选模式勾选，跨 tab 保留选择，≤50 个走 `/api/assets/download-zip` 流式 zip）
 - composer：固定视口底部（渐变衬底），工具栏含创作类型/模型/模式/比例+分辨率+数量+时长组合控件/@ 引用/⚙ 高级参数（含声音开关）
-- 历史卡片：MP4 懒加载播放（进入视口才挂载 src、离开自动暂停，省 OSS 流量）、参数徽标、状态实时更新、失败错误展示、删除、悬停下载
-- 服务端任务队列：**并发按创作类型拆池**——video 池上限默认 **10**、image 池默认 **50**（单任务轮询间隔 10s，互不占槽）；**任务持久化在 MySQL `generation_records` 表**（原 `data/tasks.json` 方案已废弃）；成功后立即把产物转存到自有 OSS（`assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png>`，图片任务是拿到 b64 立即落盘、不驻留内存）；重启后从库中恢复 queued/running 任务继续流程（**图片任务无远端 taskId 可续传：running 的一律重新入队重提，会重新发起一次计费请求**）
+- 历史卡片：MP4 懒加载播放（进入视口才挂载 src、离开自动暂停，省 OSS 流量）、参数徽标、状态实时更新、失败错误展示、删除、悬停下载；**failed / submit_unknown 任务带「重试」按钮**（`POST /api/generations/:id/retry`，会重新计费）
+- 服务端任务调度：**BullMQ + Redis 是唯一调度入口**（旧的 globalThis 内存队列已删除）。任务持久化在 MySQL `generation_records` 表；创建走**事务发件箱**（generation_records + outbox_events 同事务），worker 发件箱派发器入队消费；**并发两层限流**：worker 本地 concurrency（视频 5 / 图片 10）+ Redis 信号量做供应商侧全局在途上限（视频 10 / 图片 50，多 worker 实例共享）；成功后立即把产物转存自有 OSS（`assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png>`，图片拿到 b64 立即落盘、不驻留内存）；**worker 重启自动恢复**：视频 queued/running 任务补作业续跑，图片 running 任务标记 `submit_unknown` 等人工重试（**不再自动重新计费**）
 - 前端每 4 秒轮询 `GET /api/generations?conversationId=` 刷新状态（页面隐藏时暂停、重新可见立即刷新；无活跃任务时降频约 30s；任务列表服务端 LIMIT 200）
 
 ## 技术栈
 
-Next.js（App Router）+ TypeScript + Tailwind CSS + mysql2 + ali-oss，全栈单工程，无重型组件库。
+- **web**：Next.js 16（App Router）+ React 19 + Tailwind CSS v4，无重型组件库
+- **api**：Fastify 5 + TypeBox（@fastify/type-provider-typebox 5.x + @sinclair/typebox 0.34.x）+ @fastify/cookie / formbody / multipart
+- **worker**：BullMQ 5 + ioredis
+- **共享**：packages/contracts（TypeBox 契约，浏览器安全）、packages/server（mysql2 / ali-oss / ioredis / bullmq / pino / dotenv，全工厂函数）
+- **存储**：MySQL（RDS）持久层、自有 OSS 存素材与产物、Redis 做队列/在途信号量/登录限流
 
-## 资源配置（luminaflow.config.json）
+## 配置（环境变量）
 
-所有可配置项集中在项目根的 **`luminaflow.config.json`**（真实配置，已加入 .gitignore 不入库）。从模板复制并填写：
+**唯一配置来源是环境变量**：进程 env > 仓库根 `.env`（dotenv 不覆盖已存在的进程变量）；生产由部署平台直接注入。
 
 ```bash
-cp luminaflow.config.example.json luminaflow.config.json
+cp .env.example .env   # .env.example 入库（占位符 + 中文说明）；.env 真实配置（gitignore，严禁提交）
 ```
 
-> `.env.local` / `.env.example` 已弃用并移除，配置一律以 `luminaflow.config.json` 为准。
-> 配置文件路径可用环境变量 **`LUMINAFLOW_CONFIG`** 覆盖（默认 `<项目根>/luminaflow.config.json`），脚本与服务端共用。
-> 服务端启动时同步读取并缓存（`src/lib/config.ts`），文件缺失或 JSON 损坏会抛出明确错误。
+- 加载逻辑在 `packages/server/src/config.ts`：从本文件向上找 `pnpm-workspace.yaml` 定位仓库根（不依赖 cwd），`LUMINAFLOW_ENV_FILE` 可覆盖 .env 路径；启动校验缺失项**只报变量名、不打印值**。
+- 旧 `luminaflow.config.json` 已由 `pnpm migrate:env` 迁移到 .env（脚本不覆盖已有 .env、不打印敏感值），旧文件保留为本地备份、运行时不再读取。
+- 服务端密钥（DB/Redis/OSS/模型/SESSION_SECRET）一律无 `NEXT_PUBLIC_` 前缀；web 不需要任何浏览器可见配置（同源代理）。
 
-| 字段 | 说明 | 默认值 |
+| 变量 | 说明 | 默认值 |
 | --- | --- | --- |
-| `dashscope.apiKey` | 阿里云百炼 API Key（**仅服务端使用**） | 必填 |
-| `dashscope.baseUrl` | DashScope 服务地址 | `https://dashscope.aliyuncs.com` |
-| `laozhang.apiKey` | LaoZhang 聚合 API Key（gpt-image-2-vip 图片生成，**仅服务端使用**） | 必填 |
-| `laozhang.baseUrl` | LaoZhang 服务地址 | `https://api2.laozhang.ai/v1` |
-| `oss.accessKeyId` / `oss.accessKeySecret` | 自有 OSS 凭据（**仅服务端使用**） | 必填 |
-| `oss.region` / `oss.bucket` | OSS 地域与 Bucket | 必填 |
-| `mysql.host` / `mysql.port` / `mysql.user` / `mysql.password` / `mysql.database` | MySQL 连接信息（**仅服务端使用**） | port 默认 `3306` |
-| `sessionSecret` | 会话 HMAC 签名密钥（随机 32 位 hex） | 必填 |
-| `maxConcurrency` | 视频生成任务并发上限 | `10` |
-| `imageMaxConcurrency` | 图片生成任务并发上限（与视频池独立） | `50` |
-| `openRegister` | 是否开放注册接口 `POST /api/auth/register` | `false` |
+| `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_USER` / `MYSQL_PASSWORD` / `MYSQL_DATABASE` | MySQL 连接信息 | 必填（port 默认 3306） |
+| `REDIS_HOST` / `REDIS_PORT` / `REDIS_USERNAME` / `REDIS_PASSWORD` / `REDIS_TLS` / `REDIS_KEY_PREFIX` | Redis 连接与键前缀 | host/password 必填；port 6379；前缀 `luminaflow` |
+| `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET` / `OSS_REGION` / `OSS_BUCKET` | 自有 OSS 凭据与 Bucket | 必填 |
+| `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` | 阿里云百炼 Wan3.0 | 必填（mock 模式除外） |
+| `LAOZHANG_API_KEY` / `LAOZHANG_BASE_URL` | LaoZhang gpt-image 系列 | 必填（mock 模式除外） |
+| `ENABLE_MOCK_PROVIDER` | true 时 provider 替换为 mock（不发起真实计费请求，验收/测试用），两个模型 key 可缺省 | `false` |
+| `SESSION_SECRET` | 会话 HMAC 签名密钥（64 位随机 hex） | 必填 |
+| `OPEN_REGISTER` | 是否开放注册接口 `POST /api/auth/register` | `false` |
+| `VIDEO_PROVIDER_MAX_INFLIGHT` / `IMAGE_PROVIDER_MAX_INFLIGHT` | 供应商侧全局在途上限（跨 worker 实例，Redis 信号量） | `10` / `50` |
+| `WORKER_VIDEO_CONCURRENCY` / `WORKER_IMAGE_CONCURRENCY` | 单 worker 进程的视频/图片队列消费并发 | `5` / `10` |
+| `API_PORT` / `API_HOST` / `API_INTERNAL_URL` | API 监听与内网地址（web rewrites 目标、worker/脚本回调用） | `3001` / `0.0.0.0` / `http://127.0.0.1:3001` |
+| `WORKER_HEALTH_PORT` | worker 健康检查端口（`GET /health` 返回各队列 waiting/active 计数） | `3002` |
+| `LOG_LEVEL` / `NODE_ENV` | 日志级别 / 运行环境 | `info` / `development` |
 
-> 注意：`src/middleware.ts` 运行在 Edge 运行时，不读配置文件，仅做会话 cookie 存在性检查；签名真伪由 Node 侧 `getCurrentUser` 严格校验（所有受保护 API 均经过它）。
+**Redis 要求**：`maxmemory-policy noeviction`（禁止淘汰队列键，否则任务会丢）；建议开启 AOF 持久化（降低崩溃丢任务窗口）。
+
+> 注：生产用阿里云 Redis 是 VPC 内网端点（开发机不可达），.env 里有注释占位；生产部署到同 VPC 时直接填内网端点即可。
 
 ## 启动方式
 
+### 本地开发
+
 ```bash
-npm install
-node scripts/migrate.mjs   # 首次：建库建表 + 种子 admin
-npm run dev                # 开发服务器 http://localhost:3000
-npm run build              # 生产构建
-npm start                  # 生产运行
+pnpm install
+pnpm dev:redis        # 本地 Redis（另开终端常驻；.local-redis/ 的 Windows 原生 Redis，
+                      # 没有则按脚本提示用 Docker：docker run -d -p 6379:6379 redis:7 \
+                      #   redis-server --requirepass localdev --maxmemory-policy noeviction --appendonly yes）
+cp .env.example .env  # 首次：填写真实配置
+pnpm db:migrate       # 首次：建库建表 + 版本化迁移 + 种子 admin
+pnpm dev              # 一键拉起 api(:3001) + worker(:3002 健康检查) + web(:3000)，任一退出全部退出
 ```
 
-默认账号：`admin` / `luminaflow`（迁移脚本种入，生产环境请登录后尽快改密或替换）。
+打开 http://localhost:3000。默认账号：`admin` / `luminaflow`（迁移脚本种入，生产环境请登录后尽快改密或替换）。
+
+### 生产
+
+```bash
+pnpm build
+# 部署平台注入全部环境变量（含 API_INTERNAL_URL 指向 api 实例）
+pnpm --filter @luminaflow/api start
+pnpm --filter @luminaflow/worker start
+pnpm --filter @luminaflow/web start    # 需先 build；rewrites 目标取 API_INTERNAL_URL
+```
+
+### 常用命令
+
+| 命令 | 说明 |
+| --- | --- |
+| `pnpm dev` | 开发三进程（scripts/dev.mjs） |
+| `pnpm dev:redis` | 启动本地 Redis |
+| `pnpm build` / `pnpm lint` / `pnpm typecheck` / `pnpm test` | 构建 / 静态检查 / 类型检查 / 单测（验收须全绿） |
+| `pnpm db:migrate` | 版本化数据库迁移（幂等） |
+| `pnpm migrate:env` | 旧 luminaflow.config.json → .env 迁移（一次性） |
+
+## 任务调度（BullMQ + 事务发件箱）
+
+- **创建任务**：API 在一个事务里写 `generation_records`（status=queued）+ `outbox_events`（generation.dispatch）；worker 的**发件箱派发器**（BullMQ 重复作业，3s 一拍）把 pending 事件入队到 `generation-video` / `generation-image` 队列。Redis 不可用时事件保持 pending（`GET /api/health` 的 `outboxPending` 可见），恢复后自动补偿；投递失败 attempts>=20 置 failed，需人工介入（查 last_error 修复后改回 pending）。
+- **视频任务三个作业**（共用 `generation-video` 队列，确定性 jobId 去重）：
+  1. `video.submit`（attempts:1）：占不到供应商槽则延迟 5s 重排（不占执行槽）；提交成功写 provider_task_id 并入队 poll；
+  2. `video.poll`：每 10s 自循环延迟重排（等待期不占 worker 槽）；30 分钟超龄 / 连续 20 次 poll 失败判死；成功后入队 transfer；
+  3. `video.transfer`（attempts:3，指数退避）：下载远端产物转存自有 OSS。
+- **图片任务单作业** `image.run`（attempts:1）：同步长请求（gpt-image 系列），拿到 b64 经 onImageReady **立即落 OSS 并释放内存**。attempts:1 意味着 worker 崩溃即 stalled 判死转 `submit_unknown`，**不自动重新计费**（远端是否已受理无法确认）。
+- **错误分类**：提交时收到 HTTP 响应 → `failed`；无响应（超时/断连/进程崩溃）→ `submit_unknown`（结果未知/待人工，**禁止盲目重新计费**，上游 DashScope/LaoZhang 均不支持幂等键）；查询/下载/转存可安全重试。
+- **幂等设计**：状态推进用条件 UPDATE（赢了才推进/释放槽）、确定性 jobId 重复投递被 BullMQ 去重、转存后条件 UPDATE 失败则删孤儿对象。不宣称恰好一次，靠「至少一次 + 消费端幂等」。
+- **人工重试**：`POST /api/generations/:id/retry`（failed / submit_unknown → queued + 新发件箱事件，**会重新计费**，前端卡片有「重试」按钮）。
+- **启动恢复**：worker 启动时视频 queued 补 submit 作业、视频 running 补 poll 作业（无 provider_task_id 的残缺状态置 submit_unknown）、图片 running → submit_unknown、workflow running 补当前步骤作业；同时 `reconcileFromDb` 按库中 running 计数重置全局在途信号量（崩溃泄漏自愈）。web/api 重启不影响 worker。
+- **执行留痕**：`task_attempts` 表记录提交/失败/转存尝试与 provider_task_id、远端状态、可获取的费用信息等 meta；业务历史在 MySQL，不靠 Redis 保留策略。
 
 ## 数据库设计
 
-迁移脚本 `scripts/migrate.mjs`（幂等，可重复执行）：建库（utf8mb4）→ 建三张表 → 种入 admin 用户与其「默认创作」对话，全程打印执行结果。
+迁移：`pnpm db:migrate`（`node scripts/db-migrate.mjs`，幂等）——连接信息取进程 env > 仓库根 .env；建库（utf8mb4）→ 按文件名顺序应用 `scripts/migrations/*.sql`（`_migrations` 表记录已应用项，重复执行跳过）→ 种入 admin 用户与其「默认创作」对话。
+
+- `0001_init.sql`：原有三张表（users / conversations / generation_records，IF NOT EXISTS，存量库无副作用）
+- `0002_refactor.sql`：outbox_events / task_attempts / workflow_definitions / workflow_runs / workflow_step_runs + mock 工作流定义种子
+- 老 MySQL 5.7 注意：utf8mb4 单键最长 767 字节，主键/唯一键 VARCHAR 上限 191（`_migrations.name` 等已按此设计）
 
 ### 关系图（文字版）
 
@@ -75,6 +147,8 @@ npm start                  # 生产运行
 users 1 ──── n conversations 1 ──── n generation_records
 （ conversations.user_id → users.id，ON DELETE CASCADE ）
 （ generation_records.conversation_id → conversations.id，ON DELETE CASCADE ）
+generation_records 1 ──── n task_attempts        outbox_events（独立，payload 指向记录/运行）
+workflow_definitions 1 ──── n workflow_runs 1 ──── n workflow_step_runs（ON DELETE CASCADE）
 ```
 
 ### users — 用户
@@ -106,7 +180,7 @@ users 1 ──── n conversations 1 ──── n generation_records
 | id | BIGINT UNSIGNED PK AI | 任务 id（自增，前后端均以字符串使用） |
 | conversation_id | BIGINT UNSIGNED NOT NULL FK | 所属对话（→ conversations.id，级联删除） |
 | user_id | BIGINT UNSIGNED NOT NULL | 所属用户（冗余便于按人过滤） |
-| creation_type | VARCHAR(32) NOT NULL DEFAULT 'video' | 创作类型（预留：video/image…） |
+| creation_type | VARCHAR(32) NOT NULL DEFAULT 'video' | 创作类型（video/image） |
 | provider | VARCHAR(32) NOT NULL DEFAULT 'wan30' | provider 注册名 |
 | mode | VARCHAR(16) NOT NULL | 生成模式（reference/frames/text） |
 | prompt | MEDIUMTEXT NULL | 提示词 |
@@ -116,22 +190,51 @@ users 1 ──── n conversations 1 ──── n generation_records
 | duration | INT NOT NULL | 时长（2-30，-1 智能） |
 | audio / prompt_extend / watermark | TINYINT(1) | 声音 / 智能改写 / 水印 |
 | seed | INT NULL | 随机种子 |
-| status | VARCHAR(16) NOT NULL DEFAULT 'queued' | queued/running/succeeded/failed |
+| status | VARCHAR(16) NOT NULL DEFAULT 'queued' | queued/running/succeeded/failed/**submit_unknown** |
 | provider_task_id | VARCHAR(64) NULL | 百炼远端任务 id |
 | video_path | VARCHAR(512) NULL | 产物 OSS key（assets/generated/&lt;videos&#124;images&gt;/&lt;userId&gt;/&lt;随机32位&gt;.&lt;mp4&#124;png&gt;） |
 | error | VARCHAR(1024) NULL | 失败原因 |
 | created_at / updated_at | DATETIME | 创建/更新时间 |
 | 索引 | INDEX(conversation_id, created_at)、INDEX(status) | 按对话查记录 / 启动恢复未完成 |
 
+### outbox_events — 事务发件箱（0002 新增）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| id | BIGINT UNSIGNED PK AI | 事件 id |
+| event_type | VARCHAR(64) NOT NULL | generation.dispatch / workflow.start |
+| payload | JSON NOT NULL | 如 `{recordId}` / `{runId}` |
+| status | VARCHAR(16) NOT NULL DEFAULT 'pending' | pending/dispatched/failed（attempts>=20 置 failed，人工介入） |
+| attempts / last_error | INT / VARCHAR(1024) | 投递尝试次数 / 最近错误 |
+| created_at / dispatched_at | DATETIME | 创建 / 派发时间 |
+| 索引 | INDEX(status, id) | 派发器按 id 序扫 pending |
+
+### task_attempts — 任务执行尝试记录（0002 新增）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| id | BIGINT UNSIGNED PK AI | 记录 id |
+| record_id | BIGINT UNSIGNED NOT NULL | 所属生成记录（索引） |
+| kind | VARCHAR(32) NOT NULL | video.submit / video.poll / video.transfer / image.run / workflow.step |
+| attempt / status / error | INT / VARCHAR(16) / VARCHAR(1024) | 第几次 / succeeded/failed / 错误 |
+| meta | JSON NULL | provider_task_id、远端状态、可获取的费用信息等 |
+| created_at / finished_at | DATETIME | 起止时间 |
+
+### workflow_definitions / workflow_runs / workflow_step_runs — 工作流（0002 新增）
+
+- **workflow_definitions**：定义版本表。`name + version` 唯一（UNIQUE KEY），`definition` JSON 为该版本完整定义快照（步骤列表）。
+- **workflow_runs**：运行实例。`definition_id / definition_version` 冗余 + **`definition_snapshot` 存启动时定义快照**（编辑草稿/发新版本不影响运行中实例）；`status`（running/succeeded/failed）、`input` / `output` JSON、INDEX(status)。
+- **workflow_step_runs**：步骤执行记录。`run_id + step_key` 唯一（UNIQUE KEY，级联删除），`seq` 顺序号，`status`（pending/running/succeeded/failed/skipped）、`attempts`、`input` / `output` / `error`。
+
 ## API
 
-所有 API（除 `/api/auth/*`）均需登录；未登录返回 401。
+所有 API 由 **Fastify（apps/api，:3001）** 提供；浏览器走 web 的同源 `/api/*` 代理（rewrites → `API_INTERNAL_URL`），cookie 随请求自动携带。除 `/api/auth/*` 与 `/api/health` 外均需登录，未登录返回 401。
 
 ### 认证
 
 - `POST /api/auth/login` — `{username, password}`，成功种 httpOnly cookie `lf_session`
 - `POST /api/auth/logout` — 清除会话
-- `POST /api/auth/register` — `{username, password, nickname?}` 预留注册接口（用户名 2-32 位、密码 6-64 位，重名 409；UI 不暴露入口；**默认关闭返回 404，`openRegister: true` 才开放**）
+- `POST /api/auth/register` — `{username, password, nickname?}` 预留注册接口（用户名 2-32 位、密码 6-64 位，重名 409；UI 不暴露入口；**默认关闭返回 404，`OPEN_REGISTER=true` 才开放**）
 - `GET /api/auth/me` — 当前用户
 
 ### 对话
@@ -143,79 +246,115 @@ users 1 ──── n conversations 1 ──── n generation_records
 
 ### 生成 / 素材 / 资产
 
-- `POST /api/generations` — body 增加必填 `conversationId`，其余同前（creationType/mode/prompt/mediaIds/model/ratio/resolution/duration/audio/count/seed/promptExtend/watermark；**creationType=image 时用 imageSize/imageQuality，素材仅 reference_image 且 ≤5 张**，duration 等视频参数忽略）
+- `POST /api/generations` — body 必填 `conversationId`，其余同前（creationType/mode/prompt/mediaIds/model/ratio/resolution/duration/audio/count/seed/promptExtend/watermark；**creationType=image 时用 imageSize/imageQuality，素材仅 reference_image 且 ≤5 张**）。**事务写 generation_records + outbox_events，不直接入队**
 - `GET /api/generations?conversationId=` — 当前用户任务（可按对话过滤）+ 队列概览（OSS key 现签 6 小时签名 URL 下发）
-- `DELETE /api/generations/[id]` — 删除任务（限本人、**限终态 succeeded/failed**，生成中返回 400）及产物 OSS 对象
+- `POST /api/generations/[id]/retry` — 人工重试（**新增**）：仅 failed / submit_unknown 可重试，置 queued + 新发件箱事件（条件 UPDATE 防并发重试）；**会重新计费**
+- `DELETE /api/generations/[id]` — 删除任务（限本人、**限终态 succeeded/failed/submit_unknown**，生成中返回 400）及产物 OSS 对象
 - `GET /api/uploads/policy?kind=image|audio|video|doc[&name=文件名]` — 签发 OSS PostObject 直传凭证（5 分钟有效）：node:crypto 手写 policy + HMAC-SHA1 签名，返回 `{host, OSSAccessKeyId, policy, signature, prefix, key, kind, maxMB}`；host 强制公网 endpoint（配置 region 为内网地址时自动去 `-internal` 后缀）
-- `POST /api/uploads/complete` — 浏览器 PostObject 直传 OSS 成功后登记资产，body `{key, size, lastModified?}`；校验登录 + key 归本人素材目录（`assets/<dir>/<userId>/`，历史扁平文件不允许登记）+ 扩展名过 detectKind，返回 `AssetObject`（含 1h 签名 url）。**不做 oss.put**（文件已由浏览器直传）
-- `POST /api/uploads` — 旧的服务端中转上传（multipart → Buffer 整读 → oss.put），**保留作回退路径，前端不再调用**
-- 前端上传链路：取 policy → `XMLHttpRequest` multipart POST 直传 OSS（字段顺序 key→OSSAccessKeyId→policy→Signature→success_action_status→**file 必须最后**；`xhr.upload.onprogress` 驱动芯片进度条）→ complete 回写芯片；并发上限 3（超出排队），芯片被删除时 abort 并清理；前端按 policy 的 maxMB 预检大小（`content-length-range` 是硬兜底）
+- `POST /api/uploads/complete` — 浏览器 PostObject 直传 OSS 成功后登记资产，body `{key, size, lastModified?}`；校验登录 + key 归本人素材目录 + 扩展名过 detectKind，返回 `AssetObject`（含 1h 签名 url）。**不做 oss.put**
+- `POST /api/uploads` — 旧的服务端中转上传（multipart → oss.put），**保留作回退路径，前端不再调用**
 - `GET /api/assets?kind=` / `DELETE /api/assets` — 资产列表（按用户过滤，图片/视频含生成产物）/ 删除（嵌套用户目录限本人；**历史扁平遗留文件仅 admin 可删**）
-- `POST /api/assets/sign` — 批量重签 1 小时预览 URL（body `{keys: string[]}`，仅本人资产）；query **`download=1&name=<文件名>`** 时签名带 `Content-Disposition: attachment`（OSS 预签名响应头），前端 `<a>` 点击直连下载——链接导航不走 CORS，bucket 无需配 CORS
-- `GET /api/assets/download?key=&name=` — 代理下载（同源流式转发 + `Content-Disposition: attachment`，仅本人资产；**当前前端不走它，保留作回退/特殊场景**——正常下载用 sign 的 `download=1` 直连签名，文件流量不过服务器）
+- `POST /api/assets/sign` — 批量重签 1 小时预览 URL（body `{keys: string[]}`，仅本人资产）；query **`download=1&name=<文件名>`** 时签名带 `Content-Disposition: attachment`，前端 `<a>` 点击直连下载——链接导航不走 CORS，bucket 无需配 CORS
+- `GET /api/assets/download?key=&name=` — 代理下载（同源流式转发 + attachment，仅本人资产；**保留作回退/特殊场景**——正常下载用 sign 的 `download=1` 直连签名，文件流量不过服务器）
 - `POST /api/assets/download-zip` — 打包下载（body `{keys, name?}`，JSON 或 form-urlencoded；仅本人资产、任一 key 不过整体 400、上限 50；**手写最小流式 ZIP**：store 模式 + data descriptor，CRC32 边下边算不整读内存；前端用隐藏 iframe 表单提交避免 fetch blob 占内存）
+
+### 健康检查与工作流（新增）
+
+- `GET /api/health` — 探活（公开路径）：`{ok, db, redis, outboxPending}`，任一依赖 down 时状态码 503（响应形状不变）。**注意：经 web 代理访问会被 middleware 401（无 cookie 时），监控应直连 API :3001 或带 cookie**
+- `POST /api/workflows/mock/runs` — 创建 mock-two-step 工作流运行 `{input?}`（事务：workflow_runs + 预建步骤 + outbox_events），返回运行视图（201）
+- `GET /api/workflows/runs/[id]` — 查询运行视图（run 本体 + 各步骤状态）
+- worker 自身健康检查：`GET http://<worker>:3002/health`（各队列 waiting/active 计数）
+
+## 工作流（骨架 + Mock 样例）
+
+本轮只落地工作流基础设施与最小验证样例，**不是通用工作流引擎**：
+
+- 表结构：workflow_definitions（name+version 唯一，definition 为版本快照）/ workflow_runs（存 definition_snapshot，编辑草稿/新版本不影响运行实例）/ workflow_step_runs（run_id+step_key 唯一）。
+- Mock 工作流 `mock-two-step`：`POST /api/workflows/mock/runs {input}` → stepA（trim + 截断 100 字）→ stepB（依赖 stepA.output，缺失则整个 run failed）→ 结果存 run.output；`GET /api/workflows/runs/:id` 查 run+steps。用途是验证**步骤依赖 / 持久化 / 失败边界**三件事。
+- 业务边界约定（短剧方向，后续迭代的架构基础）：项目/剧集/镜头/资产版本/生成任务的边界划分；画布节点引用业务 ID（布局与执行状态分离，React Flow 为方向）；Agent 经「有鉴权 + Schema + 调用记录」的工具接口访问能力。本轮仅落骨架与 Mock，不实现产品页面。
 
 ## 目录结构
 
 ```
-src/
-├── middleware.ts                  # 登录守卫（未登录跳 /login，API 401）
-├── components/
-│   └── LazyVideo.tsx              # 懒加载视频（进视口才挂 src、出视口暂停，省 OSS 流量）
-├── app/
-│   ├── page.tsx                   # 生成页（对话栏 + hero + composer + 历史流）
-│   ├── login/page.tsx             # 登录页
-│   ├── assets/page.tsx            # 资产库页
-│   ├── Sidebar.tsx                # 左侧一级导航（生成/资产）
-│   └── api/
-│       ├── auth/                  # login / logout / register / me
-│       ├── conversations/...      # 对话 CRUD
-│       ├── generations/...        # 任务列表 / 创建 / 删除（限本人）
-│       ├── uploads/route.ts       # 上传素材 → 自有 OSS（旧中转链路，保留作回退；前端直传不再调用）
-│       ├── uploads/policy/route.ts    # 签发 PostObject 直传凭证（浏览器直连 OSS）
-│       ├── uploads/complete/route.ts  # 直传完成后登记资产（校验本人目录归属）
-│       └── assets/...             # OSS 资产列表 / 删除 / 批量重签（sign/）
-├── lib/
-│   ├── config.ts                  # luminaflow.config.json 读取 + 缓存（LUMINAFLOW_CONFIG 可覆盖路径）
-│   ├── db.ts                      # mysql2 连接池单例
-│   ├── auth.ts                    # scrypt 密码哈希 + HMAC 会话签发/校验 + getCurrentUser
-│   ├── queue.ts                   # 任务队列（MySQL 持久层）+ 轮询 worker
-│   ├── oss.ts                     # OSS 客户端 + signUrl（带缓存）+ isOwnAssetKey 归属校验
-│   ├── uploads.ts                 # 上传规则（RULES 白名单/大小/key 生成）+ PostObject 凭证逻辑共用的工具 + 旧中转 saveUpload（回退）
-│   ├── promptText.ts              # contentEditable prompt 纯文本提取（纯函数）
-│   ├── composerStore.ts           # 创作区状态快照（模块级，切页保留 / F5 丢失）
-│   └── providers/                 # provider 抽象 + 注册表 + wan30（视频）/ gptImage2（图片）实现
-scripts/migrate.mjs                # 数据库迁移脚本（幂等）
-scripts/migrate-videos-to-oss.mjs  # 历史本地视频迁移到 OSS（已执行，留档）
-scripts/randomize-generated-names.mjs # 产物顺序名改随机码（已执行，留档）
-scripts/test-prompt-text.mjs       # promptText 单测
-luminaflow.config.json             # 真实资源配置（.gitignore，不入库）
-luminaflow.config.example.json     # 配置模板（提交进 git）
+apps/
+├── web/                            # @luminaflow/web — Next.js 前端（无 Route Handler）
+│   └── src/
+│       ├── middleware.ts           # 登录守卫（仅 cookie 存在性检查；验签在 api 侧）
+│       ├── app/                    # page.tsx（生成页）/ login / assets / Sidebar / globals.css
+│       ├── components/             # LazyVideo.tsx（懒加载视频）/ icons.tsx（线性图标）
+│       └── lib/                    # types.ts / promptText.ts / composerStore.ts
+├── api/                            # @luminaflow/api — Fastify 业务接口
+│   └── src/
+│       ├── main.ts                 # 入口：组装真实依赖 → buildApp → listen → 优雅退出
+│       ├── app.ts                  # 应用工厂（空 JSON body 容忍、统一错误脱敏、x-request-id）
+│       ├── plugins/auth.ts         # Origin 防护 + 会话解析钩子
+│       └── routes/                 # auth / conversations / generations(含 retry) / uploads / assets / health / workflows
+├── worker/                         # @luminaflow/worker — BullMQ 消费进程
+│   └── src/
+│       ├── main.ts                 # 入口：装配依赖 → 注册 Worker → 恢复扫描 → outbox 重复作业 → 健康检查
+│       ├── queues.ts               # Queue/Worker 工厂与作业选项（jobId 幂等键、attempts/退避）
+│       ├── recover.ts              # 启动恢复扫描（视频续跑 / 图片 submit_unknown / 工作流补作业）
+│       ├── processors/             # videoSubmit / videoPoll / videoTransfer / imageRun / outboxDispatch / workflowStep
+│       ├── db.ts / media.ts / health.ts / common.ts
+packages/
+├── contracts/src/index.ts          # @luminaflow/contracts — TypeBox Schema + 共享类型 + JobPayload/QUEUE_NAMES/makeJobId
+└── server/src/                     # @luminaflow/server — 仅服务端共享模块（全工厂函数，import 无副作用）
+    ├── config.ts                   # .env 加载 + 校验（向上找 pnpm-workspace.yaml 定位根）
+    ├── db.ts / redis.ts / oss.ts   # 连接池 / Redis / OSS 客户端 + signUrl（缓存 + 300s 窗口对齐）+ isOwnAssetKey
+    ├── auth.ts                     # scrypt 密码哈希 + HMAC 会话签发/校验
+    ├── inflight.ts                 # 供应商侧全局在途信号量（Redis Lua）+ reconcileFromDb
+    ├── rateLimit.ts                # 登录限流（Redis 计数，fail-closed）
+    ├── outbox.ts / tasks.ts / uploads.ts / logger.ts
+    └── providers/                  # 接口 types / 注册表 registry / wan30（视频）/ gptImage2（图片）/ mock
+scripts/
+├── db-migrate.mjs                  # 版本化迁移（_migrations 表，幂等）+ 种子 admin
+├── migrations/                     # 0001_init.sql / 0002_refactor.sql
+├── dev.mjs / dev-redis.mjs         # 开发三进程 / 本地 Redis 启动
+├── migrate-env.mjs                 # 旧 luminaflow.config.json → .env（一次性，不覆盖已有 .env）
+├── test-prompt-text.mjs            # promptText 单测（路径已改 apps/web）
+└── migrate.mjs / migrate-videos-to-oss.mjs / randomize-generated-names.mjs / rescue-failed-videos.mjs
+                                    # 一次性历史脚本，已执行完毕，仅留档勿重复跑
+.env.example                        # 环境变量模板（入库）
+.env                                # 真实配置（gitignore）
+luminaflow.config.json              # 旧配置，已迁移，保留为本地备份不再被读取
 ```
 
 ## 如何新增一个 provider（接生图 / 其他视频模型）
 
-1. 在 `src/lib/providers/` 下新建文件，实现 `GenerationProvider` 接口（`submit(input) -> {taskId}`、`poll(taskId) -> {status, videoUrl?, imageBase64?, error?}`）。
-2. 在 `src/lib/providers/registry.ts` 中注册。
-3. 队列、轮询、签名 URL 解析、产物转存 OSS、前端历史流全部复用；创作类型用 `generation_records.creation_type` 字段区分。
+1. 在 `packages/server/src/providers/` 下新建文件，实现 `GenerationProvider` 接口（`submit(input) -> {taskId}`、`poll(taskId) -> {status, videoUrl?, imageBase64?, error?}`；同步接口还需 `cancel(taskId)`）。
+2. 在 `packages/server/src/providers/registry.ts` 中注册。
+3. 队列调度、轮询、签名 URL、产物转存 OSS、前端历史流全部复用；创作类型用 `generation_records.creation_type` 字段区分。
 
 > 同步接口（非异步任务）的接法参考 `gptImage2.ts`：submit 启动请求后立即返回本地 taskId，
-> poll 非阻塞查询内存中的结局（未完结返回 running）。拿到 b64 后调用队列注入的
-> `onImageReady` 回调**立即转存 OSS 并释放 base64 内存**，poll 返回 `imagePath`（OSS key）；
-> 未注入回调时兜底返回 `imageBase64` 由队列转存。服务重启后由队列 `recover()` 把 running 的
-> 图片任务重置为 queued 重新提交（同步接口无远端 taskId 可续传，**会重新计费**）。
-> 同步接口 provider 还应实现可选的 `cancel(taskId)`：任务被删除/驱逐/兜底判死时队列会调用，
-> 用于中止进行中的 fetch 并释放内存结局（异步任务 provider 无需实现）。
+> poll 非阻塞查询内存中的结局。拿到 b64 后调用 worker 注入的 `onImageReady` 回调**立即转存 OSS
+> 并释放 base64 内存**，poll 返回 OSS key。注意行为约定：worker 崩溃/重启后进行中的同步请求
+> 结局随进程消亡，任务转 `submit_unknown` 等人工重试（**不自动重新计费**）。
+
+## 测试与验收
+
+- 单测 **69 个**（packages/server 25 / apps/api 17 / apps/worker 27）：`pnpm test`，node:test + tsx，**不依赖真实 DB/Redis/OSS/模型**（fake 依赖注入）。
+- `pnpm build` + `pnpm lint` + `pnpm typecheck` 必须零错误。
+- 集成验证用 Mock Provider：`.env` 设 `ENABLE_MOCK_PROVIDER=true`，provider 替换为 mock，不发起真实计费请求。
+- 旧 `scripts/test-prompt-text.mjs` 保留可用（prompt 提取纯函数单测）。
+
+## 新旧切换（从 Next 单工程升级）
+
+1. **停旧版 Next 服务**：旧内存队列随之消失，不存在双执行方；进行中的同步图片请求被中断（对应任务后续按 submit_unknown 处理）。
+2. `pnpm migrate:env` 生成 `.env`（旧 JSON 配置自动带入，**Redis 等新增项需手工补填**）；`pnpm db:migrate`（幂等，存量库无副作用）。
+3. 启动新 api + worker + web。worker 恢复逻辑自动接管：queued/running 视频任务补作业续跑；running 图片任务标记 `submit_unknown` 等人工重试。
+4. 历史数据库行、OSS key、资产归属规则（含历史扁平文件仅 admin 可删）全部兼容，无需数据迁移。
 
 ## 已知限制
 
-- 单进程内存 worker：任务终态在库中，但轮询循环在单进程内；多实例部署需把 worker 外置（或加分布式锁）
-- running 任务兜底：超 30 分钟未完成或连续 20 次轮询失败自动置 failed（释放并发槽）
-- gpt-image-2-vip 是同步长请求（30s~2min+，fetch 超时 5 分钟）：生成完成即落 OSS（b64 不驻留内存）；但**服务重启会打断进行中的请求**，`recover()` 将 running 图片任务重新入队重提——任务不丢，但被中断的任务会**重新产生一次计费**
-- 21:9 比例为变通实现：UI/DB 记 21:9，submit 时转 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（见 `src/lib/providers/wan30.ts`），新增非官方比例照此办理
+- **真实供应商链路本轮未做真实验证**：Wan3.0 / LaoZhang 真实计费调用用 Mock Provider 验收，上线前需小流量真实验证
+- **行为变更**：同步图片请求被 worker 重启/崩溃中断后，任务转 `submit_unknown` 等人工重试（旧版是自动重新入队重提、会重新计费）；submit_unknown 不自动处理
+- running 视频任务兜底：超 30 分钟未完成或连续 20 次轮询失败自动置 failed（释放并发槽）
+- 21:9 比例为变通实现：UI/DB 记 21:9，submit 时转 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（见 `packages/server/src/providers/wan30.ts`），新增非官方比例照此办理
 - 会话 cookie 为自签 HMAC（无服务端会话表），签发后到期前无法单独吊销；改 SESSION_SECRET 可全部失效
-- 注册接口 `POST /api/auth/register` 默认关闭（`openRegister`，预留未暴露 UI）；登录限流为单进程内存实现（多实例部署不共享计数，需外置限流）
-- API 错误响应统一脱敏：catch 块 console.error 记原文，响应只给通用文案（不透出 OSS/MySQL 内部细节）
-- 素材签名预览 URL 1 小时过期，页面停留过久缩略图可能失效（刷新重签）
+- 注册接口 `POST /api/auth/register` 默认关闭（`OPEN_REGISTER`，预留未暴露 UI）
+- **登录限流 fail-closed**：Redis 不可用时登录接口返回 503（宁可短暂不可用，也不放开防爆破）
+- API 错误响应统一脱敏：500 级记日志原文，响应只给通用文案（不透出 OSS/MySQL/Redis 内部细节）
+- 素材签名预览 URL 1 小时过期，页面停留过久缩略图可能失效（前端 ResignImg onError 自动重签一次兜底）
 - 资产列表 `max-keys=1000` 未分页
+- worker 优雅退出等待在途作业最长 60s（图片同步长请求），超时强退（中断任务按 stalled 判死转 submit_unknown）
 - 参考视频/音频「总时长 ≤15s」、图片尺寸/宽高比限制未做服务端预校验，不符合时由百炼在生成阶段报错并展示在卡片上

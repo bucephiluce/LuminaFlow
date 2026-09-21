@@ -1,0 +1,51 @@
+-- 0001_init.sql —— 初始结构（与原 scripts/migrate.mjs 的三张表一致，IF NOT EXISTS 幂等）
+-- 存量库（已跑过旧 migrate.mjs）执行本文件无任何副作用。
+
+CREATE TABLE IF NOT EXISTS users (
+  id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+  username VARCHAR(64) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NULL,
+  nickname VARCHAR(64) NOT NULL DEFAULT '',
+  avatar_url VARCHAR(512) NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS conversations (
+  id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+  user_id BIGINT UNSIGNED NOT NULL,
+  title VARCHAR(255) NOT NULL DEFAULT '新对话',
+  cover_url VARCHAR(512) NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_user_updated (user_id, updated_at),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS generation_records (
+  id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+  conversation_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NOT NULL,
+  creation_type VARCHAR(32) NOT NULL DEFAULT 'video',
+  provider VARCHAR(32) NOT NULL DEFAULT 'wan30',
+  mode VARCHAR(16) NOT NULL,
+  prompt MEDIUMTEXT NULL,
+  media JSON NULL,
+  model VARCHAR(64) NOT NULL,
+  ratio VARCHAR(16) NOT NULL,
+  resolution VARCHAR(8) NOT NULL,
+  duration INT NOT NULL,
+  audio TINYINT(1) NOT NULL DEFAULT 1,
+  prompt_extend TINYINT(1) NOT NULL DEFAULT 0,
+  watermark TINYINT(1) NOT NULL DEFAULT 0,
+  seed INT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'queued',
+  provider_task_id VARCHAR(64) NULL,
+  video_path VARCHAR(512) NULL,
+  error VARCHAR(1024) NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_conv_created (conversation_id, created_at),
+  INDEX idx_status (status),
+  FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

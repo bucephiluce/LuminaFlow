@@ -1,7 +1,7 @@
 // 前后端共享的类型定义（不依赖 Node API，可在客户端组件中导入）
 
-/** 本地任务状态 */
-export type TaskStatus = "queued" | "running" | "succeeded" | "failed";
+/** 本地任务状态（submit_unknown：提交结果未知/待人工处理，可能已计费，禁止自动重试） */
+export type TaskStatus = "queued" | "running" | "succeeded" | "failed" | "submit_unknown";
 
 /** 创作类型（generation_records.creation_type） */
 export type CreationType = "video" | "image";

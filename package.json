@@ -8,15 +8,19 @@
   },
   "scripts": {
     "dev": "node scripts/dev.mjs",
+    "dev:redis": "node scripts/dev-redis.mjs",
     "build": "pnpm -r build",
-    "lint": "eslint .",
+    "lint": "eslint . && pnpm --filter @luminaflow/web lint",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r --if-present test",
     "db:migrate": "node scripts/db-migrate.mjs",
     "migrate:env": "node scripts/migrate-env.mjs"
   },
   "devDependencies": {
+    "dotenv": "17.4.2",
     "eslint": "^9",
-    "typescript": "^5.9.3"
+    "mysql2": "3.24.4",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "8.70.0"
   }
 }

@@ -1,5 +1,5 @@
 // extractPromptText 纯函数断言测试（最小 DOM 桩，无依赖）
-import { extractPromptText } from "../src/lib/promptText.ts";
+import { extractPromptText } from "../apps/web/src/lib/promptText.ts";
 
 const text = (t) => ({ nodeType: 3, textContent: t });
 const el = (tag, children = [], dataset) => ({

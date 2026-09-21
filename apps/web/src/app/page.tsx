@@ -138,6 +138,7 @@ const STATUS_TEXT: Record<GenerationTask["status"], string> = {
   running: "生成中",
   succeeded: "成功",
   failed: "失败",
+  submit_unknown: "结果未知",
 };
 
 /** 生成耗时格式化：42s / 5min19s / 1h2min3s */
@@ -236,7 +237,7 @@ function StatusBadge({ status }: { status: GenerationTask["status"] }) {
   const color =
     status === "succeeded"
       ? "bg-success-soft text-success"
-      : status === "failed"
+      : status === "failed" || status === "submit_unknown"
         ? "bg-danger-soft text-danger"
         : "bg-accent-soft text-accent";
   return (
@@ -403,12 +404,14 @@ function TaskCard({
   signMap,
   onDelete,
   onReEdit,
+  onRetry,
   onPlay,
 }: {
   task: GenerationTask;
   signMap: Record<string, string>; // 素材 key → 签名预览 URL（Home 层批量重签）
   onDelete: (id: string) => void;
   onReEdit: (task: GenerationTask) => void;
+  onRetry: (id: string) => void;
   onPlay: (task: GenerationTask) => void;
 }) {
   const p = task.params;
@@ -539,7 +542,7 @@ function TaskCard({
               className="h-full w-full object-contain bg-black"
             />
           )
-        ) : task.status === "failed" ? (
+        ) : task.status === "failed" || task.status === "submit_unknown" ? (
           <div className="flex flex-col items-center gap-2 p-4 text-center">
             <WarningIcon width={24} height={24} className="text-danger" />
             <span className="text-sm text-danger break-all">
@@ -558,12 +561,24 @@ function TaskCard({
 
       {/* 底部操作行：左 重新编辑 / 右 下载+删除 */}
       <div className="flex items-center justify-between px-3 py-2">
-        {(task.status === "succeeded" || task.status === "failed") && (
+        {(task.status === "succeeded" ||
+          task.status === "failed" ||
+          task.status === "submit_unknown") && (
           <button
             onClick={() => onReEdit(task)}
             className={`${pillCls} text-xs`}
           >
             重新编辑
+          </button>
+        )}
+        {/* 失败/结果未知可人工重试（会重新发起一次计费请求，后端置 queued 重新派发） */}
+        {(task.status === "failed" || task.status === "submit_unknown") && (
+          <button
+            onClick={() => onRetry(task.id)}
+            title="重新提交该任务（会重新计费）"
+            className={`${pillCls} text-xs`}
+          >
+            重试
           </button>
         )}
         <StatusBadge status={task.status} />
@@ -1951,6 +1966,18 @@ export default function Home() {
     await refresh();
   }
 
+  /** 人工重试失败/结果未知的任务（后端置 queued 重新派发，会重新计费） */
+  async function handleRetry(id: string) {
+    const res = await fetch(`/api/generations/${id}/retry`, { method: "POST" });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      showToast(data.error ?? "重试失败");
+      return;
+    }
+    showToast("已重新提交");
+    await refresh();
+  }
+
   /** 清空 prompt（编辑器 DOM + state），素材芯片与参数不动 */
   function clearPrompt() {
     if (editorRef.current) editorRef.current.innerHTML = "";
@@ -3111,6 +3138,7 @@ export default function Home() {
                   signMap={signMap}
                   onDelete={handleDelete}
                   onReEdit={(task) => void handleReEdit(task)}
+                  onRetry={(id) => void handleRetry(id)}
                   onPlay={(task) => {
                     // 打开详情弹窗前暂停页面上所有视频，只让弹窗里的播放
                     document.querySelectorAll("video").forEach((v) => v.pause());

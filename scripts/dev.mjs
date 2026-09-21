@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// 开发环境一键启动：按数组顺序拉起各子进程，任一退出则全部退出。
-// 后续阶段在此数组中追加 api / worker。
+// 开发环境一键启动：按数组顺序拉起 api / worker / web，任一退出则全部退出。
+// 各进程独立管理自己的连接与优雅退出（见 apps/api、apps/worker 的 main.ts）。
 import { spawn } from "node:child_process";
 
 const processes = [
+  { name: "api", cmd: "pnpm --filter @luminaflow/api dev" },
+  { name: "worker", cmd: "pnpm --filter @luminaflow/worker dev" },
   { name: "web", cmd: "pnpm --filter @luminaflow/web dev" },
 ];
 
