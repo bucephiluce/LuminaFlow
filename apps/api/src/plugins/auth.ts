@@ -6,6 +6,8 @@
 // 1. Origin 防护：变更类请求（非 GET/HEAD/OPTIONS）若带 Origin 头且其 host 与请求
 //    Host 不一致 → 403。会话 cookie 是 SameSite=Lax（跨站 POST 本就不会带 cookie），
 //    这里是对 Lax 之外的补充（如旧浏览器/非浏览器客户端伪造跨站调用）。
+//    经反向代理（Next.js rewrite 等）时 Host 会被改写成上游地址，代理会带上
+//    x-forwarded-host 记录原始 Host，比较时优先取它，否则同源请求会被误拦。
 // 2. 会话解析：排除公开路径后，解析 lf_session → verifySession → getUserById，
 //    挂 request.currentUser；任一环节无效 → 401 {error:"未登录"}（同旧 getCurrentUser 语义）。
 
@@ -42,12 +44,17 @@ export function registerAuthHooks(app: FastifyInstance, deps: AppDeps): void {
     const origin = request.headers.origin;
     if (!origin) return; // 非浏览器客户端不带 Origin，由 SameSite=Lax + 会话校验兜底
     // 两边都过 URL 归一化再比较：URL 会省略默认端口（http:80/https:443），
-    // Host 头却可能带 ":80"，直接比字符串会把同源请求误判为跨站
+    // Host 头却可能带 ":80"，直接比字符串会把同源请求误判为跨站。
+    // 经代理时 Host 是上游地址，真实 Host 在 x-forwarded-host（多值取第一个）
+    const fwd = request.headers["x-forwarded-host"];
+    const hostHeader =
+      (Array.isArray(fwd) ? fwd[0] : fwd)?.split(",")[0]?.trim() ||
+      request.headers.host;
     let originHost: string;
     let requestHost: string;
     try {
       originHost = new URL(origin).host;
-      requestHost = new URL(`http://${request.headers.host}`).host;
+      requestHost = new URL(`http://${hostHeader}`).host;
     } catch {
       return reply.code(403).send({ error: "非法的请求来源" });
     }

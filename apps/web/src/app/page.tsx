@@ -1208,15 +1208,21 @@ export default function Home() {
 
   /** 新建对话并切换 */
   async function createConversation() {
-    const res = await fetch("/api/conversations", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    const data = await res.json();
-    if (res.ok) {
+    try {
+      const res = await fetch("/api/conversations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error ?? "新建对话失败");
+        return;
+      }
       await refreshConversations();
       setCurrentConvId(data.conversation.id);
+    } catch {
+      showToast("网络异常，新建对话失败");
     }
   }
 

@@ -89,6 +89,43 @@ test("Origin 与 Host 一致时放行（无 cookie 走到鉴权 401 而非 403�
   await app.close();
 });
 
+test("经反向代理：Host 被改写为上游地址时按 x-forwarded-host 比较，同源放行", async () => {
+  const app = await buildApp(makeDeps());
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/conversations",
+    headers: {
+      // 模拟 Next.js rewrite 代理后的请求：Host 已是 API 上游地址，
+      // 浏览器原始 Host 由 x-forwarded-host 携带
+      host: "127.0.0.1:3001",
+      "x-forwarded-host": "localhost:3000",
+      origin: "http://localhost:3000",
+      "content-type": "application/json",
+    },
+    payload: {},
+  });
+  // 同源应放行（走到鉴权 401），不能被 403 误拦
+  assert.equal(res.statusCode, 401);
+  await app.close();
+});
+
+test("经反向代理：Origin 与 x-forwarded-host 不一致仍 403", async () => {
+  const app = await buildApp(makeDeps());
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/conversations",
+    headers: {
+      host: "127.0.0.1:3001",
+      "x-forwarded-host": "localhost:3000",
+      origin: "https://evil.example.com",
+      "content-type": "application/json",
+    },
+    payload: {},
+  });
+  assert.equal(res.statusCode, 403);
+  await app.close();
+});
+
 test("GET 请求不受 Origin 防护限制", async () => {
   const app = await buildApp(makeDeps());
   const res = await app.inject({

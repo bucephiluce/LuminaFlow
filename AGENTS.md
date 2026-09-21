@@ -42,6 +42,7 @@
 14. **Fastify 对空 JSON body 默认 400**：`apps/api/src/app.ts` 已自定义 content type parser 容忍空 body（对齐旧 Next 行为——retry/logout 等无负载 POST 不报 400），别改回默认 parser。
 15. **图片任务中断行为变更**：旧版「重启自动重提（重新计费）」已改为「`submit_unknown` 人工重试」——同步长请求发出后无法确认远端是否已受理（上游不支持幂等键），自动重提可能重复计费。写相关文档/文案/代码时用新语义。
 16. **经 web 代理访问 `/api/health` 会被 middleware 401**（无 cookie 时）：监控/探活应直连 API :3001 或带 cookie；worker 健康检查是独立的 :3002 `/health`。
+17. **Origin 防护必须认 `x-forwarded-host`**：Next rewrite 代理会把 `Host` 改写成上游地址（`127.0.0.1:3001`），原始 Host 在 `x-forwarded-host`——若直接拿 `Host` 与浏览器 `Origin` 比较，同源请求会全部 403（真实踩过：登录后一切变更类操作静默失败）。`apps/api/src/plugins/auth.ts` 已按 `x-forwarded-host` 优先比较。注意 `localhost` 与 `127.0.0.1` 是不同源，本地验证时访问地址与 Origin 要统一用 `localhost`。
 
 ## UI 规范
 
