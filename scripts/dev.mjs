@@ -1,7 +1,14 @@
 #!/usr/bin/env node
 // 开发环境一键启动：按数组顺序拉起 api / worker / web，任一退出则全部退出。
 // 各进程独立管理自己的连接与优雅退出（见 apps/api、apps/worker 的 main.ts）。
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+
+// Windows 控制台默认 GBK 代码页，日志里的 UTF-8 中文会渲染成乱码；
+// 启动前把当前控制台切到 UTF-8（chcp 作用于整个控制台会话，对后续子进程生效）。
+// 直接 pnpm dev 或未走 .bat 启动时也能生效（.bat 里的 chcp 是双保险）
+if (process.platform === "win32") {
+  spawnSync("chcp.com", ["65001"], { stdio: "ignore" });
+}
 
 const processes = [
   { name: "api", cmd: "pnpm --filter @luminaflow/api dev" },
