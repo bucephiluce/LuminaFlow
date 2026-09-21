@@ -9,7 +9,7 @@
 - 业务：AI 视频/图片生成工作台。视频接入阿里云百炼 Wan3.0（DashScope 异步任务 API）；图片接入 LaoZhang gpt-image 系列（gpt-image-2-vip / gpt-image-2.5-web / gpt-image-2.5-flare-vip / gpt-image-2.5-sunburst-vip，OpenAI images 协议，同步长请求，接口一致仅模型名不同，默认 gpt-image-2-vip；2.5 的 -vip 渠道上游容量不足暂不可用，老张公告恢复后可调回默认）；MySQL（RDS）做持久层；素材与生成产物存自有 OSS；Redis 做队列/在途信号量/登录限流。
 - 端口：web 3000 / api 3001 / worker 健康检查 3002。浏览器只访问 web，经 rewrites 同源代理到 api。
 - 启动：`pnpm dev`（三进程一键拉起）；验收：`pnpm build` + `pnpm lint` + `pnpm typecheck` + `pnpm test` 必须零错误。
-- 配置**只有环境变量**（进程 env > 根 `.env`），加载在 `packages/server/src/config.ts`。旧 `luminaflow.config.json` 已废弃（保留为本地备份不再被读取）。
+- 配置**只有环境变量**（进程 env > 根 `.env`），加载在 `packages/server/src/config.ts`。旧 `luminaflow.config.json` 体系已随迁移完成一并删除。
 - 登录账号：`admin` / `luminaflow`（`pnpm db:migrate` 种入）。
 
 ## 工作约定
@@ -80,8 +80,7 @@
 
 ## 配置体系（重点）
 
-- **唯一配置来源：环境变量**。进程 env > 仓库根 `.env`（dotenv 不覆盖已存在变量）；生产由部署平台直接注入。`.env.example` 是模板（入库，只有占位符 + 中文说明）；`.env` 真实配置（gitignore）。
-- 旧 `luminaflow.config.json` 已由 `pnpm migrate:env` 迁移（脚本不覆盖已有 .env——已存在时拒绝写入，`--force` 先备份 `.env.bak-<时间戳>`；控制台只打印变量名不打印值），旧文件保留为本地备份、运行时不再读取。
+- **唯一配置来源：环境变量**。进程 env > 仓库根 `.env`（dotenv 不覆盖已存在变量）；生产由部署平台直接注入。`.env.example` 是模板（入库，只有占位符 + 中文说明）；`.env` 真实配置（gitignore）。旧 `luminaflow.config.json` 体系已完成迁移并删除。
 - 加载在 `packages/server/src/config.ts`：从本文件目录向上找 `pnpm-workspace.yaml` 定位仓库根（**不依赖 cwd**，api/worker/脚本启动目录可不同），`LUMINAFLOW_ENV_FILE` 可覆盖 .env 路径；`getConfig()` 缓存 + 启动校验，缺失项**只报变量名不打印值**（防密钥进日志）。
 - 服务端密钥（DB/Redis/OSS/模型/SESSION_SECRET）一律无 `NEXT_PUBLIC_` 前缀；web 不需要任何浏览器可见配置（同源代理，rewrites 目标取 `API_INTERNAL_URL`）。
 - **Redis 要求**：`maxmemory-policy noeviction`（禁止淘汰队列键，否则任务会丢）、建议 AOF；所有业务键带 `REDIS_KEY_PREFIX`（默认 `luminaflow`）命名空间前缀，BullMQ prefix 同前缀。
@@ -104,9 +103,8 @@
 
 - `scripts/db-migrate.mjs`：版本化迁移 + 种子 admin（幂等）。
 - `scripts/dev.mjs`：一键拉起 api/worker/web 三进程，任一退出全部退出（Windows 下 pnpm 是 .cmd，spawn 必须走 shell）。
-- `scripts/migrate-env.mjs`：旧 JSON 配置 → .env（一次性，不覆盖已有 .env，不打印敏感值）。
-- `scripts/migrate.mjs`、`scripts/migrate-videos-to-oss.mjs`、`scripts/randomize-generated-names.mjs`、`scripts/rescue-failed-videos.mjs`：一次性历史脚本，**已执行完毕**，仅留档勿重复跑。
 - `scripts/test-prompt-text.mjs`：prompt 提取纯函数单测（路径已改 `apps/web/src/lib/promptText.ts`）。
+- 一次性历史脚本（旧 migrate.mjs / migrate-videos-to-oss / randomize-generated-names / rescue-failed-videos / migrate-env）已随旧配置体系一并删除，需要时从 git 历史（f2c6a05 之前）找回。
 
 <!-- BEGIN:nextjs-agent-rules -->
 

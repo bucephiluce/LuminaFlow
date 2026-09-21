@@ -12,8 +12,7 @@
     "lint": "eslint . && pnpm --filter @luminaflow/web lint",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r --if-present test",
-    "db:migrate": "node scripts/db-migrate.mjs",
-    "migrate:env": "node scripts/migrate-env.mjs"
+    "db:migrate": "node scripts/db-migrate.mjs"
   },
   "devDependencies": {
     "dotenv": "17.4.2",

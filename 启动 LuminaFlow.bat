@@ -15,7 +15,7 @@ if not exist node_modules (
 
 if not exist .env (
     echo 未找到 .env 配置文件！
-    echo 请先复制 .env.example 为 .env 并填写真实配置（或运行 pnpm migrate:env 从旧 JSON 配置迁移）。
+    echo 请先复制 .env.example 为 .env 并填写真实配置。
     pause
     exit /b 1
 )

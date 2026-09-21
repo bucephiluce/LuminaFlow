@@ -60,7 +60,6 @@ cp .env.example .env   # .env.example 入库（占位符 + 中文说明）；.en
 ```
 
 - 加载逻辑在 `packages/server/src/config.ts`：从本文件向上找 `pnpm-workspace.yaml` 定位仓库根（不依赖 cwd），`LUMINAFLOW_ENV_FILE` 可覆盖 .env 路径；启动校验缺失项**只报变量名、不打印值**。
-- 旧 `luminaflow.config.json` 已由 `pnpm migrate:env` 迁移到 .env（脚本不覆盖已有 .env、不打印敏感值），旧文件保留为本地备份、运行时不再读取。
 - 服务端密钥（DB/Redis/OSS/模型/SESSION_SECRET）一律无 `NEXT_PUBLIC_` 前缀；web 不需要任何浏览器可见配置（同源代理）。
 
 | 变量 | 说明 | 默认值 |
@@ -113,7 +112,6 @@ pnpm --filter @luminaflow/web start    # 需先 build；rewrites 目标取 API_I
 | `pnpm dev` | 开发三进程（scripts/dev.mjs） |
 | `pnpm build` / `pnpm lint` / `pnpm typecheck` / `pnpm test` | 构建 / 静态检查 / 类型检查 / 单测（验收须全绿） |
 | `pnpm db:migrate` | 版本化数据库迁移（幂等） |
-| `pnpm migrate:env` | 旧 luminaflow.config.json → .env 迁移（一次性） |
 
 ## 任务调度（BullMQ + 事务发件箱）
 
@@ -305,14 +303,10 @@ packages/
 scripts/
 ├── db-migrate.mjs                  # 版本化迁移（_migrations 表，幂等）+ 种子 admin
 ├── migrations/                     # 0001_init.sql / 0002_refactor.sql
-├── dev.mjs                       # 开发三进程一键启动
-├── migrate-env.mjs                 # 旧 luminaflow.config.json → .env（一次性，不覆盖已有 .env）
-├── test-prompt-text.mjs            # promptText 单测（路径已改 apps/web）
-└── migrate.mjs / migrate-videos-to-oss.mjs / randomize-generated-names.mjs / rescue-failed-videos.mjs
-                                    # 一次性历史脚本，已执行完毕，仅留档勿重复跑
+├── dev.mjs                         # 开发三进程一键启动
+└── test-prompt-text.mjs            # promptText 单测（路径已改 apps/web）
 .env.example                        # 环境变量模板（入库）
 .env                                # 真实配置（gitignore）
-luminaflow.config.json              # 旧配置，已迁移，保留为本地备份不再被读取
 ```
 
 ## 如何新增一个 provider（接生图 / 其他视频模型）
@@ -336,7 +330,7 @@ luminaflow.config.json              # 旧配置，已迁移，保留为本地备
 ## 新旧切换（从 Next 单工程升级）
 
 1. **停旧版 Next 服务**：旧内存队列随之消失，不存在双执行方；进行中的同步图片请求被中断（对应任务后续按 submit_unknown 处理）。
-2. `pnpm migrate:env` 生成 `.env`（旧 JSON 配置自动带入，**Redis 等新增项需手工补填**）；`pnpm db:migrate`（幂等，存量库无副作用）。
+2. 按 `.env.example` 准备 `.env`（旧 JSON 配置项一一对应，**Redis 等新增项需手工补填**）；`pnpm db:migrate`（幂等，存量库无副作用）。
 3. 启动新 api + worker + web。worker 恢复逻辑自动接管：queued/running 视频任务补作业续跑；running 图片任务标记 `submit_unknown` 等人工重试。
 4. 历史数据库行、OSS key、资产归属规则（含历史扁平文件仅 admin 可删）全部兼容，无需数据迁移。
 
