@@ -85,8 +85,7 @@
 - 加载在 `packages/server/src/config.ts`：从本文件目录向上找 `pnpm-workspace.yaml` 定位仓库根（**不依赖 cwd**，api/worker/脚本启动目录可不同），`LUMINAFLOW_ENV_FILE` 可覆盖 .env 路径；`getConfig()` 缓存 + 启动校验，缺失项**只报变量名不打印值**（防密钥进日志）。
 - 服务端密钥（DB/Redis/OSS/模型/SESSION_SECRET）一律无 `NEXT_PUBLIC_` 前缀；web 不需要任何浏览器可见配置（同源代理，rewrites 目标取 `API_INTERNAL_URL`）。
 - **Redis 要求**：`maxmemory-policy noeviction`（禁止淘汰队列键，否则任务会丢）、建议 AOF；所有业务键带 `REDIS_KEY_PREFIX`（默认 `luminaflow`）命名空间前缀，BullMQ prefix 同前缀。
-- 本地 Redis：`pnpm dev:redis`（`.local-redis/` 下的 Windows 原生 Redis，没有则按脚本提示 Docker）。生产不需要该脚本。
-- 注：用户提供的阿里云 Redis（r-bp1dd17ffec4f724...）是 **VPC 内网端点，开发机不可达**，生产部署到同 VPC 时直接用；`.env` 里有注释占位。
+- 当前用阿里云 Redis **公网端点**（`r-...pd.redis.rds.aliyuncs.com`）开发/生产直连。运维注意：① `maxmemory-policy` 需在**阿里云控制台**改 noeviction（`CONFIG SET` 返回 OK 但被代理吞掉不生效）；② 实例版本 5.0.14，BullMQ 建议 ≥6.2（冒烟实测功能正常，建议控制台升级）。
 
 ## 数据库与迁移
 
@@ -105,7 +104,6 @@
 
 - `scripts/db-migrate.mjs`：版本化迁移 + 种子 admin（幂等）。
 - `scripts/dev.mjs`：一键拉起 api/worker/web 三进程，任一退出全部退出（Windows 下 pnpm 是 .cmd，spawn 必须走 shell）。
-- `scripts/dev-redis.mjs`：本地 Redis 启动助手。
 - `scripts/migrate-env.mjs`：旧 JSON 配置 → .env（一次性，不覆盖已有 .env，不打印敏感值）。
 - `scripts/migrate.mjs`、`scripts/migrate-videos-to-oss.mjs`、`scripts/randomize-generated-names.mjs`、`scripts/rescue-failed-videos.mjs`：一次性历史脚本，**已执行完毕**，仅留档勿重复跑。
 - `scripts/test-prompt-text.mjs`：prompt 提取纯函数单测（路径已改 `apps/web/src/lib/promptText.ts`）。

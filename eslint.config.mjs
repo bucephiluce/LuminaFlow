@@ -8,7 +8,6 @@ const eslintConfig = defineConfig([
     "**/node_modules/**",
     "**/.next/**",
     "**/dist/**",
-    ".local-redis/**",
     "apps/web/**",
   ]),
   {

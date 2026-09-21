@@ -46,4 +46,3 @@ next-env.d.ts
 
 # 真实资源配置（不入库）
 /luminaflow.config.json
-.local-redis/

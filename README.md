@@ -81,7 +81,7 @@ cp .env.example .env   # .env.example 入库（占位符 + 中文说明）；.en
 
 **Redis 要求**：`maxmemory-policy noeviction`（禁止淘汰队列键，否则任务会丢）；建议开启 AOF 持久化（降低崩溃丢任务窗口）。
 
-> 注：生产用阿里云 Redis 是 VPC 内网端点（开发机不可达），.env 里有注释占位；生产部署到同 VPC 时直接填内网端点即可。
+> 注：当前使用阿里云 Redis 公网端点（`r-...pd.redis.rds.aliyuncs.com`）开发/生产直连。两个运维注意：① 该实例**控制台参数里把 maxmemory-policy 改为 noeviction**——实测 `CONFIG SET` 返回 OK 但不生效（代理吞掉），当前是 volatile-lru（BullMQ 键无 TTL 不在淘汰范围，限流键有 TTL 可能被淘汰，影响仅限流计数）；② 实例版本 Redis 5.0.14，BullMQ 官方建议 ≥6.2（实测入队/延迟/消费/去重均正常，控制台可升级小版本）。
 
 ## 启动方式
 
@@ -89,10 +89,7 @@ cp .env.example .env   # .env.example 入库（占位符 + 中文说明）；.en
 
 ```bash
 pnpm install
-pnpm dev:redis        # 本地 Redis（另开终端常驻；.local-redis/ 的 Windows 原生 Redis，
-                      # 没有则按脚本提示用 Docker：docker run -d -p 6379:6379 redis:7 \
-                      #   redis-server --requirepass localdev --maxmemory-policy noeviction --appendonly yes）
-cp .env.example .env  # 首次：填写真实配置
+cp .env.example .env  # 首次：填写真实配置（含 Redis 连接；当前用阿里云公网实例）
 pnpm db:migrate       # 首次：建库建表 + 版本化迁移 + 种子 admin
 pnpm dev              # 一键拉起 api(:3001) + worker(:3002 健康检查) + web(:3000)，任一退出全部退出
 ```
@@ -114,7 +111,6 @@ pnpm --filter @luminaflow/web start    # 需先 build；rewrites 目标取 API_I
 | 命令 | 说明 |
 | --- | --- |
 | `pnpm dev` | 开发三进程（scripts/dev.mjs） |
-| `pnpm dev:redis` | 启动本地 Redis |
 | `pnpm build` / `pnpm lint` / `pnpm typecheck` / `pnpm test` | 构建 / 静态检查 / 类型检查 / 单测（验收须全绿） |
 | `pnpm db:migrate` | 版本化数据库迁移（幂等） |
 | `pnpm migrate:env` | 旧 luminaflow.config.json → .env 迁移（一次性） |
@@ -309,7 +305,7 @@ packages/
 scripts/
 ├── db-migrate.mjs                  # 版本化迁移（_migrations 表，幂等）+ 种子 admin
 ├── migrations/                     # 0001_init.sql / 0002_refactor.sql
-├── dev.mjs / dev-redis.mjs         # 开发三进程 / 本地 Redis 启动
+├── dev.mjs                       # 开发三进程一键启动
 ├── migrate-env.mjs                 # 旧 luminaflow.config.json → .env（一次性，不覆盖已有 .env）
 ├── test-prompt-text.mjs            # promptText 单测（路径已改 apps/web）
 └── migrate.mjs / migrate-videos-to-oss.mjs / randomize-generated-names.mjs / rescue-failed-videos.mjs
