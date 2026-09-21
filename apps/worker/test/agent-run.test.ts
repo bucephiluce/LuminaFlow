@@ -239,7 +239,10 @@ test("锁抢不到：确认会话仍 active 后延迟重投（DelayedError）", 
 
 test("文本回复路径：assistant 消息落库（kind=text + token_usage），锁释放", async () => {
   const h = makeHarness();
-  const { job } = fakeJob({ sessionId: SESSION_ID, triggerMessageId: 1 });
+  const { job } = fakeJob({
+    sessionId: SESSION_ID,
+    triggerMessageId: h.store.messages.at(-1)!.id,
+  });
   await createAgentRunProcessor(h.deps)(job);
   assert.equal(h.store.appended.length, 1);
   const msg = h.store.appended[0];
@@ -265,7 +268,10 @@ test("propose_script 路径：draft 落 context + stage=script_review + proposal
       };
     },
   });
-  const { job } = fakeJob({ sessionId: SESSION_ID, triggerMessageId: 1 });
+  const { job } = fakeJob({
+    sessionId: SESSION_ID,
+    triggerMessageId: h.store.messages.at(-1)!.id,
+  });
   await createAgentRunProcessor(h.deps)(job);
 
   assert.deepEqual(h.store.session.context.draft, {
@@ -365,7 +371,10 @@ test("LLM 异常（首次）：抛给 BullMQ 重试 + 锁释放，会话不挂�
       throw new Error("LLM 超时");
     },
   });
-  const { job } = fakeJob({ sessionId: SESSION_ID, triggerMessageId: 1 }, 0);
+  const { job } = fakeJob(
+    { sessionId: SESSION_ID, triggerMessageId: h.store.messages.at(-1)!.id },
+    0
+  );
   await assert.rejects(() => createAgentRunProcessor(h.deps)(job), /LLM 超时/);
   assert.equal(h.store.session.status, "active");
   assert.deepEqual(h.releases, [SESSION_ID]);
@@ -377,7 +386,10 @@ test("LLM 异常（attempts 用尽）：会话挂起 + error 消息 + 不再抛�
       throw new Error("LLM 超时");
     },
   });
-  const { job } = fakeJob({ sessionId: SESSION_ID, triggerMessageId: 1 }, 2); // 第 3 次
+  const { job } = fakeJob(
+    { sessionId: SESSION_ID, triggerMessageId: h.store.messages.at(-1)!.id },
+    2 // 第 3 次
+  );
   await createAgentRunProcessor(h.deps)(job);
   assert.equal(h.store.session.status, "failed");
   assert.equal(h.store.session.error, "Agent 执行失败，请新建会话重试"); // 脱敏文案
@@ -403,4 +415,192 @@ test("压缩触发：context 超限时先 summarize 再装配（保留近 10 条
   assert.ok(texts.some((t) => t.includes("压缩后的摘要")));
   assert.ok(!texts.some((t) => t.includes("消息1\n") || t === "消息1"));
   assert.ok(texts.some((t) => t === "消息15")); // 近 10 条原文保留
+});
+
+test("过期 trigger：存在更新的 user/assistant 消息时 job 变 no-op（防乱序重复提案）", async () => {
+  // msg1 的 job 延迟重排期间，msg2 的 job 已执行完（产出 assistant msg3）
+  const msgs = [
+    makeMsg({ id: 1, content: "第一条" }),
+    makeMsg({ id: 2, content: "第二条" }),
+    makeMsg({ id: 3, role: "assistant", content: "第二条已处理" }),
+  ];
+  let runLoopCalled = false;
+  let mergeCalled = false;
+  const h = makeHarness({
+    messages: msgs,
+    runLoop: async () => {
+      runLoopCalled = true;
+      return defaultLoopResult;
+    },
+  });
+  h.deps.mergeContext = async () => {
+    mergeCalled = true;
+  };
+  // trigger=msg1（已被 msg3 覆盖）
+  const { job } = fakeJob({ sessionId: SESSION_ID, triggerMessageId: 1 });
+  await createAgentRunProcessor(h.deps)(job);
+
+  assert.equal(runLoopCalled, false); // 不跑 LLM
+  assert.equal(mergeCalled, false); // 不做确认迁移
+  assert.equal(h.store.appended.length, 0); // 不写任何消息
+  assert.equal(h.store.session.status, "active"); // 不挂起
+  assert.deepEqual(h.releases, [SESSION_ID]); // 锁正常释放
+});
+
+test("过期判定不误伤：tool 行与 trigger 自身的消息不触发 no-op", async () => {
+  const msgs = [
+    makeMsg({ id: 1, content: "需求" }),
+    makeMsg({ id: 2, role: "tool", content: "工具留痕行" }), // tool 行不算「更新消息」
+  ];
+  const h = makeHarness({ messages: msgs });
+  const { job } = fakeJob({ sessionId: SESSION_ID, triggerMessageId: 2 });
+  await createAgentRunProcessor(h.deps)(job);
+  // 正常走文本回复路径
+  assert.equal(h.store.appended.at(-1)!.kind, "text");
+});
+
+test("模型输出特殊 token 垃圾：清洗后落库，全垃圾时用兜底文案", async () => {
+  const h = makeHarness({
+    runLoop: async () => ({
+      ...defaultLoopResult,
+      finalText: "<｜begin▁of▁sentence｜>##煤",
+    }),
+  });
+  const { job } = fakeJob({
+    sessionId: SESSION_ID,
+    triggerMessageId: h.store.messages.at(-1)!.id,
+  });
+  await createAgentRunProcessor(h.deps)(job);
+  assert.equal(h.store.appended.at(-1)!.content, "##煤"); // 垃圾 token 被剥掉
+
+  const h2 = makeHarness({
+    runLoop: async () => ({
+      ...defaultLoopResult,
+      finalText: "<|im_start|>```",
+    }),
+  });
+  const { job: job2 } = fakeJob({
+    sessionId: SESSION_ID,
+    triggerMessageId: h2.store.messages.at(-1)!.id,
+  });
+  await createAgentRunProcessor(h2.deps)(job2);
+  assert.equal(
+    h2.store.appended.at(-1)!.content,
+    "（本次没有产出有效内容，请再说一次或换个说法）" // 清洗后为空 → 兜底文案
+  );
+});
+
+test("确认轮纠偏：首次纯文本 → 纠偏后第二次调 propose_video_plan → 推进 video_review，usage 累加", async () => {
+  const trigger = makeMsg({
+    id: 88,
+    content: "确认选定资产",
+    payload: {
+      action: "select_assets",
+      selectedAssetKeys: ["assets/generated/images/7/a.png"],
+    },
+  });
+  let loopCalls = 0;
+  const h = makeHarness({
+    session: makeSession({ stage: "asset_select" }),
+    messages: [makeMsg({ id: 1 }), trigger],
+    runLoop: async ({ tools }) => {
+      loopCalls++;
+      if (loopCalls === 1) {
+        // 翻车现场：只用 markdown 描述视频计划，没调工具
+        return {
+          finalText: "视频计划如下：| 分镜 | 提示词 |……已提交。",
+          toolCalls: [],
+          usage: { promptTokens: 10, completionTokens: 5 },
+          iterations: 1,
+        };
+      }
+      const t = tools.find((x) => x.name === "propose_video_plan")!;
+      const output = (await t.invoke({
+        items: [
+          {
+            key: "scene-1",
+            prompt: "猫在跑",
+            referenceAssetKeys: ["assets/generated/images/7/a.png"],
+          },
+        ],
+      })) as string;
+      return {
+        finalText: "视频计划已提交",
+        toolCalls: [{ name: "propose_video_plan", input: {}, output }],
+        usage: { promptTokens: 20, completionTokens: 8 },
+        iterations: 1,
+      };
+    },
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, triggerMessageId: 88 });
+  await createAgentRunProcessor(h.deps)(job);
+
+  assert.equal(loopCalls, 2); // 纠偏重试恰好一次
+  assert.equal(h.store.session.stage, "video_review");
+  const msg = h.store.appended.at(-1)!;
+  assert.equal(msg.kind, "proposal");
+  assert.equal((msg.payload as { type: string }).type, "video_plan");
+  assert.deepEqual(msg.tokenUsage, { promptTokens: 30, completionTokens: 13 }); // 两轮累加
+  // draft 落 context 待用户确认（propose 工具的确定性结果）
+  assert.equal(
+    (h.store.session.context.draft as { type: string }).type,
+    "video_plan"
+  );
+});
+
+test("确认轮纠偏两次都没调工具 → text 消息附「请回复『继续』重试」，stage 不动、不挂起", async () => {
+  const trigger = makeMsg({
+    id: 88,
+    payload: { action: "confirm_script" },
+  });
+  let loopCalls = 0;
+  const h = makeHarness({
+    session: makeSession({
+      stage: "script_review",
+      context: {
+        draft: { type: "script", data: { scenes: [{ no: 1, title: "t", description: "d" }] } },
+      },
+    }),
+    messages: [makeMsg({ id: 1 }), trigger],
+    runLoop: async () => {
+      loopCalls++;
+      return {
+        finalText: "资产提示词如下：……",
+        toolCalls: [],
+        usage: { promptTokens: 1, completionTokens: 1 },
+        iterations: 1,
+      };
+    },
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, triggerMessageId: 88 });
+  await createAgentRunProcessor(h.deps)(job);
+
+  assert.equal(loopCalls, 2);
+  const msg = h.store.appended.at(-1)!;
+  assert.equal(msg.kind, "text");
+  assert.match(msg.content, /请回复「继续」重试/);
+  assert.equal(h.store.session.stage, "script_review"); // stage 不动
+  assert.equal(h.store.session.status, "active"); // 不挂起
+});
+
+test("普通消息轮纯文本：不触发纠偏重试（runLoop 只调一次）", async () => {
+  let loopCalls = 0;
+  const h = makeHarness({
+    runLoop: async () => {
+      loopCalls++;
+      return {
+        finalText: "随便聊聊",
+        toolCalls: [],
+        usage: { promptTokens: 1, completionTokens: 1 },
+        iterations: 1,
+      };
+    },
+  });
+  const { job } = fakeJob({
+    sessionId: SESSION_ID,
+    triggerMessageId: h.store.messages.at(-1)!.id,
+  });
+  await createAgentRunProcessor(h.deps)(job);
+  assert.equal(loopCalls, 1);
+  assert.equal(h.store.appended.at(-1)!.kind, "text");
 });

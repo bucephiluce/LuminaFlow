@@ -417,10 +417,24 @@ export async function recordAgentToolCall(
     error?: string | null;
   }
 ): Promise<void> {
-  const toJson = (v: unknown): string | null =>
-    v === undefined
-      ? null
-      : (typeof v === "string" ? v : JSON.stringify(v)).slice(0, 4096);
+  // output 列是 JSON 类型：字符串原样插入会被 MySQL 拒（ERROR 3140，如 propose 工具返回的
+  // 纯中文文案不是合法 JSON——生产实测留痕全丢）。字符串先 try parse：已是 JSON 原文且
+  // 不超 4KB 则保留；否则按纯文本处理（stringify 包成 JSON 字符串，截断在 stringify 前做，
+  // 保证截断后仍是合法 JSON）。对象/数组一律 stringify（超长同样退化为纯文本截断）。
+  const toJson = (v: unknown): string | null => {
+    if (v === undefined) return null;
+    if (typeof v === "string") {
+      try {
+        JSON.parse(v);
+        if (v.length <= 4096) return v; // 已是合法 JSON 且不超长，原样保留
+      } catch {
+        // 非 JSON 纯文本，走下方统一截断打包
+      }
+      return JSON.stringify(v.slice(0, 4096));
+    }
+    const s = JSON.stringify(v);
+    return s.length <= 4096 ? s : JSON.stringify(s.slice(0, 4096));
+  };
   await db.query(
     `INSERT INTO agent_tool_calls (session_id, message_id, tool, input, output, status, error, finished_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, NOW())`,

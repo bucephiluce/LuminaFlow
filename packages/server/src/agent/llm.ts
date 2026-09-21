@@ -42,6 +42,19 @@ export function shouldCompress(totalTokens: number, config: AppConfig): boolean 
   return totalTokens > config.agent.contextMaxTokens;
 }
 
+/**
+ * 清洗模型输出文本：剥掉 `<｜...｜>` / `<|...|>` 特殊 token（deepseek 偶发输出
+ * `<｜begin▁of▁sentence｜>##煤` 这类垃圾）与残余反引号栅栏碎片，trim。
+ * 清洗后可能为空串——调用方需给兜底文案，不要把垃圾/空文本原样落库。
+ */
+export function sanitizeAgentText(text: string): string {
+  return text
+    .replace(/<｜[^｜]*｜>/g, "") // 全角特殊 token（<｜begin▁of▁sentence｜> 等）
+    .replace(/<\|[^|]*\|>/g, "") // 半角特殊 token（<|im_start|> 等）
+    .replace(/`{2,}/g, "") // 残余反引号栅栏碎片（``` 等）
+    .trim();
+}
+
 /** 提取 BaseMessage 的文本内容（多模态块只取 text 块） */
 export function messageContentToText(content: BaseMessage["content"]): string {
   if (typeof content === "string") return content;

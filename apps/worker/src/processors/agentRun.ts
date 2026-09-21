@@ -16,7 +16,7 @@
 // 重复执行：重试时上一轮已成功的工具副作用会留在 context/记录里，收尾按库中状态推进）。
 // attempts 用尽：挂起会话（脱敏文案）+ error 消息，等用户新建会话。
 
-import { SystemMessage, type BaseMessage } from "@langchain/core/messages";
+import { SystemMessage, AIMessage, HumanMessage, type BaseMessage } from "@langchain/core/messages";
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import type {
   AgentConfirmBody,
@@ -28,7 +28,7 @@ import type {
   AgentMessageRecord,
   AgentSessionInternal,
 } from "@luminaflow/server";
-import { buildAgentContext } from "@luminaflow/server";
+import { buildAgentContext, sanitizeAgentText } from "@luminaflow/server";
 import {
   AGENT_RUN_MAX_ATTEMPTS,
   errMsg,
@@ -130,6 +130,24 @@ const DRAFT_REVIEW_STAGE: Record<string, AgentStage> = {
   video_plan: "video_review",
 };
 
+/**
+ * 确认轮的「期望结果」（function-calling 模型常见翻车：只用 markdown 描述却说"已提交"，
+ * 没发起 tool call——确认轮必须按此校验并纠偏，否则 stage 永久卡住）。
+ * draftType：应产生的新 draft 类型；taskTool：应成功执行的建任务工具；toolName：纠偏提示里的工具名。
+ */
+const CONFIRM_EXPECT: Record<
+  AgentConfirmBody["action"],
+  { draftType?: string; taskTool?: string; toolName: string }
+> = {
+  confirm_script: { draftType: "asset_prompts", toolName: "propose_asset_prompts" },
+  select_assets: { draftType: "video_plan", toolName: "propose_video_plan" },
+  confirm_asset_prompts: {
+    taskTool: "create_image_tasks",
+    toolName: "create_image_tasks",
+  },
+  confirm_video: { taskTool: "create_video_tasks", toolName: "create_video_tasks" },
+};
+
 /** 从 trigger 消息 payload 提取确认动作（无则 null） */
 function extractAction(payload: unknown): AgentConfirmBody["action"] | null {
   const action = (payload as { action?: unknown } | null)?.action;
@@ -182,6 +200,21 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
           : Promise.resolve(null),
       ]);
       const trigger = messages.find((m) => m.id === triggerMessageId) ?? null;
+
+      // ── stale 检查（必须在最前，先于确认迁移/装配/LLM 循环）：存在比 trigger 更新的
+      // user/assistant 消息，说明历史已被更新的 run 覆盖（msg1 的 job 延迟重排期间
+      // msg2 的 job 已执行完并产出回复）。本 job 直接完成——不写消息、不做确认迁移，
+      // 防过期 trigger 乱序执行导致重复提案/上下文错乱 ──
+      if (
+        messages.some(
+          (m) =>
+            m.id > triggerMessageId &&
+            (m.role === "user" || m.role === "assistant")
+        )
+      ) {
+        log.info("[agent.run] 存在更新的消息，过期 trigger 丢弃（no-op）");
+        return;
+      }
 
       // ── 确认动作：先做确定性的 context 迁移（在装配前做，产物摘要能及时进 system） ──
       let confirmHint: string | null = null;
@@ -271,9 +304,60 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
           ? (session.modelPrefs.videoModel as GenerationParams["model"])
           : deps.defaultVideoModel,
       });
-      const result = await deps.runLoop({ messages: llmMessages, tools });
+      const result0 = await deps.runLoop({ messages: llmMessages, tools });
+
+      // ── 确认轮纠偏重试（说而不做的翻车模式：模型只用文字描述却没调工具） ──
+      // 仅确认轮（action 非空且前置迁移成功，confirmHint 非空）启用；普通消息轮不重试。
+      let result = result0;
+      let expectationUnmet = false;
+      /** 期望达成判定：draft 类查 context、建任务类查 toolCalls 里的成功输出 */
+      const expectationMet = async (
+        expect: (typeof CONFIRM_EXPECT)[AgentConfirmBody["action"]],
+        r: AgentLoopResult
+      ): Promise<boolean> => {
+        if (expect.taskTool) {
+          return r.toolCalls.some(
+            (c) => c.name === expect.taskTool && parseRecordIds(c.output)
+          );
+        }
+        const cur = await deps.getSession(sessionId);
+        const d = cur?.context.draft as { type?: string } | null | undefined;
+        return d?.type === expect.draftType;
+      };
+      if (confirmHint && action) {
+        const expect = CONFIRM_EXPECT[action];
+        if (!(await expectationMet(expect, result0))) {
+          // 纠偏一次：原上下文 + 模型刚才的自述 + 明确点名工具的纠偏指令
+          const retryMessages = [...llmMessages];
+          const said = sanitizeAgentText(result0.finalText);
+          if (said) retryMessages.push(new AIMessage(said));
+          retryMessages.push(
+            new HumanMessage(
+              `你刚才没有调用所需工具。请不要只用文字描述，直接调用 ${expect.toolName} 完成提交。`
+            )
+          );
+          log.warn({ action }, "[agent.run] 确认轮未调用期望工具，纠偏重试一次");
+          const second = await deps.runLoop({ messages: retryMessages, tools });
+          // 合并两次循环：toolCalls 拼接（收尾判断对合并结果做）、usage 累加
+          result = {
+            finalText: second.finalText,
+            toolCalls: [...result0.toolCalls, ...second.toolCalls],
+            usage: {
+              promptTokens:
+                result0.usage.promptTokens + second.usage.promptTokens,
+              completionTokens:
+                result0.usage.completionTokens + second.usage.completionTokens,
+            },
+            iterations: result0.iterations + second.iterations,
+          };
+          expectationUnmet = !(await expectationMet(expect, result));
+        }
+      }
 
       // ── 确定性收尾（按工具明细 + context 变化推进，不信任 LLM 文本） ──
+      // finalText 统一过 sanitize：模型偶发输出 `<｜begin▁of▁sentence｜>##煤` 类特殊 token
+      // 垃圾，原样落库会污染会话；清洗后为空用兜底文案
+      const finalText = sanitizeAgentText(result.finalText);
       const usage = {
         promptTokens: result.usage.promptTokens,
         completionTokens: result.usage.completionTokens,
@@ -295,7 +379,7 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
           role: "assistant",
           kind: "proposal",
           content:
-            result.finalText ||
+            finalText ||
             `已生成提案（${Array.isArray(items) ? items.length : 0} 项），请确认`,
           payload: { type: newDraft.type, ...(newDraft.data ?? {}) },
           tokenUsage: usage,
@@ -339,12 +423,17 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
         return;
       }
 
-      // 无提案无任务：普通文本回复
+      // 无提案无任务：普通文本回复（确认轮纠偏后仍未达成 → 附重试提示，stage 不动、不挂起，
+      // 用户再说一句即可触发新 run）
+      const fallback =
+        finalText || "（本次没有产出有效内容，请再说一次或换个说法）";
       await deps.appendMessage({
         sessionId,
         role: "assistant",
         kind: "text",
-        content: result.finalText || "（没有可回复的内容）",
+        content: expectationUnmet
+          ? `${fallback}\n（未能生成下一步内容，请回复「继续」重试）`
+          : fallback,
         tokenUsage: usage,
       });
     } catch (err) {

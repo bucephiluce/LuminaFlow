@@ -368,6 +368,10 @@ async function main(): Promise<void> {
 
   const agentProgressDeps: AgentProgressDeps = {
     getSession: (id) => getAgentSession(db, id),
+    getRecord: async (id) => {
+      const t = await getTaskById(db, id);
+      return t ? { creationType: t.creationType } : null;
+    },
     listTasks: (id) => listSessionTasks(db, id),
     transitionStage: (id, from, to) => transitionSessionStage(db, id, from, to),
     markDone: (id) => markSessionDone(db, id),

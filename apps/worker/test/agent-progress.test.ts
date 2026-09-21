@@ -54,6 +54,7 @@ function makeDeps(over: Partial<AgentProgressDeps> = {}) {
   const failSession = spy<[number, string], Promise<void>>(async () => {});
   const deps: AgentProgressDeps = {
     getSession: async () => makeSession(),
+    getRecord: async () => ({ creationType: "image" }), // 默认图片记录；video 用例覆盖
     listTasks: async () => [sessionTask()],
     transitionStage: transitionStage.fn,
     markDone: markDone.fn,
@@ -108,6 +109,7 @@ test("image 全失败 → 会话挂起 + error 消息", async () => {
 test("video 有成功 → delivered + markDone + 交付消息（videoKeys）", async () => {
   const { deps, appended, transitionStage, markDone } = makeDeps({
     getSession: async () => makeSession({ stage: "video_generating" }),
+    getRecord: async () => ({ creationType: "video" }),
     listTasks: async () => [
       sessionTask({
         id: "1",
@@ -131,6 +133,7 @@ test("video 有成功 → delivered + markDone + 交付消息（videoKeys）", a
 test("video 全失败 → 会话挂起", async () => {
   const { deps, failSession, markDone } = makeDeps({
     getSession: async () => makeSession({ stage: "video_generating" }),
+    getRecord: async () => ({ creationType: "video" }),
     listTasks: async () => [
       sessionTask({ id: "1", creationType: "video", status: "failed" }),
     ],
@@ -178,10 +181,65 @@ test("会话非 active → 忽略（不查任务）", async () => {
 test("条件迁移判输（并发终态事件）→ 不写重复消息", async () => {
   const { deps, appended, markDone } = makeDeps({
     getSession: async () => makeSession({ stage: "video_generating" }),
+    getRecord: async () => ({ creationType: "video" }),
     transitionStage: async () => false, // 另一个事件已推进
   });
   const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 1 });
   await createAgentProgressProcessor(deps)(job);
   assert.equal(markDone.calls.length, 0);
   assert.equal(appended.length, 0);
+});
+
+test("竞态：record 图片 + stage 仍是 asset_prompts_review → 延迟重排且 rc 递增", async () => {
+  const { deps, appended, transitionStage } = makeDeps({
+    getSession: async () => makeSession({ stage: "asset_prompts_review" }),
+  });
+  const { job, state } = fakeJob({ sessionId: SESSION_ID, recordId: 1 });
+  const { DelayedError } = await import("bullmq");
+  await assert.rejects(
+    () => createAgentProgressProcessor(deps)(job),
+    (err) => err instanceof DelayedError
+  );
+  assert.ok(state.delayedTo !== null); // moveToDelayed 已调用
+  assert.deepEqual(state.updated, { sessionId: SESSION_ID, recordId: 1, rc: 1 });
+  assert.equal(transitionStage.calls.length, 0); // 不推进
+  assert.equal(appended.length, 0); // 不写消息
+});
+
+test("竞态：rc 超限（>12）→ 忽略不重排（agent.run 收尾异常，留 warn 待查）", async () => {
+  const { deps, appended, transitionStage } = makeDeps({
+    getSession: async () => makeSession({ stage: "asset_prompts_review" }),
+  });
+  const { job, state } = fakeJob({ sessionId: SESSION_ID, recordId: 1, rc: 12 });
+  await createAgentProgressProcessor(deps)(job); // 第 13 次：不抛 DelayedError
+  assert.equal(state.delayedTo, null);
+  assert.equal(transitionStage.calls.length, 0);
+  assert.equal(appended.length, 0);
+});
+
+test("video 对应关系：record 视频 + stage video_review → 延迟重排（不落成图片分支）", async () => {
+  const { deps, transitionStage } = makeDeps({
+    getSession: async () => makeSession({ stage: "video_review" }),
+    getRecord: async () => ({ creationType: "video" }),
+  });
+  const { job, state } = fakeJob({ sessionId: SESSION_ID, recordId: 9 });
+  const { DelayedError } = await import("bullmq");
+  await assert.rejects(
+    () => createAgentProgressProcessor(deps)(job),
+    (err) => err instanceof DelayedError
+  );
+  assert.deepEqual(state.updated, { sessionId: SESSION_ID, recordId: 9, rc: 1 });
+  assert.equal(transitionStage.calls.length, 0);
+});
+
+test("生成记录不存在 → 忽略（不查任务不推进）", async () => {
+  let listCalled = false;
+  const { deps, transitionStage } = makeDeps({
+    getRecord: async () => null,
+    listTasks: async () => ((listCalled = true), []),
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 404 });
+  await createAgentProgressProcessor(deps)(job);
+  assert.equal(listCalled, false);
+  assert.equal(transitionStage.calls.length, 0);
 });

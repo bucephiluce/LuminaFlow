@@ -34,6 +34,12 @@ export interface ComposerSnapshot {
   firstFrame: ComposerChip | null;
   lastFrame: ComposerChip | null;
   currentConvId: number | null;
+  /** Agent 模式状态（可选，旧快照无这些字段） */
+  agentSkillSlug?: string | null; // 选中的技能（仅 slug 快照，名称重新拉列表还原）
+  agentSkillName?: string | null;
+  agentImageModel?: string | null; // 生图偏好（null=自动）
+  agentVideoModel?: string | null; // 生视频偏好（null=自动）
+  currentAgentSessionId?: number | null;
 }
 
 /**

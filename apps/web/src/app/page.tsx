@@ -15,6 +15,13 @@ import type {
   UploadKind,
 } from "@/lib/types";
 import { extractPromptText } from "@/lib/promptText";
+import { IMAGE_MODELS, MODELS, modelLabelOf } from "@/lib/models";
+import type { AgentSession, AgentSkill } from "@/lib/agentTypes";
+import AgentPanel from "@/components/agent/AgentPanel";
+import AgentComposer, {
+  type AgentSendInput,
+} from "@/components/agent/AgentComposer";
+import type { AgentPrefs } from "@/components/agent/PreferencePanel";
 import LazyVideo from "@/components/LazyVideo";
 import {
   composerStore,
@@ -24,6 +31,7 @@ import {
 import {
   ArrowUpIcon,
   AudioIcon,
+  BotIcon,
   CloseIcon,
   CollapseIcon,
   DocIcon,
@@ -53,28 +61,12 @@ const RATIOS: { value: string; label: string }[] = [
   { value: "3:4", label: "3:4" },
   { value: "9:16", label: "9:16" },
 ];
-// 创作类型
+// 创作类型（agent 为 Agent 短剧制作模式：主区域与 composer 整体切换）
 const CREATION_TYPES = [
   { value: "video", label: "视频生成" },
   { value: "image", label: "图片生成" },
+  { value: "agent", label: "Agent 模式" },
 ] as const;
-const MODELS = [
-  { value: "wan3.0-video", label: "Wan3.0-Video", desc: "标准版" },
-  { value: "wan3.0-video-prime", label: "Wan3.0-Video-Prime", desc: "高速版" },
-] as const;
-// 图片生成模型（LaoZhang gpt-image 系列，接口一致仅模型名不同；首个为默认。
-// 2.5 的 -vip 渠道上游容量不足暂不可用——老张公告，恢复后摘掉标注即可）
-const IMAGE_MODELS = [
-  { value: "gpt-image-2-vip", label: "GPT Image 2 VIP", desc: "默认" },
-  { value: "gpt-image-2.5-web", label: "GPT Image 2.5 Web", desc: "Web 线路" },
-  { value: "gpt-image-2.5-flare-vip", label: "GPT Image 2.5 Flare", desc: "上游暂不可用" },
-  { value: "gpt-image-2.5-sunburst-vip", label: "GPT Image 2.5 Sunburst", desc: "上游暂不可用" },
-] as const;
-const ALL_MODELS = [...MODELS, ...IMAGE_MODELS];
-/** 模型展示名（卡片/详情共用，两类型模型表合并查） */
-function modelLabelOf(value: string): string {
-  return ALL_MODELS.find((m) => m.value === value)?.label ?? value;
-}
 const IMAGE_QUALITIES = ["low", "medium", "high"] as const;
 // 图片生成分辨率表（10 比例 × 3 档；gpt-image 系列实测接受任意 WxH，不限文档列表）
 const IMAGE_RESOLUTION_ROWS: { ratio: string; tiers: [string, string, string] }[] = [
@@ -928,6 +920,8 @@ export default function Home() {
     snap?.imageQuality ?? "high"
   );
   const isImage = creationType === "image";
+  // Agent 模式：主区域换 AgentPanel、composer 换 AgentComposer（视频/图片参数区整体隐藏）
+  const isAgent = creationType === "agent";
 
   // 历史卡片素材缩略图的签名 URL 表（key → url）：Home 层一次批量重签，透传给各卡片，
   // 替代原来每卡各自 POST /api/assets/sign（signUrl 服务端带缓存，重复签名无副作用）
@@ -1066,6 +1060,35 @@ export default function Home() {
   );
   const [convPanelOpen, setConvPanelOpen] = useState(true);
 
+  // Agent 模式状态（会话列表并入左侧「最近」；skill/偏好/当前会话快照进 composerStore）
+  const [agentSessions, setAgentSessions] = useState<AgentSession[]>([]);
+  const [currentAgentSessionId, setCurrentAgentSessionId] = useState<
+    number | null
+  >(snap?.currentAgentSessionId ?? null);
+  const [agentSkill, setAgentSkill] = useState<AgentSkill | null>(
+    snap?.agentSkillSlug
+      ? {
+          slug: snap.agentSkillSlug,
+          name: snap.agentSkillName ?? snap.agentSkillSlug,
+          description: "",
+        }
+      : null
+  );
+  const [agentPrefs, setAgentPrefs] = useState<AgentPrefs>({
+    imageModel: snap?.agentImageModel ?? null,
+    videoModel: snap?.agentVideoModel ?? null,
+  });
+  // AgentComposer → AgentPanel 的发送桥（Panel mount 时注册 send 方法）
+  const agentSendRef = useRef<
+    ((input: AgentSendInput) => Promise<boolean>) | null
+  >(null);
+  const registerAgentSend = useCallback(
+    (fn: ((input: AgentSendInput) => Promise<boolean>) | null) => {
+      agentSendRef.current = fn;
+    },
+    []
+  );
+
   // 请求序号：切换对话后丢弃迟到的旧响应，避免旧对话数据覆盖新对话
   const refreshSeq = useRef(0);
   // 进入页面/切换对话后，首次数据到位即滚动到底部（最新记录在最底部）
@@ -1121,10 +1144,25 @@ export default function Home() {
     }
   }, []);
 
+  /** 拉取 Agent 会话列表（左侧「最近」与普通对话合并展示） */
+  const refreshAgentSessions = useCallback(async () => {
+    try {
+      const res = await fetch("/api/agent/sessions", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      setAgentSessions((data.sessions as AgentSession[]) ?? []);
+    } catch {
+      // 静默
+    }
+  }, []);
+
   useEffect(() => {
-    const t = setTimeout(() => void refreshConversations(), 0); // 首次加载对话
+    const t = setTimeout(() => {
+      void refreshConversations(); // 首次加载对话
+      void refreshAgentSessions(); // 首次加载 Agent 会话（并入「最近」）
+    }, 0);
     return () => clearTimeout(t);
-  }, [refreshConversations]);
+  }, [refreshConversations, refreshAgentSessions]);
 
   // 弹层打开时，点击页面任意弹层外区域即关闭（弹层与触发按钮均在 data-pop 容器内）
   useEffect(() => {
@@ -1725,6 +1763,11 @@ export default function Home() {
       firstFrame,
       lastFrame,
       currentConvId,
+      agentSkillSlug: agentSkill?.slug ?? null,
+      agentSkillName: agentSkill?.name ?? null,
+      agentImageModel: agentPrefs.imageModel,
+      agentVideoModel: agentPrefs.videoModel,
+      currentAgentSessionId,
     };
   }, [
     mode,
@@ -1746,6 +1789,9 @@ export default function Home() {
     firstFrame,
     lastFrame,
     currentConvId,
+    agentSkill,
+    agentPrefs,
+    currentAgentSessionId,
   ]);
 
   /** 把引用药丸插入编辑器；若由键入 @ 触发则替换掉该 @，光标落在药丸右侧 */
@@ -2098,14 +2144,17 @@ export default function Home() {
   const currentModel = modelOptions.find((m) => m.value === model) ?? modelOptions[0];
   const currentMode = MODES.find((m) => m.value === mode)!;
 
-  /** 切换创作类型：联动默认模型；图片类型素材走参考图（reference 芯片区） */
+  /** 切换创作类型：联动默认模型；图片类型素材走参考图（reference 芯片区）；
+   *  Agent 模式不动视频/图片参数（切回时原样恢复） */
   function switchCreationType(next: string) {
     if (next === creationType) {
       setOpenPop(null);
       return;
     }
     setCreationType(next);
-    if (next === "image") {
+    if (next === "agent") {
+      // 参数区在 Agent 模式整体隐藏，无需联动
+    } else if (next === "image") {
       setModel("gpt-image-2-vip");
       setMode("reference");
       setFirstFrame(null);
@@ -2119,6 +2168,24 @@ export default function Home() {
   }
   const currentRatioLabel =
     RATIOS.find((r) => r.value === ratio)?.label ?? ratio;
+
+  /** 左侧「最近」合并列表：普通对话 + Agent 会话，按 updatedAt 倒序 */
+  const recentItems = [
+    ...conversations.map((c) => ({
+      kind: "conv" as const,
+      id: c.id,
+      title: c.title,
+      coverUrl: c.coverUrl,
+      updatedAt: c.updatedAt,
+    })),
+    ...agentSessions.map((s) => ({
+      kind: "agent" as const,
+      id: s.id,
+      title: s.title,
+      coverUrl: null,
+      updatedAt: s.updatedAt,
+    })),
+  ].sort((a, b) => b.updatedAt - a.updatedAt);
 
   /** 上传菜单单项 */
   function MenuItem({
@@ -2260,33 +2327,68 @@ export default function Home() {
           </button>
           <div className="flex-1 overflow-y-auto px-2 pb-2">
             <p className="px-2 py-1 text-[11px] font-medium uppercase tracking-wider text-faint">最近</p>
-            {conversations.map((c) => (
+            {recentItems.map((item) =>
+              item.kind === "agent" ? (
+                /* Agent 会话：机器人图标占位 + Agent 徽标；点击切 Agent 模式并加载（MVP 不提供删除） */
+                <div
+                  key={`a${item.id}`}
+                  onClick={() => {
+                    setCreationType("agent");
+                    setCurrentAgentSessionId(item.id);
+                  }}
+                  className={`group mb-1 flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 transition ${
+                    isAgent && currentAgentSessionId === item.id
+                      ? "bg-accent-soft"
+                      : "hover:bg-paper"
+                  }`}
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-paper text-faint">
+                    <BotIcon width={16} height={16} />
+                  </span>
+                  <span
+                    className={`flex-1 truncate text-sm ${
+                      isAgent && currentAgentSessionId === item.id
+                        ? "font-medium text-ink"
+                        : "text-muted"
+                    }`}
+                  >
+                    {item.title}
+                  </span>
+                  <span className="shrink-0 rounded bg-accent-soft px-1 py-0.5 text-[10px] font-medium text-accent">
+                    Agent
+                  </span>
+                </div>
+              ) : (
               <div
-                key={c.id}
-                onClick={() => setCurrentConvId(c.id)}
+                key={`c${item.id}`}
+                onClick={() => {
+                  // 从 Agent 会话切回普通对话时回到视频模式（原视频/图片选择不可考，取默认）
+                  if (isAgent) setCreationType("video");
+                  setCurrentConvId(item.id);
+                }}
                 className={`group mb-1 flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 transition ${
-                  currentConvId === c.id
+                  currentConvId === item.id && !isAgent
                     ? "bg-accent-soft"
                     : "hover:bg-paper"
                 }`}
               >
                 {/* 封面：视频用 video 抓首帧；无封面或加载失败显示默认图 */}
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-paper text-sm">
-                  <CoverThumb url={c.coverUrl} />
+                  <CoverThumb url={item.coverUrl} />
                 </span>
                 <span
                   className={`flex-1 truncate text-sm ${
-                    currentConvId === c.id
+                    currentConvId === item.id && !isAgent
                       ? "font-medium text-ink"
                       : "text-muted"
                   }`}
                 >
-                  {c.title}
+                  {item.title}
                 </span>
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
-                    void deleteConversation(c.id);
+                    void deleteConversation(item.id);
                   }}
                   title="删除对话"
                   className="hidden shrink-0 text-faint transition hover:text-danger group-hover:block"
@@ -2294,7 +2396,8 @@ export default function Home() {
                   <CloseIcon width={12} height={12} />
                 </button>
               </div>
-            ))}
+              )
+            )}
           </div>
         </aside>
       ) : (
@@ -2349,6 +2452,20 @@ export default function Home() {
         {/* composer 大圆角卡片（光谱渐变描边光晕） */}
         <div className="pointer-events-auto rounded-[28px] spectrum-border p-[1.5px] shadow-[0_8px_40px_-12px_rgba(124,99,242,0.25)] transition-shadow duration-200 focus-within:shadow-[0_10px_48px_-8px_rgba(124,99,242,0.5)]">
           <div className="rounded-[27px] bg-surface p-4">
+            {isAgent ? (
+              /* Agent 模式：消息输入 + 技能/偏好/图片附件（发送经 agentSendRef 桥到 AgentPanel） */
+              <AgentComposer
+                skill={agentSkill}
+                onSkillChange={setAgentSkill}
+                prefs={agentPrefs}
+                onPrefsChange={setAgentPrefs}
+                onSend={(input) =>
+                  agentSendRef.current?.(input) ?? Promise.resolve(false)
+                }
+                onToast={showToast}
+              />
+            ) : (
+            <>
             {/* 素材区：全能模式双 tab 芯片 + 已上传素材；图片生成仅参考图（≤5 张） */}
             {(mode === "reference" || isImage) && (
               <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -2638,7 +2755,9 @@ export default function Home() {
                   }
                   className={toolBtn}
                 >
-                  {isImage ? (
+                  {isAgent ? (
+                    <BotIcon width={14} height={14} />
+                  ) : isImage ? (
                     <ImageIcon width={14} height={14} />
                   ) : (
                     <VideoIcon width={14} height={14} />
@@ -2654,7 +2773,9 @@ export default function Home() {
                         onClick={() => switchCreationType(c.value)}
                         className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-muted hover:bg-paper"
                       >
-                        {c.value === "image" ? (
+                        {c.value === "agent" ? (
+                          <BotIcon width={14} height={14} />
+                        ) : c.value === "image" ? (
                           <ImageIcon width={14} height={14} />
                         ) : (
                           <VideoIcon width={14} height={14} />
@@ -3117,12 +3238,27 @@ export default function Home() {
             {submitError && (
               <p className="mt-2 text-sm text-danger">{submitError}</p>
             )}
+            </>
+            )}
           </div>
         </div>
         </div>
       </div>
 
-      {/* 生成历史（底部留白约 340px，避免被固定 composer 遮挡） */}
+      {/* Agent 模式：主区域切换为 Agent 会话面板；否则为生成历史 */}
+      {isAgent ? (
+        <AgentPanel
+          key={currentAgentSessionId ?? "none"}
+          sessionId={currentAgentSessionId}
+          skill={agentSkill}
+          onToast={showToast}
+          onSessionCreated={(id) => setCurrentAgentSessionId(id)}
+          onSessionsChanged={() => void refreshAgentSessions()}
+          onNewSession={() => setCurrentAgentSessionId(null)}
+          registerSend={registerAgentSend}
+        />
+      ) : (
+      /* 生成历史（底部留白约 340px，避免被固定 composer 遮挡） */
       <main className="mx-auto w-full max-w-5xl px-6 pb-[340px]">
         <div className="mt-10">
           <h2 className="mb-4 text-sm font-semibold text-muted">
@@ -3156,6 +3292,7 @@ export default function Home() {
           )}
         </div>
       </main>
+      )}
 
       {/* 添加网页链接弹层 */}
       {openPop === "link" && (

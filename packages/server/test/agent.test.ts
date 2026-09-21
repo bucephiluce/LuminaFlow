@@ -15,6 +15,7 @@ import {
 } from "../src/agent/skills";
 import {
   estimateTextTokens,
+  sanitizeAgentText,
   shouldCompress,
   summarizeMessages,
 } from "../src/agent/llm";
@@ -172,6 +173,19 @@ test("estimateTextTokens：中文按字计、英文按 4 字符计", () => {
 test("shouldCompress：超 contextMaxTokens 触发", () => {
   assert.equal(shouldCompress(8001, FAKE_CONFIG), true);
   assert.equal(shouldCompress(8000, FAKE_CONFIG), false);
+});
+
+test("sanitizeAgentText：剥特殊 token 与栅栏碎片，正常文本不受影响", () => {
+  // deepseek 偶发的特殊 token 垃圾（生产实测样本）
+  assert.equal(sanitizeAgentText("<｜begin▁of▁sentence｜>##煤"), "##煤");
+  // 半角特殊 token
+  assert.equal(sanitizeAgentText("<|im_start|>你好<|im_end|>"), "你好");
+  // 反引号栅栏碎片 + trim
+  assert.equal(sanitizeAgentText("  ```剧本如下```  "), "剧本如下");
+  // 全垃圾 → 空串（调用方给兜底文案）
+  assert.equal(sanitizeAgentText("<｜end▁of▁sentence｜>```"), "");
+  // 正常中英文/单个反引号不受影响
+  assert.equal(sanitizeAgentText("好的，剧本如下：`分镜一`"), "好的，剧本如下：`分镜一`");
 });
 
 test("summarizeMessages：旧摘要 + 待压缩消息拼入 prompt，返回新摘要", async () => {
@@ -366,7 +380,7 @@ test("mergeSessionContext：读出 → 浅合并 → 写回", async () => {
   assert.equal(update.args[1], 5);
 });
 
-test("recordAgentToolCall：成功/失败留痕，output ≤4KB 截断", async () => {
+test("recordAgentToolCall：成功/失败留痕，output 截断后仍是合法 JSON", async () => {
   const { db, calls } = makeFakeDb(() => ({}));
   await recordAgentToolCall(db, {
     sessionId: 3,
@@ -379,7 +393,9 @@ test("recordAgentToolCall：成功/失败留痕，output ≤4KB 截断", async (
   const args = insert.args as (string | number | null)[];
   assert.equal(args[0], 3);
   assert.equal(args[2], "create_image_tasks");
-  assert.equal((args[4] as string).length, 4096); // output 截断
+  // 超长纯文本：截断后包成 JSON 字符串（合法 JSON，MySQL JSON 列不拒）
+  const truncated = args[4] as string;
+  assert.equal(JSON.parse(truncated), "x".repeat(4096));
   assert.equal(args[5], "succeeded");
 
   await recordAgentToolCall(db, {
@@ -391,4 +407,39 @@ test("recordAgentToolCall：成功/失败留痕，output ≤4KB 截断", async (
   const failArgs = calls[1].args as (string | number | null)[];
   assert.equal(failArgs[5], "failed");
   assert.equal(failArgs[6], "越权");
+});
+
+test("recordAgentToolCall：三种 output 输入都写成合法 JSON（坑：纯中文文案曾致 3140 全丢）", async () => {
+  const { db, calls } = makeFakeDb(() => ({}));
+  // 纯中文文案（propose 工具返回值）：包成 JSON 字符串
+  await recordAgentToolCall(db, {
+    sessionId: 1,
+    tool: "propose_script",
+    output: "提案已生成并展示给用户，等待用户确认（确认前不要创建任何生成任务）",
+    status: "succeeded",
+  });
+  // 已是 JSON 的字符串（create_image_tasks 返回值）：原样保留
+  await recordAgentToolCall(db, {
+    sessionId: 1,
+    tool: "create_image_tasks",
+    output: '{"recordIds":[100,101]}',
+    status: "succeeded",
+  });
+  // 对象：stringify
+  await recordAgentToolCall(db, {
+    sessionId: 1,
+    tool: "list_skills",
+    output: { skills: [{ slug: "s1" }] },
+    status: "succeeded",
+  });
+  const outputs = calls.map((c) => (c.args as unknown[])[4] as string);
+  assert.equal(
+    JSON.parse(outputs[0]),
+    "提案已生成并展示给用户，等待用户确认（确认前不要创建任何生成任务）"
+  );
+  assert.equal(outputs[1], '{"recordIds":[100,101]}'); // 原样保留不二次转义
+  assert.deepEqual(JSON.parse(outputs[1]), { recordIds: [100, 101] });
+  assert.deepEqual(JSON.parse(outputs[2]), { skills: [{ slug: "s1" }] });
+  // 三个值都是合法 JSON
+  for (const o of outputs) JSON.parse(o);
 });

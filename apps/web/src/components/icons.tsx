@@ -172,6 +172,23 @@ export const ClockIcon = (p: P) => (
   </svg>
 );
 
+/** 机器人：Agent 模式标识/会话占位图 */
+export const BotIcon = (p: P) => (
+  <svg {...base(p)}>
+    <rect x="4.5" y="8" width="15" height="11" rx="2.5" />
+    <path d="M12 8V4.5M12 4.5h.01" />
+    <path d="M9 12.5v.3M15 12.5v.3M9.5 16h5" />
+  </svg>
+);
+
+/** 书本：技能（skill）入口 */
+export const BookIcon = (p: P) => (
+  <svg {...base(p)}>
+    <path d="M4.5 5.5A2 2 0 016.5 3.5H19.5v15H7a2.5 2.5 0 00-2.5 2.5V5.5z" />
+    <path d="M4.5 18.5A2.5 2.5 0 017 16h12.5" />
+  </svg>
+);
+
 /* ===== DOM API 场景用 SVG 字符串（contentEditable 药丸无法用 React 组件） ===== */
 
 const SVG_ATTRS =

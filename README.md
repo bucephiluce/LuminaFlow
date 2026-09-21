@@ -39,6 +39,7 @@ pnpm monorepo（pnpm@11.21.0 固定，Node >= 24，TypeScript strict），三个
 - 素材体系（自有阿里云 OSS，按用户隔离目录）：上传为**浏览器直连 OSS**（POST Policy 直传，文件流量不过服务器）：前端取 `/api/uploads/policy` 凭证后经签名 multipart POST 直传 bucket，完成后 `/api/uploads/complete` 登记；芯片带上传进度、可删除取消、并发上限 3（key 规则 `assets/<images|videos|audios|docs>/<userId>/<原名>-<yyyymmdd>-<随机8位>.<ext>`，前端按 policy 的 maxMB 预检大小）；预览签名 URL 1 小时、提交生成时现签 6 小时（签名结果带缓存 + 300s 窗口对齐，轮询期间与跨实例 URL 稳定）；可从资产库复用素材不重复上传；任务记录的 media 只存 OSS key；生成产物上传 `assets/generated/<videos|images>/<userId>/`，DB 只存 key、响应层现签 6 小时签名 URL
 - 资产库页（/assets）：类型 tab + 排序，按日期分组，缩略图/首帧/图标卡，悬停删除，点击预览；图片/视频 tab 同列上传素材与生成产物（产物带「生成」徽标）；列表按用户过滤；**单资产下载**（卡片角落按钮，走签名 URL 直连）与**多选打包下载**（多选模式勾选，跨 tab 保留选择，≤50 个走 `/api/assets/download-zip` 流式 zip）
 - composer：固定视口底部（渐变衬底），工具栏含创作类型/模型/模式/比例+分辨率+数量+时长组合控件/@ 引用/⚙ 高级参数（含声音开关）
+- **短剧制作 Agent**（创作类型第三项「Agent 模式」）：对话式多轮工作流——选 skill（可选）→ 对话补齐需求 → 剧本确认 → 资产提示词确认 → 批量生图 → 选定资产 → 视频计划确认 → 批量生视频 → 交付。LLM 用阿里云百炼 **deepseek-v4.1-flash**（OpenAI 兼容协议，多模态图文输入；`AGENT_LLM_MODEL` 可换，key 复用 `DASHSCOPE_API_KEY`），function calling 驱动 9 个工具（读资产/技能/建生图生视频任务/查任务状态/三类结构化提案），每次调用留痕 `agent_tool_calls`。会话状态机 8 态（collecting → script_review → asset_prompts_review → image_generating → asset_select → video_review → video_generating → delivered），存 MySQL `agent_sessions`；**结构化确认（剧本/提示词/选资产/视频计划）由 worker 做确定性迁移，不信任 LLM 文本**。支持消息带图片附件（多模态上下文）、会话级模型偏好（自动/指定生图生视频模型）、超长上下文记忆压缩（滚动摘要）；Agent 会话并入左侧「最近」列表；**skill 体系**：平台级提示词包存 OSS `skills/<slug>/SKILL.md`（frontmatter `name`/`description` + 正文工作流程），生成页「技能」弹层选择/搜索，admin 可页面上传（单 SKILL.md 或整个目录），也可直接 OSS 控制台上传
 - 历史卡片：MP4 懒加载播放（进入视口才挂载 src、离开自动暂停，省 OSS 流量）、参数徽标、状态实时更新、失败错误展示、删除、悬停下载；**failed / submit_unknown 任务带「重试」按钮**（`POST /api/generations/:id/retry`，会重新计费）
 - 服务端任务调度：**BullMQ + Redis 是唯一调度入口**（旧的 globalThis 内存队列已删除）。任务持久化在 MySQL `generation_records` 表；创建走**事务发件箱**（generation_records + outbox_events 同事务），worker 发件箱派发器入队消费；**并发两层限流**：worker 本地 concurrency（视频 5 / 图片 10）+ Redis 信号量做供应商侧全局在途上限（视频 10 / 图片 50，多 worker 实例共享）；成功后立即把产物转存自有 OSS（`assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png>`，图片拿到 b64 立即落盘、不驻留内存）；**worker 重启自动恢复**：视频 queued/running 任务补作业续跑，图片 running 任务标记 `submit_unknown` 等人工重试（**不再自动重新计费**）
 - 前端每 4 秒轮询 `GET /api/generations?conversationId=` 刷新状态（页面隐藏时暂停、重新可见立即刷新；无活跃任务时降频约 30s；任务列表服务端 LIMIT 200）
@@ -48,7 +49,7 @@ pnpm monorepo（pnpm@11.21.0 固定，Node >= 24，TypeScript strict），三个
 - **web**：Next.js 16（App Router）+ React 19 + Tailwind CSS v4，无重型组件库
 - **api**：Fastify 5 + TypeBox（@fastify/type-provider-typebox 5.x + @sinclair/typebox 0.34.x）+ @fastify/cookie / formbody / multipart
 - **worker**：BullMQ 5 + ioredis
-- **共享**：packages/contracts（TypeBox 契约，浏览器安全）、packages/server（mysql2 / ali-oss / ioredis / bullmq / pino / dotenv，全工厂函数）
+- **共享**：packages/contracts（TypeBox 契约，浏览器安全）、packages/server（mysql2 / ali-oss / ioredis / bullmq / pino / dotenv / langchain 1.x（Agent 工具调用循环）+ @langchain/openai，全工厂函数）
 - **存储**：MySQL（RDS）持久层、自有 OSS 存素材与产物、Redis 做队列/在途信号量/登录限流
 
 ## 配置（环境变量）
@@ -74,6 +75,10 @@ cp .env.example .env   # .env.example 入库（占位符 + 中文说明）；.en
 | `OPEN_REGISTER` | 是否开放注册接口 `POST /api/auth/register` | `false` |
 | `VIDEO_PROVIDER_MAX_INFLIGHT` / `IMAGE_PROVIDER_MAX_INFLIGHT` | 供应商侧全局在途上限（跨 worker 实例，Redis 信号量） | `10` / `50` |
 | `WORKER_VIDEO_CONCURRENCY` / `WORKER_IMAGE_CONCURRENCY` | 单 worker 进程的视频/图片队列消费并发 | `5` / `10` |
+| `WORKER_AGENT_CONCURRENCY` | 单 worker 进程的 Agent 队列消费并发（LLM 长调用，宜小） | `3` |
+| `AGENT_LLM_MODEL` / `AGENT_LLM_BASE_URL` | Agent LLM 模型与 OpenAI 兼容端点（**key 复用 `DASHSCOPE_API_KEY`**；多模态图文输入，不支持视频） | `deepseek-v4.1-flash` / 百炼 compatible-mode |
+| `AGENT_CONTEXT_MAX_TOKENS` | 会话上下文估算超此阈值触发记忆压缩（滚动摘要） | `8000` |
+| `AGENT_LLM_TIMEOUT_MS` | 单次 LLM 调用超时毫秒 | `120000` |
 | `API_PORT` / `API_HOST` / `API_INTERNAL_URL` | API 监听与内网地址（web rewrites 目标、worker/脚本回调用） | `3001` / `0.0.0.0` / `http://127.0.0.1:3001` |
 | `WORKER_HEALTH_PORT` | worker 健康检查端口（`GET /health` 返回各队列 waiting/active 计数） | `3002` |
 | `LOG_LEVEL` / `NODE_ENV` | 日志级别 / 运行环境 | `info` / `development` |
@@ -133,6 +138,7 @@ pnpm --filter @luminaflow/web start    # 需先 build；rewrites 目标取 API_I
 
 - `0001_init.sql`：原有三张表（users / conversations / generation_records，IF NOT EXISTS，存量库无副作用）
 - `0002_refactor.sql`：outbox_events / task_attempts / workflow_definitions / workflow_runs / workflow_step_runs + mock 工作流定义种子
+- `0003_agent.sql`：agent_sessions / agent_messages / agent_tool_calls（Agent 功能）；generation_records 加 `agent_session_id` 列，`conversation_id` 放宽为可空（Agent 任务不属于普通对话）
 - 老 MySQL 5.7 注意：utf8mb4 单键最长 767 字节，主键/唯一键 VARCHAR 上限 191（`_migrations.name` 等已按此设计）
 
 ### 关系图（文字版）
@@ -140,8 +146,10 @@ pnpm --filter @luminaflow/web start    # 需先 build；rewrites 目标取 API_I
 ```
 users 1 ──── n conversations 1 ──── n generation_records
 （ conversations.user_id → users.id，ON DELETE CASCADE ）
-（ generation_records.conversation_id → conversations.id，ON DELETE CASCADE ）
-generation_records 1 ──── n task_attempts        outbox_events（独立，payload 指向记录/运行）
+（ generation_records.conversation_id → conversations.id，ON DELETE CASCADE；0003 起可空 ）
+users 1 ──── n agent_sessions 1 ──── n agent_messages / agent_tool_calls（ON DELETE CASCADE）
+agent_sessions 1 ──── n generation_records（agent_session_id 关联，无外键）
+generation_records 1 ──── n task_attempts        outbox_events（独立，payload 指向记录/运行/会话）
 workflow_definitions 1 ──── n workflow_runs 1 ──── n workflow_step_runs（ON DELETE CASCADE）
 ```
 
@@ -172,7 +180,8 @@ workflow_definitions 1 ──── n workflow_runs 1 ──── n workflow_st
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | id | BIGINT UNSIGNED PK AI | 任务 id（自增，前后端均以字符串使用） |
-| conversation_id | BIGINT UNSIGNED NOT NULL FK | 所属对话（→ conversations.id，级联删除） |
+| conversation_id | BIGINT UNSIGNED **NULL** FK | 所属对话（→ conversations.id，级联删除；**0003 起可空：Agent 创建的任务不属于普通对话**） |
+| agent_session_id | BIGINT UNSIGNED NULL | 所属 Agent 会话（0003 新增，无外键；普通对话任务为 NULL） |
 | user_id | BIGINT UNSIGNED NOT NULL | 所属用户（冗余便于按人过滤） |
 | creation_type | VARCHAR(32) NOT NULL DEFAULT 'video' | 创作类型（video/image） |
 | provider | VARCHAR(32) NOT NULL DEFAULT 'wan30' | provider 注册名 |
@@ -220,6 +229,12 @@ workflow_definitions 1 ──── n workflow_runs 1 ──── n workflow_st
 - **workflow_runs**：运行实例。`definition_id / definition_version` 冗余 + **`definition_snapshot` 存启动时定义快照**（编辑草稿/发新版本不影响运行中实例）；`status`（running/succeeded/failed）、`input` / `output` JSON、INDEX(status)。
 - **workflow_step_runs**：步骤执行记录。`run_id + step_key` 唯一（UNIQUE KEY，级联删除），`seq` 顺序号，`status`（pending/running/succeeded/failed/skipped）、`attempts`、`input` / `output` / `error`。
 
+### agent_sessions / agent_messages / agent_tool_calls — Agent 会话（0003 新增）
+
+- **agent_sessions**：Agent 制作流程会话。`stage` 状态机 8 态（collecting/script_review/asset_prompts_review/image_generating/asset_select/video_review/video_generating/delivered），`status`（active/failed/done）；`running` 为**会话级互斥标志**（同一会话同时只有一个 agent.run 在执行，条件 UPDATE 抢锁）；`model_prefs` 会话级生图/生视频模型偏好（NULL=系统默认）；`context` JSON 累积已确认流程产物（剧本/资产提示词/选定资产/视频计划 + LLM 提案 draft）；`summary` + `summary_up_to` 是记忆压缩的滚动摘要与其覆盖到的消息 id；INDEX(user_id, updated_at)。
+- **agent_messages**：会话消息全量（短期记忆，LLM 上下文由 worker 从此装配）。`role`（user/assistant/tool）、`kind`（text/proposal/task_status/error）、`payload` JSON 富内容（提案 JSON、任务 id 列表、附件 key）、`token_usage` JSON（assistant 行的 token 用量）、`status`（pending/done/failed）；FK → agent_sessions 级联删除，INDEX(session_id, id)。
+- **agent_tool_calls**：工具调用审计（权限校验后的每次工具执行成功/失败都留痕）。`tool`、`input` / `output` JSON（output 摘要化 ≤4KB，不存大段内容/base64）、`status`（succeeded/failed）、`error`、`message_id`（触发它的 assistant 消息，可空）。
+
 ## API
 
 所有 API 由 **Fastify（apps/api，:3001）** 提供；浏览器走 web 的同源 `/api/*` 代理（rewrites → `API_INTERNAL_URL`），cookie 随请求自动携带。除 `/api/auth/*` 与 `/api/health` 外均需登录，未登录返回 401。
@@ -259,6 +274,16 @@ workflow_definitions 1 ──── n workflow_runs 1 ──── n workflow_st
 - `GET /api/workflows/runs/[id]` — 查询运行视图（run 本体 + 各步骤状态）
 - worker 自身健康检查：`GET http://<worker>:3002/health`（各队列 waiting/active 计数）
 
+### Agent 会话与技能（新增）
+
+- `POST /api/agent/sessions` — 新建 Agent 会话 `{skillSlug?, modelPrefs?}`（skill 不存在 / 模型偏好非法 400），201 返回会话
+- `GET /api/agent/sessions` — 当前用户 Agent 会话列表（updated_at 倒序，LIMIT 100）
+- `GET /api/agent/sessions/[id]` — 会话详情 `{session, messages, tasks}`（tasks 为本会话关联的生图/生视频任务，产物 URL 响应层现签 6 小时；前端 3s 轮询）
+- `POST /api/agent/sessions/[id]/messages` — 用户发言 `{content, attachments?}`（content ≤20000 字；attachments 为本人 OSS 图片 key，进多模态上下文；非 active 会话 400）。**事务落 user 消息 + outbox `agent.run` 事件，由 worker 异步驱动 LLM 循环**，201 返回 `{messageId}`
+- `POST /api/agent/sessions/[id]/confirm` — 结构化确认 `{action, selectedAssetKeys?, note?}`：action 与当前 stage 必须对应（confirm_script→script_review、confirm_asset_prompts→asset_prompts_review、select_assets→asset_select、confirm_video→video_review，不匹配 400）；同样走「消息 + agent.run」事务
+- `GET /api/skills` — 平台技能列表（slug/name/description，存 OSS `skills/<slug>/SKILL.md`）
+- `POST /api/skills/upload` — 上传/覆盖技能（multipart，**仅 admin**）：slug 字段 + 文件 1-20 个（单文件 ≤1MB），必须恰含一个根级 SKILL.md；**目录上传时相对路径走文件 part 的 fieldname 传递**（busboy 会把 filename 归一为 basename）
+
 ## 工作流（骨架 + Mock 样例）
 
 本轮只落地工作流基础设施与最小验证样例，**不是通用工作流引擎**：
@@ -275,20 +300,20 @@ apps/
 │   └── src/
 │       ├── middleware.ts           # 登录守卫（仅 cookie 存在性检查；验签在 api 侧）
 │       ├── app/                    # page.tsx（生成页）/ login / assets / Sidebar / globals.css
-│       ├── components/             # LazyVideo.tsx（懒加载视频）/ icons.tsx（线性图标）
-│       └── lib/                    # types.ts / promptText.ts / composerStore.ts
+│       ├── components/             # LazyVideo.tsx / icons.tsx / agent/（AgentPanel / AgentComposer / SkillPicker / PreferencePanel）
+│       └── lib/                    # types.ts / agentTypes.ts / models.ts / promptText.ts / composerStore.ts
 ├── api/                            # @luminaflow/api — Fastify 业务接口
 │   └── src/
 │       ├── main.ts                 # 入口：组装真实依赖 → buildApp → listen → 优雅退出
 │       ├── app.ts                  # 应用工厂（空 JSON body 容忍、统一错误脱敏、x-request-id）
 │       ├── plugins/auth.ts         # Origin 防护 + 会话解析钩子
-│       └── routes/                 # auth / conversations / generations(含 retry) / uploads / assets / health / workflows
+│       └── routes/                 # auth / conversations / generations(含 retry) / uploads / assets / health / workflows / agent / skills
 ├── worker/                         # @luminaflow/worker — BullMQ 消费进程
 │   └── src/
 │       ├── main.ts                 # 入口：装配依赖 → 注册 Worker → 恢复扫描 → outbox 重复作业 → 健康检查
 │       ├── queues.ts               # Queue/Worker 工厂与作业选项（jobId 幂等键、attempts/退避）
 │       ├── recover.ts              # 启动恢复扫描（视频续跑 / 图片 submit_unknown / 工作流补作业）
-│       ├── processors/             # videoSubmit / videoPoll / videoTransfer / imageRun / outboxDispatch / workflowStep
+│       ├── processors/             # videoSubmit / videoPoll / videoTransfer / imageRun / outboxDispatch / workflowStep / agentRun / agentProgress
 │       ├── db.ts / media.ts / health.ts / common.ts
 packages/
 ├── contracts/src/index.ts          # @luminaflow/contracts — TypeBox Schema + 共享类型 + JobPayload/QUEUE_NAMES/makeJobId
@@ -299,6 +324,7 @@ packages/
     ├── inflight.ts                 # 供应商侧全局在途信号量（Redis Lua）+ reconcileFromDb
     ├── rateLimit.ts                # 登录限流（Redis 计数，fail-closed）
     ├── outbox.ts / tasks.ts / uploads.ts / logger.ts
+    ├── agent/                      # Agent 服务端基础：sessions/skills/llm/context/tools(9 个工具)/loop(工具调用循环)
     └── providers/                  # 接口 types / 注册表 registry / wan30（视频）/ gptImage2（图片）/ mock
 scripts/
 ├── db-migrate.mjs                  # 版本化迁移（_migrations 表，幂等）+ 种子 admin
@@ -322,7 +348,7 @@ scripts/
 
 ## 测试与验收
 
-- 单测 **69 个**（packages/server 25 / apps/api 17 / apps/worker 27）：`pnpm test`，node:test + tsx，**不依赖真实 DB/Redis/OSS/模型**（fake 依赖注入）。
+- 单测 **134 个**（packages/server 52 / apps/api 37 / apps/worker 45）：`pnpm test`，node:test + tsx，**不依赖真实 DB/Redis/OSS/模型/LLM**（fake 依赖注入）。
 - `pnpm build` + `pnpm lint` + `pnpm typecheck` 必须零错误。
 - 集成验证用 Mock Provider：`.env` 设 `ENABLE_MOCK_PROVIDER=true`，provider 替换为 mock，不发起真实计费请求。
 - 旧 `scripts/test-prompt-text.mjs` 保留可用（prompt 提取纯函数单测）。

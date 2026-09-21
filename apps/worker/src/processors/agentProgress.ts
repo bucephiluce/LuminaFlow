@@ -2,16 +2,33 @@
 // 每个终态的 generation_records（agent_session_id 非空）都会投一个本事件
 // （jobId aprog-<sessionId>-<recordId> 幂等），只有「该批任务全部终态」的那个事件
 // 真正推进；stage 迁移走条件 UPDATE 判赢，并发到达的多个终态事件只有一个写消息。
-// 其他 stage 收到 progress → 忽略（幂等）。
+//
+// 竞态（生产实测）：mock 下图片秒级完成，终态钩子可能在 agent.run 的 LLM 循环
+// 还没收尾（stage 仍是前置 review 阶段）时到达——此时不能简单忽略（agent.run 收尾
+// 把 stage 置为 generating 后再无 progress 事件，会话会永久卡住），而是延迟重排
+// 等收尾（5s × 12 = 60s 窗口，rc 计数在 job data 里，超限才告警忽略）。
+// 其他 stage（asset_select/delivered 等）→ 忽略（幂等）。
 
-import type { AgentStage, GenerationTask } from "@luminaflow/contracts";
+import type {
+  AgentProgressJob,
+  AgentStage,
+  CreationType,
+  GenerationTask,
+} from "@luminaflow/contracts";
 import type { AgentSessionInternal } from "@luminaflow/server";
-import type { AgentProgressJob } from "@luminaflow/contracts";
-import { errMsg, type JobControl, type WorkerLogger } from "../common";
+import {
+  errMsg,
+  redispatchLater,
+  RESCHEDULE_DELAY_MS,
+  type JobControl,
+  type WorkerLogger,
+} from "../common";
 import type { AgentAppendInput } from "./agentRun";
 
 export interface AgentProgressDeps {
   getSession(sessionId: number): Promise<AgentSessionInternal | null>;
+  /** 查生成记录的 creationType（判定期望的 generating/review stage；记录不存在返回 null） */
+  getRecord(recordId: number): Promise<{ creationType: CreationType } | null>;
   listTasks(sessionId: number): Promise<GenerationTask[]>;
   /** 条件 stage 迁移（from 匹配才推进），返回是否判赢 */
   transitionStage(sessionId: number, from: AgentStage, to: AgentStage): Promise<boolean>;
@@ -21,11 +38,25 @@ export interface AgentProgressDeps {
   logger: WorkerLogger;
 }
 
+/** record creationType → 期望的 generating stage 及其前置 review stage */
+const STAGE_OF_TYPE: Record<
+  CreationType,
+  { generating: AgentStage; review: AgentStage }
+> = {
+  image: { generating: "image_generating", review: "asset_prompts_review" },
+  video: { generating: "video_generating", review: "video_review" },
+};
+
+/** 前置 review 阶段的延迟重排上限：5s × 12 = 60s 窗口（等 agent.run 收尾置 generating） */
+const PROGRESS_REDELIVER_MAX = 12;
+
 /** 终态集合（与 generation_records.status 一致） */
 const TERMINAL = new Set(["succeeded", "failed", "submit_unknown"]);
 
+type ProgressJobData = AgentProgressJob & { rc?: number };
+
 export function createAgentProgressProcessor(deps: AgentProgressDeps) {
-  return async function process(job: JobControl<AgentProgressJob>): Promise<void> {
+  return async function process(job: JobControl<ProgressJobData>): Promise<void> {
     const { sessionId, recordId } = job.data;
     const log = deps.logger.child({ job: "agent.progress", sessionId, recordId });
 
@@ -34,13 +65,37 @@ export function createAgentProgressProcessor(deps: AgentProgressDeps) {
       log.info({ status: session?.status ?? null }, "[agent.progress] 会话非 active，忽略");
       return;
     }
-    // 其他 stage 收到 progress：幂等忽略（如确认前的零散事件/重复投递）
-    if (session.stage !== "image_generating" && session.stage !== "video_generating") {
+
+    // 按 record 的 creationType 得出期望的 generating stage（不能只看 session.stage：
+    // 终态事件可能比 agent.run 收尾早到，见文件头竞态说明）
+    const record = await deps.getRecord(recordId);
+    if (!record) {
+      log.warn("[agent.progress] 生成记录不存在，忽略");
+      return;
+    }
+    const expected = STAGE_OF_TYPE[record.creationType];
+
+    if (session.stage === expected.review) {
+      // agent.run 收尾还在飞：延迟重排等它把 stage 置为 generating（60s 窗口）
+      const rc = (job.data.rc ?? 0) + 1;
+      if (rc > PROGRESS_REDELIVER_MAX) {
+        log.warn(
+          { stage: session.stage, rc },
+          "[agent.progress] 等待 generating 阶段超时，忽略（agent.run 收尾可能异常，留待人工排查）"
+        );
+        return;
+      }
+      log.info({ rc }, "[agent.progress] 前置确认阶段，延迟重排等 agent.run 收尾");
+      await redispatchLater(job, RESCHEDULE_DELAY_MS, { ...job.data, rc }); // 不返回（抛 DelayedError）
+    }
+
+    if (session.stage !== expected.generating) {
+      // 其他 stage（asset_select/delivered 等）：幂等忽略
       log.info({ stage: session.stage }, "[agent.progress] 非生成中阶段，忽略");
       return;
     }
 
-    const isImage = session.stage === "image_generating";
+    const isImage = record.creationType === "image";
     const batch = (await deps.listTasks(sessionId)).filter((t) =>
       isImage ? t.creationType === "image" : t.creationType === "video"
     );

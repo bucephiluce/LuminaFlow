@@ -1,0 +1,801 @@
+// Agent 主面板：会话消息流 + 各 stage 的确认操作区 + 轮询。
+// 数据流：GET /api/agent/sessions/:id（session + messages + tasks）3s 轮询
+// （session.running / 有进行中任务 / 等待 assistant 回复时满频，稳定后降频 8 拍一次）。
+// 发送/确认是写操作：成功后立即 load 一次，后续靠轮询跟进 worker 产出。
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { GenerationTask } from "@/lib/types";
+import type {
+  AgentSessionDetail,
+  AgentSkill,
+  AssetPromptsProposal,
+  ProposalPayload,
+  ScriptProposal,
+  VideoPlanProposal,
+} from "@/lib/agentTypes";
+import type { AgentSendInput } from "./AgentComposer";
+import LazyVideo from "@/components/LazyVideo";
+import {
+  BotIcon,
+  ImageIcon,
+  VideoIcon,
+  WarningIcon,
+} from "@/components/icons";
+
+const STAGE_TEXT: Record<string, string> = {
+  collecting: "需求沟通中",
+  script_review: "剧本待确认",
+  asset_prompts_review: "资产提示词待确认",
+  image_generating: "图片生成中",
+  asset_select: "待选定资产",
+  video_review: "视频计划待确认",
+  video_generating: "视频生成中",
+  delivered: "已交付",
+};
+
+/** 任务状态小徽标（配色对齐 page.tsx 的 StatusBadge） */
+function MiniStatus({ status }: { status: GenerationTask["status"] }) {
+  const text =
+    status === "succeeded"
+      ? "成功"
+      : status === "failed"
+        ? "失败"
+        : status === "submit_unknown"
+          ? "结果未知"
+          : status === "running"
+            ? "生成中"
+            : "排队中";
+  const color =
+    status === "succeeded"
+      ? "bg-success-soft text-success"
+      : status === "failed" || status === "submit_unknown"
+        ? "bg-danger-soft text-danger"
+        : "bg-accent-soft text-accent";
+  return (
+    <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${color}`}>
+      {text}
+    </span>
+  );
+}
+
+/** 下载产物：<a> 直连 OSS 预签名附件 URL（导航不走 CORS；与 page.tsx 同一实现） */
+function downloadAsset(key: string, filename: string) {
+  const a = document.createElement("a");
+  a.href = `/api/assets/sign?key=${encodeURIComponent(key)}&download=1&name=${encodeURIComponent(filename)}`;
+  a.click();
+}
+
+/** 提案卡片：script 分镜列表 / asset_prompts 提示词 / video_plan 计划（机器数据 font-mono） */
+function ProposalCard({
+  payload,
+  signMap,
+}: {
+  payload: ProposalPayload;
+  signMap: Record<string, string>;
+}) {
+  if (payload.type === "script") {
+    const p = payload as ScriptProposal;
+    return (
+      <div className="mt-2 flex flex-col gap-2">
+        {p.scenes.map((s) => (
+          <div key={s.no} className="rounded-xl bg-paper p-3">
+            <p className="text-sm font-medium text-ink">
+              <span className="mr-1.5 font-mono text-xs text-faint">#{s.no}</span>
+              {s.title}
+            </p>
+            <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-muted">
+              {s.description}
+            </p>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  if (payload.type === "asset_prompts") {
+    const p = payload as AssetPromptsProposal;
+    return (
+      <div className="mt-2 flex flex-col gap-2">
+        {p.items.map((it) => (
+          <div key={it.key} className="rounded-xl bg-paper p-3">
+            <p className="text-sm font-medium text-ink">
+              {it.purpose}
+              <span className="ml-2 font-mono text-xs text-faint">{it.key}</span>
+              {it.imageSize && (
+                <span className="ml-2 font-mono text-xs text-faint">{it.imageSize}</span>
+              )}
+            </p>
+            <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-muted">
+              {it.prompt}
+            </p>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  const p = payload as VideoPlanProposal;
+  return (
+    <div className="mt-2 flex flex-col gap-2">
+      {p.items.map((it) => (
+        <div key={it.key} className="rounded-xl bg-paper p-3">
+          <p className="text-sm font-medium text-ink">
+            <span className="font-mono text-xs text-faint">{it.key}</span>
+          </p>
+          <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-muted">
+            {it.prompt}
+          </p>
+          {it.referenceAssetKeys.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {it.referenceAssetKeys.map((key) =>
+                signMap[key] ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    key={key}
+                    src={signMap[key]}
+                    alt=""
+                    loading="lazy"
+                    className="h-12 w-12 rounded-md border border-hairline object-cover"
+                  />
+                ) : (
+                  <span
+                    key={key}
+                    className="flex h-12 w-12 items-center justify-center rounded-md border border-hairline text-faint"
+                  >
+                    <ImageIcon width={16} height={16} />
+                  </span>
+                )
+              )}
+            </div>
+          )}
+          <p className="mt-2 font-mono text-xs text-faint">
+            {[
+              it.ratio,
+              it.resolution,
+              it.duration !== undefined
+                ? it.duration === -1
+                  ? "智能时长"
+                  : `${it.duration}s`
+                : null,
+              it.audio === undefined ? null : it.audio ? "含音轨" : "无音轨",
+            ]
+              .filter(Boolean)
+              .join(" · ") || "默认参数"}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** task_status 消息关联的生成任务迷你卡片（缩略图 + 状态 + 失败重试） */
+function MiniTaskCard({
+  task,
+  onRetry,
+}: {
+  task: GenerationTask;
+  onRetry(id: string): void;
+}) {
+  const isImage = task.creationType === "image";
+  return (
+    <div className="flex items-center gap-2.5 rounded-xl border border-hairline bg-surface p-2">
+      <span className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-paper text-faint">
+        {task.status === "succeeded" && task.videoPath ? (
+          isImage ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={task.videoPath}
+              alt=""
+              loading="lazy"
+              className="h-full w-full object-cover"
+            />
+          ) : (
+            <LazyVideo
+              src={task.videoPath}
+              muted
+              playsInline
+              className="h-full w-full object-cover"
+            />
+          )
+        ) : task.status === "failed" || task.status === "submit_unknown" ? (
+          <WarningIcon width={18} height={18} className="text-danger" />
+        ) : (
+          <span className="h-4 w-4 animate-spin rounded-full border-2 border-faint border-t-accent" />
+        )}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-xs text-muted" title={task.params.prompt}>
+          {task.params.prompt ?? "（无提示词）"}
+        </span>
+        <span className="mt-0.5 flex items-center gap-2">
+          <MiniStatus status={task.status} />
+          {(task.status === "failed" || task.status === "submit_unknown") && (
+            <button
+              onClick={() => onRetry(task.id)}
+              title="重新提交该任务（会重新计费）"
+              className="text-xs text-accent hover:underline"
+            >
+              重试
+            </button>
+          )}
+        </span>
+      </span>
+      {isImage ? (
+        <ImageIcon width={14} height={14} className="shrink-0 text-faint" />
+      ) : (
+        <VideoIcon width={14} height={14} className="shrink-0 text-faint" />
+      )}
+    </div>
+  );
+}
+
+export default function AgentPanel({
+  sessionId,
+  skill,
+  onToast,
+  onSessionCreated,
+  onSessionsChanged,
+  onNewSession,
+  registerSend,
+}: {
+  sessionId: number | null;
+  /** 当前 composer 选中的技能（开场态提示与首条消息创建会话用） */
+  skill: AgentSkill | null;
+  onToast(msg: string): void;
+  /** 首条消息创建会话后回传 id（由 page.tsx 记入状态与快照） */
+  onSessionCreated(id: number): void;
+  /** 会话列表有变化（新建会话）时刷新左侧栏 */
+  onSessionsChanged(): void;
+  /** failed 横幅「新建会话」：清空当前会话回到开场态 */
+  onNewSession(): void;
+  /** 注册/注销发送方法（AgentComposer 经 page.tsx 桥调用） */
+  registerSend(fn: ((input: AgentSendInput) => Promise<boolean>) | null): void;
+}) {
+  const [detail, setDetail] = useState<AgentSessionDetail | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [signMap, setSignMap] = useState<Record<string, string>>({});
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  // 等待 assistant 回复（刚发送完满频轮询；出现新 assistant 消息后解除）
+  const [pendingReply, setPendingReply] = useState(false);
+  const sentMaxId = useRef(0);
+  const seq = useRef(0);
+
+  const load = useCallback(async () => {
+    if (!sessionId) return;
+    const s = ++seq.current;
+    try {
+      const res = await fetch(`/api/agent/sessions/${sessionId}`, {
+        cache: "no-store",
+      });
+      const data = await res.json().catch(() => null);
+      if (s !== seq.current) return; // 已有更新的请求，本响应作废
+      if (!res.ok) {
+        setLoadError(data?.error ?? "会话加载失败");
+        return;
+      }
+      const next = data as AgentSessionDetail;
+      setDetail(next);
+      setLoadError("");
+      if (
+        next.messages.some(
+          (m) => m.role === "assistant" && m.id > sentMaxId.current
+        )
+      ) {
+        setPendingReply(false);
+      }
+    } catch {
+      // 网络异常静默，下一轮再试
+    }
+  }, [sessionId]);
+
+  // 切换会话由 page.tsx 传 key={sessionId} 重挂载（全部本地状态自然重置）；
+  // 首次加载走 setTimeout（对齐 page.tsx 首屏模式，避免 effect 体内同步 setState 级联渲染）
+  useEffect(() => {
+    const t = setTimeout(() => void load(), 0);
+    return () => clearTimeout(t);
+  }, [load]);
+
+  // 轮询：活跃（running / 进行中任务 / 等回复）每 3s；稳定后降频 8 拍（≈24s）
+  const activeRef = useRef(true);
+  useEffect(() => {
+    activeRef.current =
+      pendingReply ||
+      detail?.session.running === true ||
+      (detail?.tasks.some(
+        (t) => t.status === "queued" || t.status === "running"
+      ) ??
+        true);
+  });
+  useEffect(() => {
+    if (!sessionId) return;
+    let idle = 0;
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      if (activeRef.current) {
+        idle = 0;
+        void load();
+      } else if (++idle >= 8) {
+        idle = 0;
+        void load();
+      }
+    }, 3000);
+    const onVisible = () => {
+      if (!document.hidden) {
+        idle = 0;
+        void load();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [load, sessionId]);
+
+  // 消息里的 OSS 图片 key（用户附件 + 视频计划参考图）批量签名（对齐坑 11：一次 POST 批量签）
+  useEffect(() => {
+    if (!detail) return;
+    const keys = new Set<string>();
+    for (const m of detail.messages) {
+      const p = m.payload as
+        | { attachments?: unknown; items?: { referenceAssetKeys?: unknown }[] }
+        | undefined;
+      if (Array.isArray(p?.attachments)) {
+        for (const k of p.attachments) {
+          if (typeof k === "string") keys.add(k);
+        }
+      }
+      if (Array.isArray(p?.items)) {
+        for (const it of p.items) {
+          if (Array.isArray(it.referenceAssetKeys)) {
+            for (const k of it.referenceAssetKeys) {
+              if (typeof k === "string") keys.add(k);
+            }
+          }
+        }
+      }
+    }
+    const missing = [...keys].filter((k) => !signMap[k]);
+    if (missing.length === 0) return;
+    fetch("/api/assets/sign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keys: missing }),
+    })
+      .then((r) => r.json())
+      .then((d) => setSignMap((prev) => ({ ...prev, ...(d.urls ?? {}) })))
+      .catch(() => {});
+  }, [detail, signMap]);
+
+  /** 发送（供 AgentComposer 经桥调用）：无会话/会话非 active 时先建会话再发 */
+  const send = useCallback(
+    async (input: AgentSendInput): Promise<boolean> => {
+      try {
+        let sid = sessionId;
+        if (!sid || !detail || detail.session.status !== "active") {
+          const res = await fetch("/api/agent/sessions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ...(input.skillSlug ? { skillSlug: input.skillSlug } : {}),
+              ...(input.modelPrefs ? { modelPrefs: input.modelPrefs } : {}),
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            onToast(data.error ?? "创建会话失败");
+            return false;
+          }
+          sid = data.session.id as number;
+          onSessionCreated(sid);
+          onSessionsChanged();
+        }
+        const mres = await fetch(`/api/agent/sessions/${sid}/messages`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            content: input.text,
+            ...(input.attachmentKeys.length > 0
+              ? { attachments: input.attachmentKeys }
+              : {}),
+          }),
+        });
+        const mdata = await mres.json().catch(() => ({}));
+        if (!mres.ok) {
+          onToast(mdata.error ?? "发送失败");
+          return false;
+        }
+        sentMaxId.current = mdata.messageId as number;
+        setPendingReply(true);
+        // 立即拉一次（用户消息可见），assistant 回复靠轮询跟进
+        await load();
+        return true;
+      } catch {
+        onToast("网络错误，发送失败");
+        return false;
+      }
+    },
+    [sessionId, detail, load, onToast, onSessionCreated, onSessionsChanged]
+  );
+
+  useEffect(() => {
+    registerSend(send);
+    return () => registerSend(null);
+  }, [registerSend, send]);
+
+  /** 结构化确认（剧本/提示词/选资产/视频计划）：后端按 stage 校验，失败文案直接 toast */
+  async function confirm(action: string, selectedAssetKeys?: string[]) {
+    if (!sessionId || confirmBusy) return;
+    setConfirmBusy(true);
+    try {
+      const res = await fetch(`/api/agent/sessions/${sessionId}/confirm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          ...(selectedAssetKeys ? { selectedAssetKeys } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onToast(data.error ?? "操作失败");
+        return;
+      }
+      sentMaxId.current = data.messageId as number;
+      setPendingReply(true);
+      setSelected(new Set());
+      await load();
+    } catch {
+      onToast("网络错误，操作失败");
+    } finally {
+      setConfirmBusy(false);
+    }
+  }
+
+  /** 重试失败/结果未知的生成任务（会重新计费；后端置 queued 重新派发） */
+  async function retryTask(id: string) {
+    const res = await fetch(`/api/generations/${id}/retry`, { method: "POST" });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      onToast(data.error ?? "重试失败");
+      return;
+    }
+    onToast("已重新提交");
+    await load();
+  }
+
+  /* ==================== 渲染 ==================== */
+
+  // 开场态：无会话
+  if (!sessionId) {
+    return (
+      <main className="mx-auto w-full max-w-5xl px-6 pb-[340px]">
+        <div className="mt-16 flex flex-col items-center gap-3 text-center">
+          <BotIcon width={40} height={40} className="text-faint" />
+          <h2 className="text-lg font-semibold text-ink">Agent 短剧制作</h2>
+          <p className="max-w-md text-sm leading-6 text-muted">
+            描述你的短剧想法，Agent 会陪你走完
+            剧本 → 资产提示词 → 生图 → 选定资产 → 视频计划 → 生视频
+            的完整流程。也可以在下方「技能」里选择一个工作流。
+          </p>
+          {skill && (
+            <p className="text-xs text-faint">
+              当前技能：{skill.name}（将随首条消息创建会话）
+            </p>
+          )}
+        </div>
+      </main>
+    );
+  }
+
+  if (loadError && !detail) {
+    return (
+      <main className="mx-auto w-full max-w-5xl px-6 pb-[340px]">
+        <div className="mt-16 flex flex-col items-center gap-2 text-center">
+          <WarningIcon width={28} height={28} className="text-danger" />
+          <p className="text-sm text-danger">{loadError}</p>
+        </div>
+      </main>
+    );
+  }
+
+  if (!detail) {
+    return (
+      <main className="mx-auto w-full max-w-5xl px-6 pb-[340px]">
+        <div className="mt-16 flex justify-center">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-faint border-t-accent" />
+        </div>
+      </main>
+    );
+  }
+
+  const { session, messages, tasks } = detail;
+  // 标题：无 PATCH 端点，MVP 仅前端显示态——「新会话」时用首条用户消息前 6 字，不落库
+  const firstUserMsg = messages.find((m) => m.role === "user")?.content ?? "";
+  const displayTitle =
+    session.title === "新会话" && firstUserMsg
+      ? firstUserMsg.slice(0, 6)
+      : session.title;
+  const imageTasks = tasks.filter((t) => t.creationType === "image");
+  const videoTasks = tasks.filter((t) => t.creationType === "video");
+  const selectableImages = imageTasks.filter(
+    (t) => t.status === "succeeded" && t.videoKey
+  );
+  const doneCount = (list: GenerationTask[]) =>
+    list.filter((t) => t.status !== "queued" && t.status !== "running").length;
+
+  return (
+    <main className="mx-auto w-full max-w-3xl px-6 pb-[340px]">
+      {/* 会话头：标题 + stage 标签 */}
+      <div className="mt-8 flex items-center gap-2">
+        <h2 className="text-base font-semibold text-ink">{displayTitle}</h2>
+        <span className="rounded-full bg-accent-soft px-2 py-0.5 text-xs text-accent">
+          {STAGE_TEXT[session.stage] ?? session.stage}
+        </span>
+        {session.running && (
+          <span className="flex items-center gap-1 text-xs text-muted">
+            <span className="h-1.5 w-1.5 animate-ping rounded-full bg-accent" />
+            Agent 思考中
+          </span>
+        )}
+      </div>
+
+      {/* failed 横幅 */}
+      {session.status === "failed" && (
+        <div className="mt-4 flex items-center justify-between rounded-2xl bg-danger-soft p-4">
+          <span className="flex items-center gap-2 text-sm text-danger">
+            <WarningIcon width={16} height={16} />
+            会话已挂起{session.error ? `：${session.error}` : ""}
+          </span>
+          <button
+            onClick={onNewSession}
+            className="rounded-full bg-danger px-3 py-1.5 text-xs text-white transition hover:opacity-90"
+          >
+            新建会话
+          </button>
+        </div>
+      )}
+
+      {/* 消息流 */}
+      <div className="mt-4 flex flex-col gap-4">
+        {messages.map((m) => {
+          if (m.role === "user") {
+            const attachments =
+              (m.payload as { attachments?: string[] } | undefined)
+                ?.attachments ?? [];
+            return (
+              <div key={m.id} className="flex justify-end">
+                <div className="max-w-[85%] rounded-2xl rounded-br-md bg-ink px-4 py-2.5 text-sm leading-6 text-surface">
+                  <p className="whitespace-pre-wrap break-words">{m.content}</p>
+                  {attachments.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {attachments.map((key) =>
+                        signMap[key] ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            key={key}
+                            src={signMap[key]}
+                            alt=""
+                            loading="lazy"
+                            className="h-14 w-14 rounded-lg object-cover"
+                          />
+                        ) : (
+                          <span
+                            key={key}
+                            className="flex h-14 w-14 items-center justify-center rounded-lg bg-surface/10"
+                          >
+                            <ImageIcon width={16} height={16} />
+                          </span>
+                        )
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          }
+          if (m.role !== "assistant") return null; // tool 行不在 UI 展示
+          if (m.kind === "error") {
+            return (
+              <div key={m.id} className="flex">
+                <div className="flex max-w-[85%] items-start gap-2 rounded-2xl bg-danger-soft px-4 py-2.5 text-sm leading-6 text-danger">
+                  <WarningIcon width={16} height={16} className="mt-1 shrink-0" />
+                  <p className="whitespace-pre-wrap break-words">{m.content}</p>
+                </div>
+              </div>
+            );
+          }
+          const recordIds =
+            m.kind === "task_status"
+              ? (((m.payload as { recordIds?: number[] } | undefined)
+                  ?.recordIds ?? []) as number[])
+              : [];
+          const linkedTasks = recordIds
+            .map((id) => tasks.find((t) => Number(t.id) === id))
+            .filter((t): t is GenerationTask => !!t);
+          return (
+            <div key={m.id} className="flex">
+              <div className="max-w-[85%] rounded-2xl rounded-bl-md border border-hairline bg-surface px-4 py-2.5 text-sm leading-6 text-ink">
+                <p className="whitespace-pre-wrap break-words">{m.content}</p>
+                {m.kind === "proposal" && m.payload ? (
+                  <ProposalCard
+                    payload={m.payload as ProposalPayload}
+                    signMap={signMap}
+                  />
+                ) : null}
+                {linkedTasks.length > 0 && (
+                  <div className="mt-2 flex flex-col gap-2">
+                    {linkedTasks.map((t) => (
+                      <MiniTaskCard
+                        key={t.id}
+                        task={t}
+                        onRetry={(id) => void retryTask(id)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+        {session.running && (
+          <div className="flex">
+            <div className="flex items-center gap-2 rounded-2xl rounded-bl-md border border-hairline bg-surface px-4 py-2.5 text-sm text-muted">
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-faint border-t-accent" />
+              Agent 正在处理…
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* stage 操作区（确认动作经 POST confirm，后端按 stage 校验） */}
+      {session.status === "active" && (
+        <div className="mt-6">
+          {session.stage === "script_review" && (
+            <button
+              onClick={() => void confirm("confirm_script")}
+              disabled={confirmBusy || session.running}
+              className="w-full rounded-2xl bg-ink py-3 text-sm text-surface transition hover:bg-ink/85 disabled:opacity-40"
+            >
+              确认剧本，继续生成资产提示词
+            </button>
+          )}
+          {session.stage === "asset_prompts_review" && (
+            <button
+              onClick={() => void confirm("confirm_asset_prompts")}
+              disabled={confirmBusy || session.running}
+              className="w-full rounded-2xl bg-ink py-3 text-sm text-surface transition hover:bg-ink/85 disabled:opacity-40"
+            >
+              确认提示词，开始生成图片（会真实计费）
+            </button>
+          )}
+          {session.stage === "asset_select" && (
+            <div className="rounded-2xl border border-hairline bg-surface p-4">
+              <p className="mb-3 text-sm font-medium text-ink">
+                选定用于视频生成的资产（已选{" "}
+                <span className="font-mono">{selected.size}</span> 项）
+              </p>
+              {selectableImages.length === 0 ? (
+                <p className="text-sm text-faint">还没有可用的成功图片</p>
+              ) : (
+                <div className="mb-3 grid grid-cols-4 gap-2">
+                  {selectableImages.map((t) => {
+                    const key = t.videoKey!;
+                    const isSel = selected.has(key);
+                    return (
+                      <button
+                        key={t.id}
+                        onClick={() =>
+                          setSelected((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(key)) next.delete(key);
+                            else next.add(key);
+                            return next;
+                          })
+                        }
+                        className={`relative aspect-square overflow-hidden rounded-xl border-2 transition ${
+                          isSel
+                            ? "border-accent"
+                            : "border-transparent hover:border-faint"
+                        }`}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={t.videoPath}
+                          alt=""
+                          loading="lazy"
+                          className="h-full w-full object-cover"
+                        />
+                        {isSel && (
+                          <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-xs text-white">
+                            ✓
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <button
+                onClick={() => void confirm("select_assets", [...selected])}
+                disabled={selected.size === 0 || confirmBusy || session.running}
+                className="w-full rounded-2xl bg-ink py-3 text-sm text-surface transition hover:bg-ink/85 disabled:opacity-40"
+              >
+                选定资产并继续
+              </button>
+            </div>
+          )}
+          {session.stage === "video_review" && (
+            <button
+              onClick={() => void confirm("confirm_video")}
+              disabled={confirmBusy || session.running}
+              className="w-full rounded-2xl bg-ink py-3 text-sm text-surface transition hover:bg-ink/85 disabled:opacity-40"
+            >
+              确认生成视频（会真实计费）
+            </button>
+          )}
+          {(session.stage === "image_generating" ||
+            session.stage === "video_generating") && (
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-hairline bg-surface py-3 text-sm text-muted">
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-faint border-t-accent" />
+              {session.stage === "image_generating" ? "图片" : "视频"}生成中
+              <span className="font-mono text-xs">
+                {doneCount(
+                  session.stage === "image_generating" ? imageTasks : videoTasks
+                )}
+                /
+                {
+                  (session.stage === "image_generating" ? imageTasks : videoTasks)
+                    .length
+                }
+              </span>
+              ，完成后自动进入下一步
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* delivered：成果展示 */}
+      {session.stage === "delivered" &&
+        videoTasks.some((t) => t.status === "succeeded") && (
+          <div className="mt-6">
+            <h3 className="mb-3 text-sm font-semibold text-muted">交付成果</h3>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {videoTasks
+                .filter((t) => t.status === "succeeded" && t.videoPath)
+                .map((t) => (
+                  <div
+                    key={t.id}
+                    className="overflow-hidden rounded-2xl border border-hairline bg-surface"
+                  >
+                    <LazyVideo
+                      src={t.videoPath!}
+                      controls
+                      className="aspect-video w-full bg-black object-contain"
+                    />
+                    <div className="flex items-center justify-between px-3 py-2">
+                      <span
+                        className="truncate text-xs text-muted"
+                        title={t.params.prompt}
+                      >
+                        {t.params.prompt ?? "视频"}
+                      </span>
+                      {t.videoKey && (
+                        <button
+                          onClick={() =>
+                            downloadAsset(t.videoKey!, `${t.id}.mp4`)
+                          }
+                          className="shrink-0 text-xs text-accent hover:underline"
+                        >
+                          下载
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+    </main>
+  );
+}
