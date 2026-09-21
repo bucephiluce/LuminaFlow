@@ -81,7 +81,7 @@ cp .env.example .env   # .env.example 入库（占位符 + 中文说明）；.en
 
 **Redis 要求**：`maxmemory-policy noeviction`（禁止淘汰队列键，否则任务会丢）；建议开启 AOF 持久化（降低崩溃丢任务窗口）。
 
-> 注：当前使用阿里云 Redis 公网端点（`r-...pd.redis.rds.aliyuncs.com`，Redis 7.0）开发/生产直连。运维注意：该实例**控制台参数里把 maxmemory-policy 改为 noeviction**——实测 `CONFIG SET` 返回 OK 但不生效（代理吞掉），当前是 volatile-lru（BullMQ 键无 TTL 不在淘汰范围，限流键有 TTL 可能被淘汰，影响仅限流计数）。
+> 注：当前使用阿里云 Redis 公网端点（`r-...pd.redis.rds.aliyuncs.com`，Redis 7.0）开发/生产直连，maxmemory-policy 已在控制台设置为 `noeviction`（该参数实测 `CONFIG SET` 不生效，只能控制台改）。
 
 ## 启动方式
 
