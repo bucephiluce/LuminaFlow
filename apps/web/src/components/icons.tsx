@@ -200,3 +200,6 @@ export const KIND_SVG: Record<string, string> = {
   video: `<svg ${SVG_ATTRS}><rect x="3" y="6.5" width="13" height="11" rx="2"/><path d="M16 10.5l5-2.7v8.4l-5-2.7"/></svg>`,
   audio: `<svg ${SVG_ATTRS}><path d="M9 17.5V6l10-2.2v11.7"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg>`,
 };
+
+/** 关闭 ×（DOM API 场景用，如 Agent 编辑区的技能胶囊） */
+export const CLOSE_SVG = `<svg ${SVG_ATTRS}><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>`;

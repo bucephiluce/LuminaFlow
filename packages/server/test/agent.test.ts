@@ -555,7 +555,30 @@ test("buildAgentContext：早期消息的裸 string 附件按顺序兜底编号"
   assert.match(blocks[0].text ?? "", /图1 = assets\/images\/7\/old\.png/);
 });
 
-test("默认系统提示：允许按用户指令裁剪流程 + 附件 key 可直接引用", () => {
+test("默认系统提示：允许按用户指令裁剪流程", () => {
   assert.match(DEFAULT_AGENT_SYSTEM_PROMPT, /真实指令优先/);
-  assert.match(DEFAULT_AGENT_SYSTEM_PROMPT, /referenceAssetKeys/);
+});
+
+test("buildAgentContext：选了技能的会话，上下文含技能正文（确定性强注入，不靠模型自觉调 read_skill）", () => {
+  const { messages } = buildAgentContext({
+    session: makeSession({ skillSlug: "drama" }),
+    skillBody: "# 短剧技能\n先出分镜，每镜必须有冲突。",
+    messages: [makeMsg({ id: 1, content: "开始" })],
+    deps: { signUrl: (k) => `signed://${k}` },
+  });
+  const systemText = messages[0].content as string;
+  assert.match(systemText, /每镜必须有冲突/); // SKILL.md 正文在 system 里
+  assert.match(systemText, /referenceAssetKeys/); // 附件映射说明常驻（有 skill 时也不丢）
+});
+
+test("buildAgentContext：skill 正文超 8k 字符截断并注明", () => {
+  const { messages } = buildAgentContext({
+    session: makeSession({ skillSlug: "big" }),
+    skillBody: "长".repeat(9000),
+    messages: [makeMsg({ id: 1, content: "开始" })],
+    deps: { signUrl: (k) => `signed://${k}` },
+  });
+  const systemText = messages[0].content as string;
+  assert.match(systemText, /技能正文过长，已截断/);
+  assert.ok(systemText.length < 9000 + 1000);
 });

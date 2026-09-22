@@ -29,9 +29,19 @@ export const DEFAULT_AGENT_SYSTEM_PROMPT = [
   "- 只要图片：出资产提示词 → 确认后生图 → 生成完成即提示可交付；",
   "- 跳过生图（用户已有图或直接文生视频）：可直接出视频计划，参考资产用用户附件或已有资产的 key；",
   "- 只要视频：信息足够即可直接出视频计划。",
-  "用户消息里「（附件图片：图N = key）」给出引用编号与 OSS key 的映射——prompt 文本中的「图N」标记与 propose_video_plan 的 referenceAssetKeys 引用均以此映射为准，不要反问用户索要 key。",
   "每一步确认前不要擅自创建生成任务（会产生真实计费）。回答使用中文，简洁专业。",
 ].join("\n");
+
+/**
+ * 附件编号映射说明（无论有无 skill 都注入 system）：用户消息里「（附件图片：图N = key）」
+ * 给出引用编号与 OSS key 的映射——prompt 文本中的「图N」标记与 propose_video_plan 的
+ * referenceAssetKeys 引用均以此映射为准。
+ */
+const ATTACHMENT_MAP_NOTE =
+  "用户消息里「（附件图片：图N = key）」给出引用编号与 OSS key 的映射——prompt 文本中的「图N」标记与 propose_video_plan 的 referenceAssetKeys 引用均以此映射为准，不要反问用户索要 key。";
+
+/** skill 正文注入上限（字符）：超长截断保护，防个别巨大 SKILL.md 灌爆上下文 */
+const SKILL_BODY_MAX_CHARS = 8000;
 
 /** 各 stage 的当前阶段说明（注入 system，约束模型行为） */
 const STAGE_HINTS: Record<AgentStage, string> = {
@@ -115,8 +125,14 @@ export function buildAgentContext(
   const { session, skillBody, deps } = input;
   let tokens = 0;
 
-  // system：skill 正文（或默认提示）+ stage 说明 + 已确认产物摘要
-  const sysParts = [(skillBody?.trim() || DEFAULT_AGENT_SYSTEM_PROMPT)];
+  // system：skill 正文（确定性注入——选了技能的会话每轮上下文都带 SKILL.md 正文，
+  // 不靠模型自觉调 read_skill；超长截断保护）或默认提示 + 附件映射说明 + stage 说明 + 已确认产物摘要
+  let skillText = skillBody?.trim() || DEFAULT_AGENT_SYSTEM_PROMPT;
+  if (skillBody && skillText.length > SKILL_BODY_MAX_CHARS) {
+    skillText =
+      skillText.slice(0, SKILL_BODY_MAX_CHARS) + "\n（技能正文过长，已截断）";
+  }
+  const sysParts = [skillText, ATTACHMENT_MAP_NOTE];
   sysParts.push(STAGE_HINTS[session.stage] ?? "");
   const contextJson = JSON.stringify(session.context);
   if (contextJson !== "{}") {

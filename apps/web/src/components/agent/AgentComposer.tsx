@@ -13,6 +13,7 @@ import type { AgentModelPrefs, AgentSkill } from "@/lib/agentTypes";
 import { composerStore, type ComposerChip } from "@/lib/composerStore";
 import { extractPromptText } from "@/lib/promptText";
 import { labelOfChips, makePill, rebuildEditor, updatePillContent } from "@/lib/promptPills";
+import { PillPreview } from "@/components/PillPreview";
 import { CREATION_TYPES } from "@/lib/models";
 import SkillPicker from "./SkillPicker";
 import PreferencePanel, { type AgentPrefs } from "./PreferencePanel";
@@ -20,6 +21,7 @@ import {
   ArrowUpIcon,
   BotIcon,
   CloseIcon,
+  CLOSE_SVG,
   FolderIcon,
   ImageIcon,
   PlusIcon,
@@ -124,6 +126,16 @@ export default function AgentComposer({
   // 才接受 hover 同步（普通模式/SkillPicker 同约定：打开默认第一项）。
   const hoverReadyRef = useRef(false);
   const atListRef = useRef<HTMLDivElement>(null);
+  // 「/」唤起技能面板：与 @ 同机制（beforeinput 捕获位置，选中后删掉该 / 字符）
+  const slashMarkRef = useRef<{ node: Text; offset: number } | null>(null);
+  const slashPendingRef = useRef(false);
+  const slashTypedRef = useRef(false); // 面板由键入「/」触发（关闭/选中时删掉该字符）
+  // 药丸悬停大预览（与普通模式 PillPreview 一致）
+  const [pillPreview, setPillPreview] = useState<{
+    chip: AttachChip;
+    label: string;
+    anchor: { left: number; bottom: number };
+  } | null>(null);
 
   /** 芯片引用编号（Agent 附件全是图片 → 图1/图2…，规则与普通模式一致） */
   function chipLabel(chip: AttachChip): string | null {
@@ -197,18 +209,26 @@ export default function AgentComposer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chips]);
 
-  // 编辑器 beforeinput：只在真实键入单个「@」时触发引用弹层（粘贴/输入法组合态不触发）
+  // 编辑器 beforeinput：只在真实键入单个「@」/「/」时触发对应弹层（粘贴/输入法组合态不触发）。
+  // 「/」与 @ 同机制：先让字符落进编辑器，onInput 捕获位置，选中技能后删掉该字符。
+  // 注意：技能面板不能在 beforeinput 阶段同步打开——面板搜索框 autoFocus 会抢焦点，
+  // 浏览器随后把「/」投递到搜索框而非编辑器（Chrome headless 实测）。故此处只打标记，
+  // 开面板挪到 onInput（字符已落定）之后。
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
     const onBeforeInput = (e: Event) => {
       const ie = e as InputEvent;
-      if (ie.inputType === "insertText" && ie.data === "@") {
+      if (ie.inputType !== "insertText") return;
+      if (ie.data === "@") {
         atTypedRef.current = true;
         atPendingRef.current = true;
         setAtIndex(0);
         hoverReadyRef.current = false; // 弹层重开：鼠标移动前不受理 hover 抢高亮
-        setRefOpen(true);
+        setRefOpen(true); // @ 弹层无搜索框不抢焦点，可以同步打开
+      } else if (ie.data === "/") {
+        slashTypedRef.current = true;
+        slashPendingRef.current = true; // 开面板在 onInput 里做（见下）
       }
     };
     el.addEventListener("beforeinput", onBeforeInput);
@@ -303,6 +323,87 @@ export default function AgentComposer({
     setRefOpen(false);
     syncPrompt();
     editor.focus();
+  }
+
+  /* ── 技能胶囊（编辑区行首内联元素，会话级状态不是文本内容） ──
+     DOM 节点带 data-no-extract：extractPromptText 提取时整个跳过（不混进 prompt 文本）。
+     纯 DOM API 管理（与 @ 药丸一致），不进 React 渲染树（编辑器是非受控 contentEditable）。 */
+
+  /** 创建技能胶囊节点（名称 + × 移除；× 是 DOM 场景，用 icons.tsx 的 CLOSE_SVG 字符串） */
+  function makeSkillCapsule(s: AgentSkill): HTMLElement {
+    const el = document.createElement("span");
+    el.contentEditable = "false";
+    el.dataset.noExtract = ""; // 提取 prompt 时跳过
+    el.dataset.skillCapsule = s.slug; // 删除检测/去重用
+    el.className =
+      "mr-[0.2em] inline-flex h-[1.5em] items-center gap-[0.3em] whitespace-nowrap rounded-xl border border-accent/25 bg-accent-soft px-[0.4em] align-[-0.3em]";
+    const name = document.createElement("span");
+    name.className = "text-[0.92em] font-medium leading-none text-accent";
+    name.textContent = s.name;
+    const close = document.createElement("span");
+    close.className = "cursor-pointer text-accent/60 hover:text-accent";
+    close.innerHTML = CLOSE_SVG;
+    close.title = "移除技能";
+    close.addEventListener("mousedown", (e) => {
+      e.preventDefault(); // 不抢编辑器焦点
+      onSkillChange(null); // state 变更经 syncSkillCapsule effect 移除节点
+    });
+    el.append(name, close);
+    return el;
+  }
+
+  /** 同步技能胶囊：skill 非空时胶囊在编辑区行首（且是唯一一个），空时移除 */
+  function syncSkillCapsule() {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const existing = editor.querySelector(
+      "[data-skill-capsule]"
+    ) as HTMLElement | null;
+    if (!skill) {
+      existing?.remove();
+      return;
+    }
+    if (existing?.dataset.skillCapsule === skill.slug) return; // 已是当前技能
+    existing?.remove();
+    const capsule = makeSkillCapsule(skill);
+    editor.insertBefore(capsule, editor.firstChild);
+    // 胶囊后无内容时补空格，便于继续输入
+    if (!capsule.nextSibling) capsule.after(document.createTextNode(" "));
+  }
+
+  // skill 变化 → 同步胶囊（含快照恢复：page.tsx 从 composerStore 恢复 agentSkill 后传入）
+  useEffect(() => {
+    syncSkillCapsule();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skill]);
+
+  /** 删掉键入触发技能面板的那个「/」字符（触发字符不是内容；选中/关闭面板都删） */
+  function removeSlashChar() {
+    slashTypedRef.current = false;
+    const mark = slashMarkRef.current;
+    slashMarkRef.current = null;
+    if (
+      mark &&
+      mark.node.parentNode &&
+      mark.node.textContent?.[mark.offset] === "/"
+    ) {
+      mark.node.textContent =
+        mark.node.textContent.slice(0, mark.offset) +
+        mark.node.textContent.slice(mark.offset + 1);
+    }
+    syncPrompt();
+  }
+
+  /** 技能面板开闭收口（包装后传给 SkillPicker）：关闭时清理触发字符「/」 */
+  function handleSkillPopChange(open: boolean) {
+    setSkillPopOpen(open);
+    if (!open && slashTypedRef.current) removeSlashChar();
+  }
+
+  /** 选中技能（按钮面板与「/」路径同一收口）：替换掉触发字符「/」 */
+  function handleSkillSelect(s: AgentSkill | null) {
+    if (slashTypedRef.current) removeSlashChar();
+    onSkillChange(s);
   }
 
   // 「+ 参考媒体」弹层：点容器外关闭（data-pop 模式）
@@ -505,7 +606,10 @@ export default function AgentComposer({
     });
     setBusy(false);
     if (ok) {
-      if (editorRef.current) editorRef.current.innerHTML = "";
+      if (editorRef.current) {
+        editorRef.current.innerHTML = "";
+        syncSkillCapsule(); // 清空把胶囊一并抹掉了，发送成功但技能保留 → 手动补回行首胶囊
+      }
       setText("");
       setChips([]);
     } else {
@@ -577,27 +681,16 @@ export default function AgentComposer({
         ))}
       </div>
 
-      {/* 文本输入区（行内容器：技能芯片在文本最前、与首行文字平齐，编辑器跟随其后）。
-          编辑器是 contentEditable 非受控富文本：@ 引用药丸内嵌（与普通模式同一套机制） */}
+      {/* 文本输入区。编辑器是 contentEditable 非受控富文本：@ 引用药丸与技能胶囊
+          都是编辑区内的真实内嵌节点（技能胶囊由 syncSkillCapsule 用 DOM API 维护在行首，
+          带 data-no-extract 不进 prompt 文本；普通 React 子节点会被非受控 DOM 覆盖故不写在 JSX 里） */}
       <div className="relative flex items-start gap-2 px-1 py-1" data-agent-ref-pop>
-        {skill && (
-          <span className="mt-[3px] inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-accent/25 bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
-            {skill.name}
-            <button
-              onClick={() => onSkillChange(null)}
-              title="移除技能"
-              className="text-accent/60 hover:text-accent"
-            >
-              <CloseIcon width={10} height={10} />
-            </button>
-          </span>
-        )}
         <div
           ref={editorRef}
           contentEditable
           suppressContentEditableWarning
           data-placeholder="和 Agent 一起创作：描述你的短剧想法，@ 引用附件图片，或敲「/」选择技能"
-          className="max-h-40 min-h-[4.5rem] min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words py-0.5 text-[15px] leading-6 text-ink focus:outline-none"
+          className="max-h-72 min-h-[9rem] min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words py-0.5 text-[15px] leading-6 text-ink focus:outline-none"
           onInput={() => {
             // 键入 @ 后的首个 input：记录 @ 字符位置（供确认时替换）
             if (atPendingRef.current) {
@@ -616,6 +709,26 @@ export default function AgentComposer({
                 }
               }
             }
+            // 键入「/」同理：记录位置（选中技能后删掉该字符）。
+            // 捕获完位置后才打开技能面板（beforeinput 阶段同步打开会被面板搜索框
+            // autoFocus 抢焦点，「/」会被投递到搜索框——实测 bug）
+            if (slashPendingRef.current) {
+              slashPendingRef.current = false;
+              const sel = window.getSelection();
+              if (sel && sel.rangeCount > 0) {
+                const r = sel.getRangeAt(0);
+                if (
+                  r.startContainer.nodeType === Node.TEXT_NODE &&
+                  r.startOffset > 0
+                ) {
+                  const tn = r.startContainer as Text;
+                  if (tn.textContent?.[r.startOffset - 1] === "/") {
+                    slashMarkRef.current = { node: tn, offset: r.startOffset - 1 };
+                  }
+                }
+              }
+              setSkillPopOpen(true); // 技能列表加载由 SkillPicker 的 open 监听统一做
+            }
             // @ 被退格删除或被其他输入改变时：关闭弹层并清除触发状态
             if (refOpen && atTypedRef.current) {
               const mark = atMarkRef.current;
@@ -628,6 +741,13 @@ export default function AgentComposer({
                 atMarkRef.current = null;
                 setRefOpen(false);
               }
+            }
+            // 技能胶囊被退格删掉（contentEditable 原子删除）→ 同步清空技能选择
+            if (
+              skill &&
+              !editorRef.current?.querySelector("[data-skill-capsule]")
+            ) {
+              onSkillChange(null);
             }
             syncPrompt();
           }}
@@ -664,17 +784,35 @@ export default function AgentComposer({
                 return;
               }
             }
-            // 「/」唤起技能面板：仅输入框为空时（防正文误触），输入法组合态不触发，
-            // preventDefault 保证 / 字符不留入文本
-            if (e.key === "/" && text === "" && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              setSkillPopOpen(true);
-              return;
-            }
             if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
               e.preventDefault();
               void handleSend();
             }
+          }}
+          onMouseOver={(e) => {
+            // 药丸悬停大预览（事件委托，同普通模式；技能胶囊无 data-token 不触发）
+            const pill = (e.target as HTMLElement).closest?.("[data-token]");
+            if (!pill) return;
+            const label = (pill as HTMLElement).dataset.token!;
+            const chip = chips.find((c) => chipLabel(c) === label);
+            if (!chip) return;
+            const rect = (pill as HTMLElement).getBoundingClientRect();
+            setPillPreview({
+              chip,
+              label,
+              anchor: {
+                left: rect.left,
+                bottom: window.innerHeight - rect.top + 6,
+              },
+            });
+          }}
+          onMouseOut={(e) => {
+            const pill = (e.target as HTMLElement).closest?.("[data-token]");
+            if (!pill) return;
+            // 仍在同一药丸内移动（子元素间切换）不关闭预览，防抖
+            const to = e.relatedTarget as Node | null;
+            if (to && (pill as HTMLElement).contains(to)) return;
+            setPillPreview(null);
           }}
         />
         {/* @ 引用弹层：列出当前附件芯片（图N 编号），点击/Enter 插入药丸 */}
@@ -731,6 +869,15 @@ export default function AgentComposer({
         )}
       </div>
 
+      {/* 药丸悬停大预览（与普通模式同款 PillPreview，portal 不被编辑器裁剪） */}
+      {pillPreview && (
+        <PillPreview
+          chip={pillPreview.chip}
+          label={pillPreview.label}
+          anchor={pillPreview.anchor}
+        />
+      )}
+
       {/* 底部工具行：创作类型切换 → 自动（偏好）→ 技能 → @ 资产库 → 最右圆形发送 */}
       <div className="mt-1 flex flex-wrap items-center gap-1.5">
         <div className="relative" data-agent-ctype-pop>
@@ -773,10 +920,10 @@ export default function AgentComposer({
         <PreferencePanel prefs={prefs} onChange={onPrefsChange} />
         <SkillPicker
           selected={skill}
-          onSelect={onSkillChange}
+          onSelect={handleSkillSelect}
           onToast={onToast}
           open={skillPopOpen}
-          onOpenChange={setSkillPopOpen}
+          onOpenChange={handleSkillPopChange}
         />
         {/* @ 唤起「引用素材」弹层（当前附件芯片，图N 编号；资产库加图走左上角 +）。
             按钮与弹层同挂 data-agent-ref-pop 标记（点按钮不算「外部点击」） */}

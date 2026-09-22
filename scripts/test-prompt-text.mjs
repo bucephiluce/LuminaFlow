@@ -28,6 +28,12 @@ eq(extractPromptText(root([pill("视频2"), text("和"), pill("音频1"), text("
 eq(extractPromptText(root([])), "", "空内容");
 // 7. 退化后的纯文本标记（无 dataset 的普通 span）
 eq(extractPromptText(root([el("span", [text("图3")])])), "图3", "普通span按文本提取");
+// 8. data-no-extract 元素整个跳过（Agent 编辑区行首的技能胶囊不进 prompt 文本）
+eq(
+  extractPromptText(root([el("span", [text("技能胶囊")], { noExtract: "" }), text("写个短剧")])),
+  "写个短剧",
+  "data-no-extract 跳过"
+);
 
 console.log(`\n${passed} 通过, ${failed} 失败`);
 process.exit(failed ? 1 : 0);
