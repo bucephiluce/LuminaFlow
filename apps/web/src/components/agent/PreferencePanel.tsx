@@ -1,8 +1,8 @@
-// Agent 生成偏好面板（对齐参考 UI）：顶部「自动」开关（开=清空自定义回到系统默认，
-// 关=展开自定义）；「图片」「视频」两个 Tab——图片 Tab = 比例九宫格 + 清晰度（1K/2K/4K）+
-// 生图模型；视频 Tab = 比例 + 清晰度（480P/720P/1080P）+ 生视频模型。
-// 缺省（null）= 该项自动；比例档与 contracts 的 AGENT_IMAGE_RATIOS/AGENT_VIDEO_RATIOS 同源
-//（web 不依赖 contracts 包，本地副本，改档时两边同步）。
+// Agent 生成偏好面板（对齐参考 UI）：顶部开关（自动=系统默认；自定义=展开自定义项）。
+// 进入自定义时按推荐默认填好：图片 2:3 / 1K / GPT Image 2 VIP，视频 16:9 / 720P /
+// Wan3.0-Video-Prime——可逐项再改。「图片」「视频」两个 Tab：比例九宫格 + 清晰度胶囊 +
+// 模型下拉。缺省（null）= 该项自动；比例档与 contracts 的 AGENT_IMAGE_RATIOS/
+// AGENT_VIDEO_RATIOS 同源（web 不依赖 contracts 包，本地副本，改档时两边同步）。
 "use client";
 
 import { useEffect, useState } from "react";
@@ -17,6 +17,16 @@ export interface AgentPrefs {
   videoRatio: string | null; // 视频比例
   videoResolution: string | null; // 视频清晰度
 }
+
+/** 进入自定义时的推荐默认（用户可逐项再改） */
+const CUSTOM_DEFAULTS: Required<AgentPrefs> = {
+  imageModel: "gpt-image-2-vip",
+  videoModel: "wan3.0-video-prime",
+  imageRatio: "2:3",
+  imageQuality: "1K",
+  videoRatio: "16:9",
+  videoResolution: "720P",
+};
 
 /** 图片比例九宫格（与 contracts AGENT_IMAGE_RATIOS 同源） */
 const IMAGE_RATIOS = ["auto", "1:1", "3:4", "16:9", "4:3", "9:16", "2:3", "3:2", "21:9"] as const;
@@ -82,7 +92,7 @@ function RatioGrid({
   );
 }
 
-/** 胶囊单选组（清晰度/模型通用；value=null 表示自动） */
+/** 胶囊单选组（清晰度用；value=null 表示自动） */
 function PillGroup({
   options,
   value,
@@ -109,6 +119,32 @@ function PillGroup({
         </button>
       ))}
     </div>
+  );
+}
+
+/** 模型下拉（自定义态模型收敛为下拉列表，选项多也不挤面板） */
+function ModelSelect({
+  options,
+  value,
+  onChange,
+}: {
+  options: readonly { value: string; label: string; desc?: string }[];
+  value: string | null;
+  onChange(v: string): void;
+}) {
+  return (
+    <select
+      value={value ?? options[0]?.value ?? ""}
+      onChange={(e) => onChange(e.target.value)}
+      className="w-full cursor-pointer rounded-xl border border-hairline bg-surface px-3 py-2 text-sm text-ink outline-none transition focus:border-accent"
+    >
+      {options.map((o) => (
+        <option key={o.value} value={o.value}>
+          {o.label}
+          {o.desc ? `（${o.desc}）` : ""}
+        </option>
+      ))}
+    </select>
   );
 }
 
@@ -159,10 +195,12 @@ export default function PreferencePanel({
         <span className="text-xs text-faint">▾</span>
       </button>
       {open && (
-        <div className="absolute bottom-full left-0 z-40 mb-2 flex w-80 flex-col gap-3 rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop">
-          {/* 自动开关：开=清空自定义回到系统默认并收起；关=展开自定义项（不写值） */}
+        <div className="absolute bottom-full left-0 z-40 mb-2 flex w-[340px] flex-col gap-3 rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop">
+          {/* 开关：自动=清空自定义回系统默认；自定义=展开并按推荐默认填好（可逐项再改） */}
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-ink">自动</span>
+            <span className="text-sm font-medium text-ink">
+              {customizing ? "自定义" : "自动"}
+            </span>
             <button
               role="switch"
               aria-checked={!customizing}
@@ -179,7 +217,16 @@ export default function PreferencePanel({
                   });
                   setCustomizing(false);
                 } else {
-                  setCustomizing(true); // 展开自定义（prefs 不动，改哪项写哪项）
+                  // 进自定义：已改的项保留，未改的项填推荐默认
+                  onChange({
+                    imageModel: prefs.imageModel ?? CUSTOM_DEFAULTS.imageModel,
+                    videoModel: prefs.videoModel ?? CUSTOM_DEFAULTS.videoModel,
+                    imageRatio: prefs.imageRatio ?? CUSTOM_DEFAULTS.imageRatio,
+                    imageQuality: prefs.imageQuality ?? CUSTOM_DEFAULTS.imageQuality,
+                    videoRatio: prefs.videoRatio ?? CUSTOM_DEFAULTS.videoRatio,
+                    videoResolution: prefs.videoResolution ?? CUSTOM_DEFAULTS.videoResolution,
+                  });
+                  setCustomizing(true);
                 }
               }}
               className={`flex h-5 w-9 items-center rounded-full p-0.5 transition ${
@@ -194,7 +241,7 @@ export default function PreferencePanel({
           </div>
           <p className="-mt-1 text-xs text-faint">
             {customizing
-              ? "自定义各项参数（未改的项仍为自动）"
+              ? "已按推荐默认填好（图片 2:3·1K，视频 16:9·720P·Prime），可逐项调整"
               : "全部使用系统默认（生图 GPT Image 2 VIP / 生视频 Wan3.0-Video，视频 720P）"}
           </p>
 
@@ -246,15 +293,12 @@ export default function PreferencePanel({
                   </div>
                   <div>
                     <p className="mb-2 text-xs font-medium text-muted">生图模型</p>
-                    <PillGroup
-                      options={[
-                        { value: null, label: "自动" },
-                        ...IMAGE_MODELS.map((m) => ({
-                          value: m.value as string,
-                          label: m.label,
-                          desc: m.desc,
-                        })),
-                      ]}
+                    <ModelSelect
+                      options={IMAGE_MODELS.map((m) => ({
+                        value: m.value as string,
+                        label: m.label,
+                        desc: m.desc,
+                      }))}
                       value={prefs.imageModel}
                       onChange={(v) => onChange({ ...prefs, imageModel: v })}
                     />
@@ -287,15 +331,12 @@ export default function PreferencePanel({
                   </div>
                   <div>
                     <p className="mb-2 text-xs font-medium text-muted">生视频模型</p>
-                    <PillGroup
-                      options={[
-                        { value: null, label: "自动" },
-                        ...MODELS.map((m) => ({
-                          value: m.value as string,
-                          label: m.label,
-                          desc: m.desc,
-                        })),
-                      ]}
+                    <ModelSelect
+                      options={MODELS.map((m) => ({
+                        value: m.value as string,
+                        label: m.label,
+                        desc: m.desc,
+                      }))}
                       value={prefs.videoModel}
                       onChange={(v) => onChange({ ...prefs, videoModel: v })}
                     />

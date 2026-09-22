@@ -25,6 +25,8 @@ function sleepSync(ms) {
 // 启动前清理占用我方端口的残留进程：上次异常退出（强杀/控制台直接关）会留下
 // 孤儿 node 占着 3000/3001/3002，next dev 端口被占会静默改用 3001——那正是
 // API 的端口，会把整套栈搅乱。宁可启动慢一点也要先清干净。
+// 注意：不仅启动时要清——子进程崩溃时它的壳（cmd/pnpm）死了，但 next/tsx 孙子
+// 进程可能存活继续占端口（真实踩过），所以每次重启、停止前也都要清。
 function freePorts() {
   if (process.platform !== "win32") return;
   const out = spawnSync("netstat", ["-ano"], { encoding: "utf8" }).stdout || "";
@@ -34,7 +36,7 @@ function freePorts() {
     if (m) pids.add(m[2]);
   }
   for (const pid of pids) {
-    console.log(`[dev] 端口被上次残留的进程占用，清理 PID ${pid}`);
+    console.log(`[dev] 端口被残留的进程占用，清理 PID ${pid}`);
     spawnSync("taskkill", ["/PID", pid, "/T", "/F"], { stdio: "ignore" });
   }
   if (pids.size) sleepSync(2000); // 等端口真正释放
@@ -51,8 +53,7 @@ let stopping = false;
 const liveChildren = new Set();
 
 function killTree(child) {
-  // Windows 下 child 是 cmd.exe 壳，child.kill() 杀不到 node 孙子进程
-  // （端口会被孤儿进程占用导致下次启动 EADDRINUSE），必须 taskkill /T 杀整棵树
+  // Windows 下 child 是 cmd.exe 壳，child.kill() 杀不到 node 孙子进程，必须 /T 杀整棵树
   if (process.platform === "win32" && child.pid) {
     spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
   } else {
@@ -64,8 +65,9 @@ function stopAll(code) {
   if (stopping) return;
   stopping = true;
   for (const child of liveChildren) killTree(child);
-  // 给 taskkill 一点时间再退，避免端口未释放
-  setTimeout(() => process.exit(code), 500);
+  // 壳死了孙子可能还活着，按端口再清一遍（taskkill 是 spawnSync 同步完成，直接退出即可）
+  freePorts();
+  process.exit(code);
 }
 
 // Windows 下 pnpm 是 .cmd，spawn 必须走 shell（Node 安全限制），否则报 EINVAL
@@ -91,7 +93,9 @@ function start({ name, cmd }, state) {
     const delay = Math.min(2000 * state.restarts, 10000);
     console.warn(`[dev] ${name} 异常退出（code=${code}），${delay / 1000}s 后自动重启（第 ${state.restarts}/${MAX_RESTARTS} 次）`);
     setTimeout(() => {
-      if (!stopping) start({ name, cmd }, state);
+      if (stopping) return;
+      freePorts(); // 崩溃进程的孙子可能还占着端口，先清再起
+      start({ name, cmd }, state);
     }, delay);
   });
   return child;
