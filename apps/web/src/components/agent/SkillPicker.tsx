@@ -193,12 +193,16 @@ export default function SkillPicker({
   selected,
   onSelect,
   onToast,
+  open,
+  onOpenChange,
 }: {
   selected: AgentSkill | null;
   onSelect(skill: AgentSkill | null): void;
   onToast(msg: string): void;
+  /** 受控开闭（按钮入口与输入框「/」快捷键共用同一面板，行为一致） */
+  open: boolean;
+  onOpenChange(open: boolean): void;
 }) {
-  const [open, setOpen] = useState(false);
   const [skills, setSkills] = useState<AgentSkill[]>([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
@@ -253,12 +257,12 @@ export default function SkillPicker({
     if (!open) return;
     const onDown = (e: PointerEvent) => {
       if (!(e.target as Element | null)?.closest?.("[data-skill-pop]")) {
-        setOpen(false);
+        onOpenChange(false);
       }
     };
     document.addEventListener("pointerdown", onDown, true);
     return () => document.removeEventListener("pointerdown", onDown, true);
-  }, [open]);
+  }, [open, onOpenChange]);
 
   const filtered = skills.filter(
     (s) =>
@@ -273,7 +277,7 @@ export default function SkillPicker({
       <button
         onClick={() => {
           const next = !open;
-          setOpen(next);
+          onOpenChange(next);
           if (next) {
             void load(); // 打开时拉列表（命中模块级缓存则不请求）
             void fetchIsAdmin().then(setIsAdmin); // admin 判定（决定删除按钮显隐）
@@ -308,12 +312,12 @@ export default function SkillPicker({
               filtered.map((s) => (
                 <div
                   key={s.slug}
-                  className="flex items-center gap-1 transition hover:bg-paper"
+                  className="flex items-center gap-1 transition hover:bg-accent-soft"
                 >
                   <button
                     onClick={() => {
                       onSelect(s);
-                      setOpen(false);
+                      onOpenChange(false);
                     }}
                     className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left"
                   >
@@ -332,7 +336,10 @@ export default function SkillPicker({
                   {/* 删除入口仅 admin（与后端 DELETE /api/skills/:slug 的判定一致） */}
                   {isAdmin && (
                     <button
-                      onClick={() => void removeSkill(s)}
+                      onClick={(e) => {
+                        e.stopPropagation(); // 不触发选中
+                        void removeSkill(s);
+                      }}
                       title={`删除技能 ${s.name}`}
                       className="mr-2 shrink-0 rounded-md p-1 text-faint transition hover:bg-danger-soft hover:text-danger"
                     >
@@ -345,7 +352,7 @@ export default function SkillPicker({
           </div>
           <button
             onClick={() => {
-              setOpen(false);
+              onOpenChange(false);
               setUploadOpen(true);
             }}
             className="flex w-full items-center gap-2 border-t border-hairline px-3 py-2.5 text-sm text-muted transition hover:bg-paper hover:text-accent"

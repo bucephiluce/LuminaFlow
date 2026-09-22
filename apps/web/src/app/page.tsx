@@ -15,7 +15,7 @@ import type {
   UploadKind,
 } from "@/lib/types";
 import { extractPromptText } from "@/lib/promptText";
-import { IMAGE_MODELS, MODELS, modelLabelOf } from "@/lib/models";
+import { CREATION_TYPES, IMAGE_MODELS, MODELS, modelLabelOf } from "@/lib/models";
 import type { AgentSession, AgentSkill } from "@/lib/agentTypes";
 import AgentPanel from "@/components/agent/AgentPanel";
 import AgentComposer, {
@@ -61,12 +61,6 @@ const RATIOS: { value: string; label: string }[] = [
   { value: "3:4", label: "3:4" },
   { value: "9:16", label: "9:16" },
 ];
-// 创作类型（agent 为 Agent 短剧制作模式：主区域与 composer 整体切换）
-const CREATION_TYPES = [
-  { value: "video", label: "视频生成" },
-  { value: "image", label: "图片生成" },
-  { value: "agent", label: "Agent 模式" },
-] as const;
 const IMAGE_QUALITIES = ["low", "medium", "high"] as const;
 // 图片生成分辨率表（10 比例 × 3 档；gpt-image 系列实测接受任意 WxH，不限文档列表）
 const IMAGE_RESOLUTION_ROWS: { ratio: string; tiers: [string, string, string] }[] = [
@@ -1244,8 +1238,42 @@ export default function Home() {
     }
   }, [tasks, conversations, currentConvId, refreshConversations]);
 
-  /** 新建对话并切换 */
+  /** 新建对话：Agent 模式下新建 Agent 会话（带当前 composer 的技能/模型偏好选择），
+   *  普通模式行为不变（建普通对话）。就地切换，无跳页感 */
   async function createConversation() {
+    if (isAgent) {
+      try {
+        const res = await fetch("/api/agent/sessions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...(agentSkill ? { skillSlug: agentSkill.slug } : {}),
+            ...(agentPrefs.imageModel || agentPrefs.videoModel
+              ? {
+                  modelPrefs: {
+                    ...(agentPrefs.imageModel
+                      ? { imageModel: agentPrefs.imageModel }
+                      : {}),
+                    ...(agentPrefs.videoModel
+                      ? { videoModel: agentPrefs.videoModel }
+                      : {}),
+                  },
+                }
+              : {}),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(data.error ?? "新建会话失败");
+          return;
+        }
+        await refreshAgentSessions();
+        setCurrentAgentSessionId(data.session.id);
+      } catch {
+        showToast("网络异常，新建会话失败");
+      }
+      return;
+    }
     try {
       const res = await fetch("/api/conversations", {
         method: "POST",
@@ -1274,6 +1302,19 @@ export default function Home() {
       return;
     }
     await refreshConversations();
+  }
+
+  /** 删除 Agent 会话（生成中/结果未知任务后端拒删，错误 toast 出来） */
+  async function deleteAgentSession(id: number) {
+    if (!window.confirm("确定删除该 Agent 会话及其全部生成记录吗？")) return;
+    const res = await fetch(`/api/agent/sessions/${id}`, { method: "DELETE" });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      showToast(data.error ?? "删除会话失败");
+      return;
+    }
+    if (currentAgentSessionId === id) setCurrentAgentSessionId(null);
+    await refreshAgentSessions();
   }
 
   // 各类素材用量（驱动上传菜单「剩余x/y」）
@@ -2344,7 +2385,8 @@ export default function Home() {
             <p className="px-2 py-1 text-[11px] font-medium uppercase tracking-wider text-faint">最近</p>
             {recentItems.map((item) =>
               item.kind === "agent" ? (
-                /* Agent 会话：机器人图标占位 + Agent 徽标；点击切 Agent 模式并加载（MVP 不提供删除） */
+                /* Agent 会话：机器人图标占位（封面右下角 Agent 角标，不占标题行）；
+                   删除按钮与普通对话同款 hover 出现（MVP 起已支持删除端点） */
                 <div
                   key={`a${item.id}`}
                   onClick={() => {
@@ -2357,8 +2399,11 @@ export default function Home() {
                       : "hover:bg-paper"
                   }`}
                 >
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-paper text-faint">
+                  <span className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-paper text-faint">
                     <BotIcon width={16} height={16} />
+                    <span className="absolute -bottom-1 -right-1 rounded bg-accent-soft px-0.5 text-[9px] font-medium leading-3 text-accent">
+                      Agent
+                    </span>
                   </span>
                   <span
                     className={`flex-1 truncate text-sm ${
@@ -2369,9 +2414,16 @@ export default function Home() {
                   >
                     {item.title}
                   </span>
-                  <span className="shrink-0 rounded bg-accent-soft px-1 py-0.5 text-[10px] font-medium text-accent">
-                    Agent
-                  </span>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void deleteAgentSession(item.id);
+                    }}
+                    title="删除会话"
+                    className="hidden shrink-0 text-faint transition hover:text-danger group-hover:block"
+                  >
+                    <CloseIcon width={12} height={12} />
+                  </button>
                 </div>
               ) : (
               <div
@@ -2478,6 +2530,7 @@ export default function Home() {
                   agentSendRef.current?.(input) ?? Promise.resolve(false)
                 }
                 onToast={showToast}
+                onSwitchCreationType={switchCreationType}
               />
             ) : (
             <>

@@ -1,5 +1,13 @@
 // 生成模型常量（page.tsx 与 Agent 偏好面板共用，避免页面组件被反向 import）
 
+/** 创作类型（agent 为 Agent 短剧制作模式：主区域与 composer 整体切换；
+ *  page.tsx 主 composer 与 AgentComposer 的创作类型切换器共用此表） */
+export const CREATION_TYPES = [
+  { value: "video", label: "视频生成" },
+  { value: "image", label: "图片生成" },
+  { value: "agent", label: "Agent 模式" },
+] as const;
+
 /** 视频生成模型（Wan3.0，首个为默认） */
 export const MODELS = [
   { value: "wan3.0-video", label: "Wan3.0-Video", desc: "标准版" },

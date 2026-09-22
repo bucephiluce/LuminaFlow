@@ -536,3 +536,104 @@ test("DELETE /api/skills/:slug：成功——OSS 对象全删并返回 ok", asyn
   assert.deepEqual(deleted, [["skills/drama/SKILL.md", "skills/drama/scripts/a.sh"]]);
   await app.close();
 });
+
+/* ==================== DELETE /api/agent/sessions/:id ==================== */
+
+test("DELETE agent 会话：非本人 → 404", async () => {
+  const { db } = makeDb(() => []); // 归属查询返回空
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject({
+    method: "DELETE",
+    url: "/api/agent/sessions/11",
+    headers: { cookie: `${SESSION_COOKIE.name}=${validSessionCookie()}` },
+  });
+  assert.equal(res.statusCode, 404);
+  assert.deepEqual(res.json(), { error: "会话不存在" });
+  await app.close();
+});
+
+test("DELETE agent 会话：有进行中任务 → 400；submit_unknown 也 400", async () => {
+  const base = defaultOnQuery();
+  const { db } = makeDb((sql, _args) => {
+    if (sql.includes("COUNT(*)") && sql.includes("generation_records")) {
+      return [{ n: 2 }];
+    }
+    return base(sql);
+  });
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject({
+    method: "DELETE",
+    url: "/api/agent/sessions/11",
+    headers: { cookie: `${SESSION_COOKIE.name}=${validSessionCookie()}` },
+  });
+  assert.equal(res.statusCode, 400);
+  assert.match(res.json().error, /生成中或结果未知/);
+  await app.close();
+});
+
+test("DELETE agent 会话：进行中任务的拦截 SQL 覆盖 queued/running/submit_unknown", async () => {
+  const base = defaultOnQuery();
+  const { db, poolCalls } = makeDb((sql, _args) => {
+    if (sql.includes("COUNT(*)") && sql.includes("generation_records")) {
+      return [{ n: 0 }];
+    }
+    if (sql.includes("video_path")) return [];
+    return base(sql);
+  });
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject({
+    method: "DELETE",
+    url: "/api/agent/sessions/11",
+    headers: { cookie: `${SESSION_COOKIE.name}=${validSessionCookie()}` },
+  });
+  assert.equal(res.statusCode, 200);
+  const guard = poolCalls.find((c) => c.sql.includes("COUNT(*)"))!;
+  assert.match(guard.sql, /'queued','running','submit_unknown'/);
+  await app.close();
+});
+
+test("DELETE agent 会话：成功级联——终态任务删除、OSS 产物清理、会话行删除（消息/工具 FK 级联）", async () => {
+  const base = defaultOnQuery();
+  const { db, poolCalls } = makeDb((sql, _args) => {
+    if (sql.includes("COUNT(*)")) return [{ n: 0 }];
+    if (sql.includes("video_path")) {
+      return [
+        { video_path: "assets/generated/images/7/a.png" },
+        { video_path: "assets/generated/videos/7/b.mp4" },
+      ];
+    }
+    return base(sql);
+  });
+  const ossDeleted: string[] = [];
+  const oss = {
+    delete: async (key: string) => {
+      ossDeleted.push(key);
+      return {};
+    },
+  } as unknown as OssClient;
+  const app = await buildApp(makeDeps({ db, oss }));
+  const res = await app.inject({
+    method: "DELETE",
+    url: "/api/agent/sessions/11",
+    headers: { cookie: `${SESSION_COOKIE.name}=${validSessionCookie()}` },
+  });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.json(), { ok: true });
+  // OSS 产物逐个删除
+  assert.deepEqual(ossDeleted, [
+    "assets/generated/images/7/a.png",
+    "assets/generated/videos/7/b.mp4",
+  ]);
+  // 终态任务与会话行删除（消息/工具记录靠 FK 级联，无需单独 SQL）
+  assert.ok(
+    poolCalls.some(
+      (c) =>
+        c.sql.includes("DELETE FROM generation_records") &&
+        c.sql.includes("agent_session_id")
+    )
+  );
+  assert.ok(
+    poolCalls.some((c) => c.sql.includes("DELETE FROM agent_sessions"))
+  );
+  await app.close();
+});

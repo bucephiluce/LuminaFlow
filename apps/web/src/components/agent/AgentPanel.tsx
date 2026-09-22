@@ -525,7 +525,9 @@ export default function AgentPanel({
     list.filter((t) => t.status !== "queued" && t.status !== "running").length;
 
   return (
-    <main className="mx-auto w-full max-w-3xl px-6 pb-[340px]">
+    /* 外壳与任务流容器完全一致（max-w-5xl/px-6/pb-[340px]），内容列收窄居中保持对话可读性 */
+    <main className="mx-auto w-full max-w-5xl px-6 pb-[340px]">
+      <div className="mx-auto max-w-3xl">
       {/* 会话头：标题 + stage 标签 */}
       <div className="mt-8 flex items-center gap-2">
         <h2 className="text-base font-semibold text-ink">{displayTitle}</h2>
@@ -796,6 +798,7 @@ export default function AgentPanel({
             </div>
           </div>
         )}
+      </div>
     </main>
   );
 }

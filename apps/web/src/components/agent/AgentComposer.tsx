@@ -1,5 +1,7 @@
-// Agent 模式 composer：消息输入（textarea）+ 「+ 参考媒体」素材入口（与主 composer 同形态）+
-// 技能/偏好/发送。发送逻辑（建会话/发消息）在 AgentPanel，经 props.onSend 调用；成功才清空输入。
+// Agent 模式 composer（布局对齐参考 UI）：
+// 首行 = 方形「+」附件块（上传图片/从资产库选择）+ 技能芯片 + 图片缩略图（hover 显 ×）；
+// 其下为文本输入区；底部工具行 = 创作类型切换（accent）→ 自动（偏好）→ 技能 → @（资产库）→ 圆形发送。
+// 发送逻辑（建会话/发消息）在 AgentPanel，经 props.onSend 调用；成功才清空输入。
 // 草稿与附件快照进 composerStore（就地切换创作类型不丢输入）。
 // Agent 附件 MVP 仅支持图片（多模态上下文只注入图片；视频/音频不入口，如需后续扩展）。
 "use client";
@@ -8,14 +10,18 @@ import { useEffect, useRef, useState } from "react";
 import type { AssetObject } from "@/lib/types";
 import type { AgentSkill } from "@/lib/agentTypes";
 import { composerStore, type ComposerChip } from "@/lib/composerStore";
+import { CREATION_TYPES } from "@/lib/models";
 import SkillPicker from "./SkillPicker";
 import PreferencePanel, { type AgentPrefs } from "./PreferencePanel";
 import {
   ArrowUpIcon,
+  BotIcon,
   CloseIcon,
   FolderIcon,
+  ImageIcon,
   PlusIcon,
   UploadIcon,
+  VideoIcon,
   WarningIcon,
 } from "@/components/icons";
 
@@ -65,6 +71,7 @@ export default function AgentComposer({
   onPrefsChange,
   onSend,
   onToast,
+  onSwitchCreationType,
 }: {
   skill: AgentSkill | null;
   onSkillChange(skill: AgentSkill | null): void;
@@ -73,6 +80,8 @@ export default function AgentComposer({
   /** 返回 true 表示发送成功（清空输入）；失败保留内容 */
   onSend(input: AgentSendInput): Promise<boolean>;
   onToast(msg: string): void;
+  /** 创作类型切换（Agent 模式的切回视频/图片入口，回调到 page.tsx 的 switchCreationType） */
+  onSwitchCreationType(next: string): void;
 }) {
   // 草稿与附件从模块级快照恢复（就地切换创作类型/切页不丢）
   const snap = composerStore.snapshot;
@@ -81,6 +90,10 @@ export default function AgentComposer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [mediaPop, setMediaPop] = useState(false);
+  // 技能面板开闭（按钮入口与输入框「/」快捷键共用同一受控面板）
+  const [skillPopOpen, setSkillPopOpen] = useState(false);
+  // 创作类型切换弹层
+  const [ctypePop, setCtypePop] = useState(false);
   // 资产库选择弹层（MVP 仅图片）
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerAssets, setPickerAssets] = useState<AssetObject[]>([]);
@@ -120,6 +133,18 @@ export default function AgentComposer({
     document.addEventListener("pointerdown", onDown, true);
     return () => document.removeEventListener("pointerdown", onDown, true);
   }, [mediaPop]);
+
+  // 创作类型弹层：点容器外关闭（同上模式）
+  useEffect(() => {
+    if (!ctypePop) return;
+    const onDown = (e: PointerEvent) => {
+      if (!(e.target as Element | null)?.closest?.("[data-agent-ctype-pop]")) {
+        setCtypePop(false);
+      }
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    return () => document.removeEventListener("pointerdown", onDown, true);
+  }, [ctypePop]);
 
   /** 浏览器直连 OSS 上传（POST Policy 三步：取凭证 → xhr 直传 → 登记；字段顺序与坑 12 一致） */
   async function uploadOne(file: File, chip: AttachChip) {
@@ -271,10 +296,14 @@ export default function AgentComposer({
   }
 
   const anyUploading = chips.some((c) => c.status === "uploading");
+  // 发送禁用：空文本且无就绪附件（参考 UI 规范）；busy/上传中始终禁用
+  const readyCount = chips.filter((c) => c.status === "ready").length;
+  const sendDisabled = busy || anyUploading || (!text.trim() && readyCount === 0);
 
   async function handleSend() {
-    const trimmed = text.trim();
-    if (!trimmed || busy || anyUploading) return;
+    // 文本为空但有附件时发占位文案（后端 content 非空约束；模型结合图片理解意图）
+    const trimmed = text.trim() || "（见附件图片）";
+    if (busy || anyUploading || (!text.trim() && readyCount === 0)) return;
     setBusy(true);
     setError("");
     const ok = await onSend({
@@ -302,30 +331,15 @@ export default function AgentComposer({
 
   return (
     <div>
-      {/* 技能芯片（选中后挂 composer，可移除） */}
-      {skill && (
-        <div className="mb-2 flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-xl border border-accent/25 bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
-            {skill.name}
-            <button
-              onClick={() => onSkillChange(null)}
-              title="移除技能"
-              className="text-accent/60 hover:text-accent"
-            >
-              <CloseIcon width={10} height={10} />
-            </button>
-          </span>
-        </div>
-      )}
-
-      {/* 素材区：与主 composer 同形态的「+ 参考媒体」入口 + 附件芯片（Agent MVP 仅图片） */}
+      {/* 首行：方形「+」附件块（弹上传菜单）→ 技能芯片（选中时）→ 已上传图片缩略图（hover 显 ×） */}
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <div className="relative" data-agent-media-pop>
           <button
             onClick={() => setMediaPop((v) => !v)}
-            className="flex h-14 items-center gap-2 rounded-2xl border border-dashed border-hairline bg-surface px-4 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
+            title="添加参考图片"
+            className="flex h-14 w-14 items-center justify-center rounded-xl border border-hairline bg-paper text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
           >
-            <PlusIcon width={16} height={16} /> 参考媒体
+            <PlusIcon width={18} height={18} />
           </button>
           {mediaPop && (
             <div className="absolute left-0 top-full z-40 mt-2 w-64 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop">
@@ -348,10 +362,22 @@ export default function AgentComposer({
             </div>
           )}
         </div>
+        {skill && (
+          <span className="inline-flex items-center gap-1.5 rounded-xl border border-accent/25 bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
+            {skill.name}
+            <button
+              onClick={() => onSkillChange(null)}
+              title="移除技能"
+              className="text-accent/60 hover:text-accent"
+            >
+              <CloseIcon width={10} height={10} />
+            </button>
+          </span>
+        )}
         {chips.map((chip) => (
           <div
             key={chip.key}
-            className="relative flex h-14 w-14 items-center justify-center overflow-hidden rounded-xl border border-hairline bg-paper animate-pop"
+            className="group relative flex h-14 w-14 items-center justify-center overflow-hidden rounded-xl border border-hairline bg-paper animate-pop"
             title={chip.record?.name ?? chip.error}
           >
             {chip.status === "uploading" ? (
@@ -368,9 +394,10 @@ export default function AgentComposer({
                 className="h-full w-full object-cover"
               />
             ) : null}
+            {/* hover 才显示移除 ×（对齐参考 UI） */}
             <button
               onClick={() => removeChip(chip.key)}
-              className="absolute right-0 top-0 rounded-bl-md bg-ink/60 px-1 py-0.5 text-white hover:bg-ink/80"
+              className="absolute right-0 top-0 rounded-bl-md bg-ink/60 px-1 py-0.5 text-white opacity-0 transition hover:bg-ink/80 group-hover:opacity-100"
             >
               <CloseIcon width={10} height={10} />
             </button>
@@ -378,29 +405,87 @@ export default function AgentComposer({
         ))}
       </div>
 
-      {/* 消息输入（纯文本；Agent 上下文的多模态靠附件，不走药丸引用） */}
+      {/* 文本输入区（首行下方大片区域；多模态靠附件，不走药丸引用） */}
       <textarea
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
+          // 「/」唤起技能面板：仅输入框为空时（防正文误触），输入法组合态不触发，
+          // preventDefault 保证 / 字符不留入文本
+          if (e.key === "/" && text === "" && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            setSkillPopOpen(true);
+            return;
+          }
           if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
             void handleSend();
           }
         }}
-        placeholder="和 Agent 一起创作：描述你的短剧想法，或点「技能」选择工作流"
+        placeholder="和 Agent 一起创作：描述你的短剧想法，或敲「/」选择技能"
         rows={3}
-        className="max-h-40 w-full resize-none overflow-y-auto whitespace-pre-wrap break-words bg-transparent px-1 py-2 text-[15px] leading-6 text-ink placeholder:text-faint focus:outline-none"
+        className="max-h-40 w-full resize-none overflow-y-auto whitespace-pre-wrap break-words bg-transparent px-1 py-1 text-[15px] leading-6 text-ink placeholder:text-faint focus:outline-none"
       />
 
-      {/* 工具栏：技能 → 偏好 → 发送 */}
+      {/* 底部工具行：创作类型切换 → 自动（偏好）→ 技能 → @ 资产库 → 最右圆形发送 */}
       <div className="mt-1 flex flex-wrap items-center gap-1.5">
-        <SkillPicker selected={skill} onSelect={onSkillChange} onToast={onToast} />
+        <div className="relative" data-agent-ctype-pop>
+          <button
+            onClick={() => setCtypePop((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-full px-2 py-1.5 text-sm font-medium text-accent transition hover:bg-accent-soft"
+            title="切换创作类型"
+          >
+            <BotIcon width={14} height={14} />
+            Agent 模式
+            <span className="text-xs text-accent/60">▾</span>
+          </button>
+          {ctypePop && (
+            <div className="absolute bottom-full left-0 z-40 mb-2 w-40 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop">
+              {CREATION_TYPES.map((c) => (
+                <button
+                  key={c.value}
+                  onClick={() => {
+                    setCtypePop(false);
+                    onSwitchCreationType(c.value);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-muted hover:bg-paper"
+                >
+                  {c.value === "agent" ? (
+                    <BotIcon width={14} height={14} />
+                  ) : c.value === "image" ? (
+                    <ImageIcon width={14} height={14} />
+                  ) : (
+                    <VideoIcon width={14} height={14} />
+                  )}
+                  {c.label}
+                  {c.value === "agent" && (
+                    <span className="ml-auto text-accent">✓</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <PreferencePanel prefs={prefs} onChange={onPrefsChange} />
+        <SkillPicker
+          selected={skill}
+          onSelect={onSkillChange}
+          onToast={onToast}
+          open={skillPopOpen}
+          onOpenChange={setSkillPopOpen}
+        />
+        {/* @ 直接打开「从资产库选择」弹层（图片多选） */}
+        <button
+          onClick={() => void openPicker()}
+          className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-surface px-3 py-1.5 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
+          title="从资产库引用图片"
+        >
+          @
+        </button>
         <div className="ml-auto flex items-center gap-1.5">
           <button
             onClick={() => void handleSend()}
-            disabled={!text.trim() || busy || anyUploading}
+            disabled={sendDisabled}
             title={anyUploading ? "附件上传中…" : "发送（Ctrl+Enter）"}
             className="spectrum flex h-10 w-10 items-center justify-center rounded-full text-white shadow-md shadow-accent/30 transition hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:scale-100"
           >

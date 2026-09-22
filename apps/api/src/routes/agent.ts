@@ -13,6 +13,7 @@ import {
   AgentSessionsResponseSchema,
   CreateAgentSessionBodySchema,
   ErrorResponseSchema,
+  OkResponseSchema,
   PostAgentMessageBodySchema,
   type AgentConfirmBody,
   type AgentSession,
@@ -323,6 +324,68 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           },
         });
         return reply.code(201).send({ messageId });
+      }
+    );
+
+    /**
+     * DELETE /api/agent/sessions/:id — 删除会话：agent_messages/agent_tool_calls 经 FK 级联删除，
+     * 关联的 generation_records 终态任务一并删除并清理其 OSS 产物（写法对齐 conversations.ts DELETE）。
+     * 会话内有 queued/running（生成中）或 submit_unknown（计费状态未知）任务时 400 拒绝——
+     * 已计费或计费未知的任务不允许被抹掉（submit_unknown 请先人工重试或在生成历史里单独删除）。
+     */
+    app.delete(
+      "/api/agent/sessions/:id",
+      {
+        schema: {
+          params: IdParamsSchema,
+          response: {
+            200: OkResponseSchema,
+            "4xx": ErrorResponseSchema,
+            "5xx": ErrorResponseSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        const user = request.currentUser!;
+        const id = Number(request.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          return reply.code(400).send({ error: "非法的会话 id" });
+        }
+        if (!(await getOwnAgentSession(db, id, user.id))) {
+          return reply.code(404).send({ error: "会话不存在" });
+        }
+
+        // 进行中（queued/running）与结果未知（submit_unknown）的任务都拒绝删除
+        const [activeRows] = await db.query(
+          "SELECT COUNT(*) AS n FROM generation_records WHERE agent_session_id = ? AND status IN ('queued','running','submit_unknown')",
+          [id]
+        );
+        const active = Number((activeRows as { n: number }[])[0]?.n ?? 0);
+        if (active > 0) {
+          return reply.code(400).send({
+            error: `会话内还有 ${active} 个任务在生成中或结果未知，处理完成后才能删除`,
+          });
+        }
+
+        // 先清理终态任务的 OSS 产物对象，再删记录与会话（级联删消息/工具留痕）
+        const [rows] = await db.query(
+          "SELECT video_path FROM generation_records WHERE agent_session_id = ? AND video_path IS NOT NULL",
+          [id]
+        );
+        for (const row of rows as { video_path: string }[]) {
+          if (row.video_path.startsWith("assets/")) {
+            await oss.delete(row.video_path).catch(() => {});
+          }
+        }
+        await db.query(
+          "DELETE FROM generation_records WHERE agent_session_id = ?",
+          [id]
+        );
+        await db.query(
+          "DELETE FROM agent_sessions WHERE id = ? AND user_id = ?",
+          [id, user.id]
+        );
+        return reply.send({ ok: true as const });
       }
     );
   };
