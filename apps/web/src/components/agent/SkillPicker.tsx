@@ -256,11 +256,26 @@ export default function SkillPicker({
     }
   }
 
-  /** 开闭收口：面板每次打开重置高亮到首项（空列表自然落到末尾「上传技能」项） */
+  /** 开闭收口：高亮重置放在「关闭」侧——「/」快捷键入口直接调 onOpenChange(true)
+   *  不经本函数，打开侧重置盖不住它；而关闭路径（Esc/点外部/Enter）都经这里，
+   *  关闭即重置可保证两个入口下次打开都从首项开始 */
   function handleOpenChange(next: boolean) {
-    if (next) setActiveIndex(0);
+    if (!next) setActiveIndex(0);
     onOpenChange(next);
   }
+
+  // 打开面板 → 缓存为空则加载 + admin 判定。两个打开入口（「技能」按钮 / 输入框「/」）
+  // 都体现为受控 open 变 true，挂监听比分别挂加载更不易漏（/ 路径曾漏加载显示空列表）。
+  // setTimeout 避开 effect 体内同步 setState（react-hooks/set-state-in-effect 规则）。
+  useEffect(() => {
+    if (!open) return;
+    const t = setTimeout(() => {
+      if (!skillsCache) void load();
+      void fetchIsAdmin().then(setIsAdmin);
+    }, 0);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   // data-pop 模式：点容器外关闭
   useEffect(() => {
@@ -331,14 +346,7 @@ export default function SkillPicker({
   return (
     <div className="relative" data-skill-pop>
       <button
-        onClick={() => {
-          const next = !open;
-          handleOpenChange(next);
-          if (next) {
-            void load(); // 打开时拉列表（命中模块级缓存则不请求）
-            void fetchIsAdmin().then(setIsAdmin); // admin 判定（决定删除按钮显隐）
-          }
-        }}
+        onClick={() => handleOpenChange(!open)} // 加载/admin 判定在 open 监听里统一做
         className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-surface px-3 py-1.5 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
         title="选择技能"
       >
