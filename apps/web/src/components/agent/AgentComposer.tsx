@@ -1,6 +1,7 @@
 // Agent 模式 composer（布局对齐参考 UI）：
-// 首行 = 方形「+」附件块（上传图片/从资产库选择）+ 技能芯片 + 图片缩略图（hover 显 ×）；
-// 其下为文本输入区；底部工具行 = 创作类型切换（accent）→ 自动（偏好）→ 技能 → @（资产库）→ 圆形发送。
+// 首行 = 方形「+」附件块（上传图片/从资产库选择）+ 图片缩略图（hover 显 ×）；
+// 文本输入区为行内容器——技能芯片在文本最前（选中时显示），textarea 跟随其后；
+// 底部工具行 = 创作类型切换（accent）→ 自动（偏好）→ 技能 → @（资产库）→ 圆形发送。
 // 发送逻辑（建会话/发消息）在 AgentPanel，经 props.onSend 调用；成功才清空输入。
 // 草稿与附件快照进 composerStore（就地切换创作类型不丢输入）。
 // Agent 附件 MVP 仅支持图片（多模态上下文只注入图片；视频/音频不入口，如需后续扩展）。
@@ -331,7 +332,7 @@ export default function AgentComposer({
 
   return (
     <div>
-      {/* 首行：方形「+」附件块（弹上传菜单）→ 技能芯片（选中时）→ 已上传图片缩略图（hover 显 ×） */}
+      {/* 首行：方形「+」附件块（弹上传菜单）→ 已上传图片缩略图（hover 显 ×） */}
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <div className="relative" data-agent-media-pop>
           <button
@@ -362,18 +363,6 @@ export default function AgentComposer({
             </div>
           )}
         </div>
-        {skill && (
-          <span className="inline-flex items-center gap-1.5 rounded-xl border border-accent/25 bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
-            {skill.name}
-            <button
-              onClick={() => onSkillChange(null)}
-              title="移除技能"
-              className="text-accent/60 hover:text-accent"
-            >
-              <CloseIcon width={10} height={10} />
-            </button>
-          </span>
-        )}
         {chips.map((chip) => (
           <div
             key={chip.key}
@@ -405,27 +394,42 @@ export default function AgentComposer({
         ))}
       </div>
 
-      {/* 文本输入区（首行下方大片区域；多模态靠附件，不走药丸引用） */}
-      <textarea
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          // 「/」唤起技能面板：仅输入框为空时（防正文误触），输入法组合态不触发，
-          // preventDefault 保证 / 字符不留入文本
-          if (e.key === "/" && text === "" && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            setSkillPopOpen(true);
-            return;
-          }
-          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault();
-            void handleSend();
-          }
-        }}
-        placeholder="和 Agent 一起创作：描述你的短剧想法，或敲「/」选择技能"
-        rows={3}
-        className="max-h-40 w-full resize-none overflow-y-auto whitespace-pre-wrap break-words bg-transparent px-1 py-1 text-[15px] leading-6 text-ink placeholder:text-faint focus:outline-none"
-      />
+      {/* 文本输入区（行内容器：技能芯片在文本最前、与首行文字平齐，textarea 跟随其后；
+          无芯片时占满整宽。多模态靠附件，不走药丸引用） */}
+      <div className="flex items-start gap-2 px-1 py-1">
+        {skill && (
+          <span className="mt-[3px] inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-accent/25 bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
+            {skill.name}
+            <button
+              onClick={() => onSkillChange(null)}
+              title="移除技能"
+              className="text-accent/60 hover:text-accent"
+            >
+              <CloseIcon width={10} height={10} />
+            </button>
+          </span>
+        )}
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            // 「/」唤起技能面板：仅输入框为空时（防正文误触），输入法组合态不触发，
+            // preventDefault 保证 / 字符不留入文本
+            if (e.key === "/" && text === "" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              setSkillPopOpen(true);
+              return;
+            }
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+              e.preventDefault();
+              void handleSend();
+            }
+          }}
+          placeholder="和 Agent 一起创作：描述你的短剧想法，或敲「/」选择技能"
+          rows={3}
+          className="max-h-40 min-w-0 flex-1 resize-none overflow-y-auto whitespace-pre-wrap break-words bg-transparent py-0.5 text-[15px] leading-6 text-ink placeholder:text-faint focus:outline-none"
+        />
+      </div>
 
       {/* 底部工具行：创作类型切换 → 自动（偏好）→ 技能 → @ 资产库 → 最右圆形发送 */}
       <div className="mt-1 flex flex-wrap items-center gap-1.5">
