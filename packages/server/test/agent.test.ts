@@ -6,6 +6,7 @@ import { AIMessage, HumanMessage, SystemMessage } from "@langchain/core/messages
 import type OSS from "ali-oss";
 import type { DbPool } from "../src/db";
 import {
+  deleteSkill,
   invalidateSkillsCache,
   isValidSkillSlug,
   listSkills,
@@ -442,4 +443,67 @@ test("recordAgentToolCall：三种 output 输入都写成合法 JSON（坑：纯
   assert.deepEqual(JSON.parse(outputs[2]), { skills: [{ slug: "s1" }] });
   // 三个值都是合法 JSON
   for (const o of outputs) JSON.parse(o);
+});
+
+test("deleteSkill：slug 校验 / 分页列出全部对象删除 / 缓存失效", async () => {
+  invalidateSkillsCache();
+  const deleted: string[][] = [];
+  let listCalls = 0;
+  const oss = {
+    // 分页：第一页带 nextMarker，第二页收尾
+    list: async (q: { marker?: string; prefix?: string }) => {
+      if (q.prefix === "skills/del/") listCalls++; // 只计 del 的分页次数
+      if (q.prefix === "skills/del/") {
+        if (!q.marker) {
+          return {
+            objects: [{ name: "skills/del/SKILL.md" }],
+            nextMarker: "skills/del/SKILL.md",
+          };
+        }
+        return { objects: [{ name: "skills/del/scripts/a.sh" }], nextMarker: null };
+      }
+      return { prefixes: [], objects: [] };
+    },
+    get: async () => ({
+      content: Buffer.from("---\nname: n\ndescription: d\n---\n正文", "utf8"),
+    }),
+    deleteMulti: async (keys: string[]) => {
+      deleted.push(keys);
+      return {};
+    },
+  } as unknown as OSS;
+
+  // slug 非法抛中文错误
+  await assert.rejects(() => deleteSkill(oss, "../bad"), /非法的 skill 标识/);
+  // 不存在（无任何对象）→ false
+  assert.equal(await deleteSkill(oss, "ghost"), false);
+  // 正常删除：两页对象一批删完（分页兜底走到了第二页）
+  assert.equal(await deleteSkill(oss, "del"), true);
+  assert.equal(listCalls, 2); // nextMarker 分页生效
+  assert.deepEqual(deleted, [["skills/del/SKILL.md", "skills/del/scripts/a.sh"]]);
+});
+
+test("deleteSkill 后 listSkills 缓存失效（重新列 OSS）", async () => {
+  invalidateSkillsCache();
+  let listCalls = 0;
+  const oss = {
+    list: async (q: { prefix?: string }) => {
+      listCalls++;
+      if (q.prefix === "skills/s1/") {
+        return { objects: [{ name: "skills/s1/SKILL.md" }] };
+      }
+      return { prefixes: ["skills/s1/"], objects: [] };
+    },
+    get: async () => ({
+      content: Buffer.from("---\nname: n\ndescription: d\n---\n正文", "utf8"),
+    }),
+    deleteMulti: async () => ({}),
+  } as unknown as OSS;
+  await listSkills(oss); // 缓存填充
+  await listSkills(oss); // 命中缓存
+  assert.equal(listCalls, 1);
+  await deleteSkill(oss, "s1"); // 失效
+  await listSkills(oss); // 重新列
+  assert.ok(listCalls >= 2);
+  invalidateSkillsCache();
 });

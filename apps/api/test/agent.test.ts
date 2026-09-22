@@ -474,3 +474,65 @@ test("POST /api/skills/upload：坏 frontmatter → 400 具体文案，不落文
   assert.equal(puts.length, 0);
   await app.close();
 });
+
+/* ==================== DELETE /api/skills/:slug ==================== */
+
+test("DELETE /api/skills/:slug：非 admin → 403", async () => {
+  const app = await buildApp(makeDeps());
+  const res = await app.inject({
+    method: "DELETE",
+    url: "/api/skills/drama",
+    headers: { cookie: `${SESSION_COOKIE.name}=${validSessionCookie()}` },
+  });
+  assert.equal(res.statusCode, 403);
+  assert.deepEqual(res.json(), { error: "仅管理员可删除技能" });
+  await app.close();
+});
+
+test("DELETE /api/skills/:slug：非法 slug → 400；不存在 → 404", async () => {
+  const oss = {
+    list: async () => ({ objects: [] }), // 无任何对象 → 不存在
+  } as unknown as OssClient;
+  const app = await buildApp(adminDeps({ oss }));
+  // 大写/下划线不满足 slug 规则（".." 会被 URL 归一化，走不到路由）
+  const bad = await app.inject({
+    method: "DELETE",
+    url: "/api/skills/INVALID_SLUG",
+    headers: { cookie: `${SESSION_COOKIE.name}=${validSessionCookie(1)}` },
+  });
+  assert.equal(bad.statusCode, 400);
+  const missing = await app.inject({
+    method: "DELETE",
+    url: "/api/skills/ghost",
+    headers: { cookie: `${SESSION_COOKIE.name}=${validSessionCookie(1)}` },
+  });
+  assert.equal(missing.statusCode, 404);
+  assert.deepEqual(missing.json(), { error: "技能不存在" });
+  await app.close();
+});
+
+test("DELETE /api/skills/:slug：成功——OSS 对象全删并返回 ok", async () => {
+  const deleted: string[][] = [];
+  const oss = {
+    list: async () => ({
+      objects: [
+        { name: "skills/drama/SKILL.md" },
+        { name: "skills/drama/scripts/a.sh" },
+      ],
+    }),
+    deleteMulti: async (keys: string[]) => {
+      deleted.push(keys);
+      return {};
+    },
+  } as unknown as OssClient;
+  const app = await buildApp(adminDeps({ oss }));
+  const res = await app.inject({
+    method: "DELETE",
+    url: "/api/skills/drama",
+    headers: { cookie: `${SESSION_COOKIE.name}=${validSessionCookie(1)}` },
+  });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.json(), { ok: true });
+  assert.deepEqual(deleted, [["skills/drama/SKILL.md", "skills/drama/scripts/a.sh"]]);
+  await app.close();
+});

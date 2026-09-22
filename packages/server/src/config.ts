@@ -199,7 +199,7 @@ export function getConfig(): AppConfig {
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
       contextMaxTokens: Math.max(
         1000,
-        parseNum(env.AGENT_CONTEXT_MAX_TOKENS, 8000)
+        parseNum(env.AGENT_CONTEXT_MAX_TOKENS, 250000)
       ),
       timeoutMs: Math.max(5000, parseNum(env.AGENT_LLM_TIMEOUT_MS, 120000)),
     },

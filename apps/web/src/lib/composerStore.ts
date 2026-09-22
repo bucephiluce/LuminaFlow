@@ -40,6 +40,9 @@ export interface ComposerSnapshot {
   agentImageModel?: string | null; // 生图偏好（null=自动）
   agentVideoModel?: string | null; // 生视频偏好（null=自动）
   currentAgentSessionId?: number | null;
+  /** Agent composer 草稿（就地切换创作类型不丢输入；由 AgentComposer 合并写入、Home 透传保留） */
+  agentDraftText?: string;
+  agentChips?: ComposerChip[]; // 仅 ready 附件（uploading/error 的快照无意义，丢弃）
 }
 
 /**

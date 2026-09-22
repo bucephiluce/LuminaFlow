@@ -15,6 +15,8 @@ const ENV_KEYS = [
   "OSS_ACCESS_KEY_ID", "OSS_ACCESS_KEY_SECRET", "OSS_REGION", "OSS_BUCKET",
   "DASHSCOPE_API_KEY", "DASHSCOPE_BASE_URL", "LAOZHANG_API_KEY", "LAOZHANG_BASE_URL",
   "SESSION_SECRET", "OPEN_REGISTER", "ENABLE_MOCK_PROVIDER",
+  "AGENT_LLM_MODEL", "AGENT_LLM_BASE_URL", "AGENT_CONTEXT_MAX_TOKENS",
+  "AGENT_LLM_TIMEOUT_MS", "WORKER_AGENT_CONCURRENCY",
 ];
 
 const saved = new Map<string, string | undefined>();
@@ -141,6 +143,22 @@ test("布尔/数字解析容错：非法值回落默认", () => {
     assert.equal(cfg.mysql.port, 3306);
     assert.equal(cfg.redis.tls, true);
     assert.equal(cfg.openRegister, true);
+  } finally {
+    restoreEnv();
+  }
+});
+
+test("Agent 配置默认值：模型/端点/压缩阈值 250000/超时", () => {
+  clearEnv();
+  try {
+    const envFile = writeEnvFile({ ...FULL_ENV, ENABLE_MOCK_PROVIDER: "true" });
+    process.env.LUMINAFLOW_ENV_FILE = envFile;
+    const cfg = getConfig();
+    assert.equal(cfg.agent.model, "deepseek-v4.1-flash");
+    // deepseek/qwen 系列 1M 上下文，默认 250k 留约 4 倍余量给输出与工具结果
+    assert.equal(cfg.agent.contextMaxTokens, 250000);
+    assert.equal(cfg.agent.timeoutMs, 120000);
+    assert.equal(cfg.workerAgentConcurrency, 3);
   } finally {
     restoreEnv();
   }

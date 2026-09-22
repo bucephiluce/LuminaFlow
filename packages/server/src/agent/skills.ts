@@ -137,3 +137,36 @@ export async function validateAndUploadSkill(
   invalidateSkillsCache(); // 新 skill 立即可见（等 60s TTL 自然过期也可，主动清更直观）
   return slug;
 }
+
+/**
+ * 删除 skill：删掉 skills/<slug>/ 下全部对象（list 分页兜底，防对象数超单页 1000）。
+ * 返回是否确有删除（无任何对象 → false，路由层翻成 404）。slug 非法抛中文错误。
+ */
+export async function deleteSkill(oss: OSS, slug: string): Promise<boolean> {
+  if (!isValidSkillSlug(slug)) {
+    throw new Error(`非法的 skill 标识：${String(slug)}`);
+  }
+  const keys: string[] = [];
+  let marker: string | undefined;
+  do {
+    const res = await oss.list(
+      {
+        prefix: `skills/${slug}/`,
+        "max-keys": 1000,
+        ...(marker ? { marker } : {}),
+      },
+      {}
+    );
+    for (const o of res.objects ?? []) {
+      if (o.name && !o.name.endsWith("/")) keys.push(o.name);
+    }
+    marker = res.nextMarker ?? undefined;
+  } while (marker);
+  if (keys.length === 0) return false;
+  // 分批删除（deleteMulti 单次上限 1000；skill 都是小文本，正常一轮就完）
+  for (let i = 0; i < keys.length; i += 1000) {
+    await oss.deleteMulti(keys.slice(i, i + 1000), {});
+  }
+  invalidateSkillsCache(); // 删除后列表立即可见（上传同规）
+  return true;
+}

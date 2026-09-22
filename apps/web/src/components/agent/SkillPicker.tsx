@@ -4,10 +4,30 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { AgentSkill } from "@/lib/agentTypes";
-import { BookIcon, CloseIcon, FolderIcon, UploadIcon } from "@/components/icons";
+import { BookIcon, CloseIcon, FolderIcon, TrashIcon, UploadIcon } from "@/components/icons";
 
 /** slug 规则（与后端 isValidSkillSlug 一致：小写字母/数字/连字符，1-64 位） */
 const SLUG_RE = /^[a-z0-9-]{1,64}$/;
+
+/**
+ * 技能列表模块级缓存：首次打开面板拉一次，之后不再因打开面板/切会话/轮询重复请求；
+ * 仅上传/删除成功后失效重拉（服务端 listSkills 的 60s 缓存同理，上传/删除走 invalidateSkillsCache）。
+ */
+let skillsCache: AgentSkill[] | null = null;
+
+/** 当前用户是否 admin（模块级缓存；后端以 username === "admin" 判定，/api/auth/me 透出 username） */
+let adminCache: boolean | null = null;
+async function fetchIsAdmin(): Promise<boolean> {
+  if (adminCache !== null) return adminCache;
+  try {
+    const res = await fetch("/api/auth/me", { cache: "no-store" });
+    const data = await res.json().catch(() => null);
+    adminCache = res.ok && data?.user?.username === "admin";
+  } catch {
+    return false; // 网络异常不缓存，下次再试
+  }
+  return adminCache;
+}
 
 interface UploadDialogProps {
   onClose(): void;
@@ -183,8 +203,14 @@ export default function SkillPicker({
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
 
-  async function load() {
+  /** 拉列表：有模块级缓存直接用；force 时失效重拉（上传/删除成功后调用） */
+  async function load(force = false) {
+    if (!force && skillsCache) {
+      setSkills(skillsCache);
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch("/api/skills", { cache: "no-store" });
@@ -193,11 +219,32 @@ export default function SkillPicker({
         onToast(data.error ?? "技能列表加载失败");
         return;
       }
-      setSkills(data.skills ?? []);
+      skillsCache = (data.skills as AgentSkill[]) ?? [];
+      setSkills(skillsCache);
     } catch {
       onToast("网络错误，技能列表加载失败");
     } finally {
       setLoading(false);
+    }
+  }
+
+  /** 删除技能（仅 admin 可见入口；破坏性操作有 confirm） */
+  async function removeSkill(skill: AgentSkill) {
+    if (!window.confirm(`确定删除技能「${skill.name}」吗？`)) return;
+    try {
+      const res = await fetch(`/api/skills/${skill.slug}`, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onToast(data.error ?? "删除技能失败");
+        return;
+      }
+      onToast("技能已删除");
+      // 删的是当前选中技能则摘掉芯片
+      if (selected?.slug === skill.slug) onSelect(null);
+      skillsCache = null;
+      await load(true);
+    } catch {
+      onToast("网络错误，删除技能失败");
     }
   }
 
@@ -227,7 +274,10 @@ export default function SkillPicker({
         onClick={() => {
           const next = !open;
           setOpen(next);
-          if (next) void load(); // 打开时拉取列表（skill 变化频率低，开一次拉一次足够）
+          if (next) {
+            void load(); // 打开时拉列表（命中模块级缓存则不请求）
+            void fetchIsAdmin().then(setIsAdmin); // admin 判定（决定删除按钮显隐）
+          }
         }}
         className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-surface px-3 py-1.5 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
         title="选择技能"
@@ -256,24 +306,40 @@ export default function SkillPicker({
               </p>
             ) : (
               filtered.map((s) => (
-                <button
+                <div
                   key={s.slug}
-                  onClick={() => {
-                    onSelect(s);
-                    setOpen(false);
-                  }}
-                  className="flex w-full items-start gap-2 px-3 py-2 text-left transition hover:bg-paper"
+                  className="flex items-center gap-1 transition hover:bg-paper"
                 >
-                  <span className="flex-1">
-                    <span className="flex items-center justify-between">
-                      <span className="text-sm text-ink">{s.name}</span>
-                      {selected?.slug === s.slug && (
-                        <span className="text-accent">✓</span>
-                      )}
+                  <button
+                    onClick={() => {
+                      onSelect(s);
+                      setOpen(false);
+                    }}
+                    className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center justify-between">
+                        <span className="truncate text-sm text-ink">{s.name}</span>
+                        {selected?.slug === s.slug && (
+                          <span className="text-accent">✓</span>
+                        )}
+                      </span>
+                      <span className="block truncate text-xs text-faint">
+                        {s.description}
+                      </span>
                     </span>
-                    <span className="block text-xs text-faint">{s.description}</span>
-                  </span>
-                </button>
+                  </button>
+                  {/* 删除入口仅 admin（与后端 DELETE /api/skills/:slug 的判定一致） */}
+                  {isAdmin && (
+                    <button
+                      onClick={() => void removeSkill(s)}
+                      title={`删除技能 ${s.name}`}
+                      className="mr-2 shrink-0 rounded-md p-1 text-faint transition hover:bg-danger-soft hover:text-danger"
+                    >
+                      <TrashIcon width={14} height={14} />
+                    </button>
+                  )}
+                </div>
               ))
             )}
           </div>
@@ -294,8 +360,12 @@ export default function SkillPicker({
           onToast={onToast}
           onUploaded={(skill) => {
             setUploadOpen(false);
-            // 刷新列表后选中刚上传的（名称/描述以列表为准）
-            void load().then(() => onSelect(skill));
+            // 上传成功：失效缓存重拉，并选中列表里的真实条目（名称/描述以列表为准）
+            skillsCache = null;
+            void load(true).then(() => {
+              const fresh = skillsCache?.find((s) => s.slug === skill.slug);
+              onSelect(fresh ?? skill);
+            });
           }}
         />
       )}

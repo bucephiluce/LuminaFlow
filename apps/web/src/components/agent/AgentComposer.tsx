@@ -1,18 +1,21 @@
-// Agent 模式 composer：消息输入（textarea）+ 图片附件（OSS 直传）+ 技能/偏好/发送。
-// 发送逻辑（建会话/发消息）在 AgentPanel，经 props.onSend 调用；成功才清空输入。
+// Agent 模式 composer：消息输入（textarea）+ 「+ 参考媒体」素材入口（与主 composer 同形态）+
+// 技能/偏好/发送。发送逻辑（建会话/发消息）在 AgentPanel，经 props.onSend 调用；成功才清空输入。
+// 草稿与附件快照进 composerStore（就地切换创作类型不丢输入）。
+// Agent 附件 MVP 仅支持图片（多模态上下文只注入图片；视频/音频不入口，如需后续扩展）。
 "use client";
 
 import { useEffect, useRef, useState } from "react";
 import type { AssetObject } from "@/lib/types";
 import type { AgentSkill } from "@/lib/agentTypes";
+import { composerStore, type ComposerChip } from "@/lib/composerStore";
 import SkillPicker from "./SkillPicker";
 import PreferencePanel, { type AgentPrefs } from "./PreferencePanel";
 import {
   ArrowUpIcon,
-  BookIcon,
   CloseIcon,
-  ImageIcon,
+  FolderIcon,
   PlusIcon,
+  UploadIcon,
   WarningIcon,
 } from "@/components/icons";
 
@@ -24,16 +27,36 @@ export interface AgentSendInput {
   modelPrefs: { imageModel?: string; videoModel?: string } | null;
 }
 
-/** 一枚附件芯片（MVP 仅图片；结构与 page.tsx 素材芯片对齐的精简版） */
-interface AttachChip {
-  key: string; // 本地临时 key
-  status: "uploading" | "ready" | "error";
-  progress?: number;
-  record?: AssetObject;
-  error?: string;
-}
+/** 附件芯片（复用 ComposerChip 结构，快照直通；Agent MVP 恒为 image） */
+type AttachChip = ComposerChip;
 
 let chipSeq = 0;
+
+/** 菜单单项（对齐 page.tsx MenuItem 的样式） */
+function MenuItem({
+  icon,
+  label,
+  desc,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  desc: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className="flex w-full items-start gap-2.5 px-3 py-2 text-left transition hover:bg-accent-soft"
+    >
+      <span className="mt-0.5 text-faint">{icon}</span>
+      <span className="flex-1">
+        <span className="block text-sm text-ink">{label}</span>
+        <span className="block text-xs text-faint">{desc}</span>
+      </span>
+    </button>
+  );
+}
 
 export default function AgentComposer({
   skill,
@@ -51,13 +74,31 @@ export default function AgentComposer({
   onSend(input: AgentSendInput): Promise<boolean>;
   onToast(msg: string): void;
 }) {
-  const [text, setText] = useState("");
-  const [chips, setChips] = useState<AttachChip[]>([]);
+  // 草稿与附件从模块级快照恢复（就地切换创作类型/切页不丢）
+  const snap = composerStore.snapshot;
+  const [text, setText] = useState(snap?.agentDraftText ?? "");
+  const [chips, setChips] = useState<AttachChip[]>(snap?.agentChips ?? []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [mediaPop, setMediaPop] = useState(false);
+  // 资产库选择弹层（MVP 仅图片）
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerAssets, setPickerAssets] = useState<AssetObject[]>([]);
+  const [pickerLoading, setPickerLoading] = useState(false);
+  const [pickerError, setPickerError] = useState("");
+  const [pickerSelected, setPickerSelected] = useState<Set<string>>(new Set());
   const fileRef = useRef<HTMLInputElement>(null);
   // 附件直传 xhr 登记：芯片移除时 abort（对齐坑 12 的取消语义）
   const xhrs = useRef(new Map<string, XMLHttpRequest>());
+
+  // 草稿/附件合并写快照（仅 ready 附件入快照；Home 的聚合写会透传保留这两个字段）
+  useEffect(() => {
+    composerStore.snapshot = {
+      ...(composerStore.snapshot ?? {}),
+      agentDraftText: text,
+      agentChips: chips.filter((c) => c.status === "ready"),
+    } as NonNullable<typeof composerStore.snapshot>;
+  }, [text, chips]);
 
   // 卸载时中止全部在途上传
   useEffect(() => {
@@ -67,6 +108,18 @@ export default function AgentComposer({
       map.clear();
     };
   }, []);
+
+  // 「+ 参考媒体」弹层：点容器外关闭（data-pop 模式）
+  useEffect(() => {
+    if (!mediaPop) return;
+    const onDown = (e: PointerEvent) => {
+      if (!(e.target as Element | null)?.closest?.("[data-agent-media-pop]")) {
+        setMediaPop(false);
+      }
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    return () => document.removeEventListener("pointerdown", onDown, true);
+  }, [mediaPop]);
 
   /** 浏览器直连 OSS 上传（POST Policy 三步：取凭证 → xhr 直传 → 登记；字段顺序与坑 12 一致） */
   async function uploadOne(file: File, chip: AttachChip) {
@@ -161,13 +214,54 @@ export default function AgentComposer({
         skipped++;
         continue;
       }
-      const chip: AttachChip = { key: `a${++chipSeq}`, status: "uploading" };
+      const chip: AttachChip = {
+        key: `a${++chipSeq}`,
+        kind: "image",
+        status: "uploading",
+      };
       setChips((list) => [...list, chip]);
       void uploadOne(file, chip);
     }
     if (skipped > 0) setError(`已跳过 ${skipped} 个非图片文件（Agent 附件目前仅支持图片）`);
     else setError("");
     e.target.value = "";
+  }
+
+  /** 打开资产库选择（仅图片；复用已上传资产不重复上传） */
+  async function openPicker() {
+    setMediaPop(false);
+    setPickerOpen(true);
+    setPickerSelected(new Set());
+    setPickerLoading(true);
+    setPickerError("");
+    try {
+      const res = await fetch("/api/assets?kind=image", { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "加载失败");
+      setPickerAssets(data.objects as AssetObject[]);
+    } catch (err) {
+      setPickerAssets([]);
+      setPickerError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPickerLoading(false);
+    }
+  }
+
+  function confirmPicker() {
+    const chosen = pickerAssets.filter((a) => pickerSelected.has(a.key));
+    setChips((list) => [
+      ...list,
+      // 已在附件里的资产不重复添加（按 OSS key 去重）
+      ...chosen
+        .filter((a) => !list.some((c) => c.record?.key === a.key))
+        .map((a) => ({
+          key: `a${++chipSeq}`,
+          kind: "image" as const,
+          status: "ready" as const,
+          record: a,
+        })),
+    ]);
+    setPickerOpen(false);
   }
 
   function removeChip(key: string) {
@@ -212,7 +306,6 @@ export default function AgentComposer({
       {skill && (
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-xl border border-accent/25 bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
-            <BookIcon width={12} height={12} />
             {skill.name}
             <button
               onClick={() => onSkillChange(null)}
@@ -225,39 +318,65 @@ export default function AgentComposer({
         </div>
       )}
 
-      {/* 附件芯片区（MVP 仅图片，随消息作为 attachments 提交） */}
-      {chips.length > 0 && (
-        <div className="mb-2 flex flex-wrap items-center gap-2">
-          {chips.map((chip) => (
-            <div
-              key={chip.key}
-              className="relative flex h-14 w-14 items-center justify-center overflow-hidden rounded-xl border border-hairline bg-paper animate-pop"
-              title={chip.record?.name ?? chip.error}
-            >
-              {chip.status === "uploading" ? (
-                <span className="font-mono text-[10px] text-muted">
-                  {chip.progress ?? 0}%
-                </span>
-              ) : chip.status === "error" ? (
-                <WarningIcon width={18} height={18} className="text-danger" />
-              ) : chip.record ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={chip.record.url}
-                  alt={chip.record.name}
-                  className="h-full w-full object-cover"
-                />
-              ) : null}
-              <button
-                onClick={() => removeChip(chip.key)}
-                className="absolute right-0 top-0 rounded-bl-md bg-ink/60 px-1 py-0.5 text-white hover:bg-ink/80"
-              >
-                <CloseIcon width={10} height={10} />
-              </button>
+      {/* 素材区：与主 composer 同形态的「+ 参考媒体」入口 + 附件芯片（Agent MVP 仅图片） */}
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <div className="relative" data-agent-media-pop>
+          <button
+            onClick={() => setMediaPop((v) => !v)}
+            className="flex h-14 items-center gap-2 rounded-2xl border border-dashed border-hairline bg-surface px-4 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
+          >
+            <PlusIcon width={16} height={16} /> 参考媒体
+          </button>
+          {mediaPop && (
+            <div className="absolute left-0 top-full z-40 mt-2 w-64 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop">
+              <MenuItem
+                icon={<UploadIcon width={16} height={16} />}
+                label="上传图片"
+                desc="可多选 · 图片会进入 Agent 的多模态上下文"
+                onClick={() => {
+                  setMediaPop(false);
+                  fileRef.current?.click();
+                }}
+              />
+              <div className="mx-2 my-1 border-t border-hairline" />
+              <MenuItem
+                icon={<FolderIcon width={16} height={16} />}
+                label="从资产库选择"
+                desc="复用已上传的图片"
+                onClick={() => void openPicker()}
+              />
             </div>
-          ))}
+          )}
         </div>
-      )}
+        {chips.map((chip) => (
+          <div
+            key={chip.key}
+            className="relative flex h-14 w-14 items-center justify-center overflow-hidden rounded-xl border border-hairline bg-paper animate-pop"
+            title={chip.record?.name ?? chip.error}
+          >
+            {chip.status === "uploading" ? (
+              <span className="font-mono text-[10px] text-muted">
+                {chip.progress ?? 0}%
+              </span>
+            ) : chip.status === "error" ? (
+              <WarningIcon width={18} height={18} className="text-danger" />
+            ) : chip.record ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={chip.record.url}
+                alt={chip.record.name}
+                className="h-full w-full object-cover"
+              />
+            ) : null}
+            <button
+              onClick={() => removeChip(chip.key)}
+              className="absolute right-0 top-0 rounded-bl-md bg-ink/60 px-1 py-0.5 text-white hover:bg-ink/80"
+            >
+              <CloseIcon width={10} height={10} />
+            </button>
+          </div>
+        ))}
+      </div>
 
       {/* 消息输入（纯文本；Agent 上下文的多模态靠附件，不走药丸引用） */}
       <textarea
@@ -274,19 +393,10 @@ export default function AgentComposer({
         className="max-h-40 w-full resize-none overflow-y-auto whitespace-pre-wrap break-words bg-transparent px-1 py-2 text-[15px] leading-6 text-ink placeholder:text-faint focus:outline-none"
       />
 
-      {/* 工具栏：技能 → 偏好 → 附件 → 发送 */}
+      {/* 工具栏：技能 → 偏好 → 发送 */}
       <div className="mt-1 flex flex-wrap items-center gap-1.5">
         <SkillPicker selected={skill} onSelect={onSkillChange} onToast={onToast} />
         <PreferencePanel prefs={prefs} onChange={onPrefsChange} />
-        <button
-          onClick={() => fileRef.current?.click()}
-          className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-surface px-3 py-1.5 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
-          title="添加图片附件"
-        >
-          <PlusIcon width={14} height={14} />
-          <ImageIcon width={14} height={14} />
-          图片
-        </button>
         <div className="ml-auto flex items-center gap-1.5">
           <button
             onClick={() => void handleSend()}
@@ -299,6 +409,96 @@ export default function AgentComposer({
         </div>
       </div>
       {error && <p className="mt-2 text-sm text-danger">{error}</p>}
+
+      {/* 资产库选择弹层（仅图片；结构对齐 page.tsx 选择器的精简版） */}
+      {pickerOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/20">
+          <div className="flex max-h-[80vh] w-[36rem] flex-col rounded-2xl bg-surface p-5 shadow-2xl animate-pop">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-ink">从资产库选择图片</h3>
+              <button
+                onClick={() => setPickerOpen(false)}
+                className="text-faint hover:text-muted"
+              >
+                <CloseIcon width={14} height={14} />
+              </button>
+            </div>
+            <div className="min-h-40 flex-1 overflow-y-auto">
+              {pickerLoading ? (
+                <div className="flex h-40 items-center justify-center">
+                  <div className="h-6 w-6 animate-spin rounded-full border-2 border-faint border-t-accent" />
+                </div>
+              ) : pickerError ? (
+                <div className="flex h-40 items-center justify-center text-sm text-danger">
+                  {pickerError}
+                </div>
+              ) : pickerAssets.length === 0 ? (
+                <div className="flex h-40 items-center justify-center text-sm text-faint">
+                  暂无图片资产
+                </div>
+              ) : (
+                <div className="grid grid-cols-4 gap-2">
+                  {pickerAssets.map((a) => {
+                    const selected = pickerSelected.has(a.key);
+                    return (
+                      <button
+                        key={a.key}
+                        onClick={() =>
+                          setPickerSelected((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(a.key)) next.delete(a.key);
+                            else next.add(a.key);
+                            return next;
+                          })
+                        }
+                        className={`relative flex aspect-square items-center justify-center overflow-hidden rounded-lg border-2 bg-paper transition ${
+                          selected
+                            ? "border-accent"
+                            : "border-transparent hover:border-faint"
+                        }`}
+                        title={a.name}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={a.url}
+                          alt={a.name}
+                          loading="lazy"
+                          className="h-full w-full object-cover"
+                        />
+                        {selected && (
+                          <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-xs text-white">
+                            ✓
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            <div className="mt-4 flex items-center justify-between">
+              <span className="text-xs text-faint">
+                已选 {pickerSelected.size} 项
+              </span>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setPickerOpen(false)}
+                  className="rounded-full px-4 py-1.5 text-sm text-muted hover:bg-paper"
+                >
+                  取消
+                </button>
+                <button
+                  onClick={confirmPicker}
+                  disabled={pickerSelected.size === 0}
+                  className="rounded-full bg-ink px-4 py-1.5 text-sm text-surface hover:bg-ink/85 disabled:opacity-40"
+                >
+                  添加
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <input
         ref={fileRef}

@@ -1741,6 +1741,18 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Agent 模式就地切换不丢输入：contentEditable 编辑器在 Agent 分支整体卸载（非受控 DOM 随之消失），
+  // 切回视频/图片时按 prompt + refChips 状态重建编辑器内容（文本中的 图N 标记重新变回药丸）
+  const wasAgentRef = useRef(isAgent);
+  useEffect(() => {
+    if (wasAgentRef.current === isAgent) return;
+    wasAgentRef.current = isAgent;
+    if (!isAgent && editorRef.current) {
+      rebuildEditor(editorRef.current, prompt, refChips);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAgent]);
+
   // 状态变化时聚合写回快照（客户端路由来回切换后完整恢复创作区）
   useEffect(() => {
     composerStore.snapshot = {
@@ -1768,6 +1780,9 @@ export default function Home() {
       agentImageModel: agentPrefs.imageModel,
       agentVideoModel: agentPrefs.videoModel,
       currentAgentSessionId,
+      // Agent composer 草稿由 AgentComposer 自己合并写快照，这里透传保留（防本 effect 整体覆盖丢掉）
+      agentDraftText: composerStore.snapshot?.agentDraftText,
+      agentChips: composerStore.snapshot?.agentChips,
     };
   }, [
     mode,

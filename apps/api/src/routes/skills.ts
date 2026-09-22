@@ -3,12 +3,15 @@
 // 上传走 multipart：单 SKILL.md 或多文件（目录上传，filename 保留相对路径定位根级 SKILL.md）。
 
 import type { FastifyPluginAsyncTypebox } from "@fastify/type-provider-typebox";
+import { Type } from "@sinclair/typebox";
 import {
   ErrorResponseSchema,
+  OkResponseSchema,
   SkillListResponseSchema,
   SkillUploadResponseSchema,
 } from "@luminaflow/contracts";
 import {
+  deleteSkill,
   isValidSkillSlug,
   listSkills,
   validateAndUploadSkill,
@@ -119,6 +122,36 @@ export function skillRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           return reply.code(400).send({ error: message });
         }
         return reply.send({ ok: true as const, slug });
+      }
+    );
+
+    /** DELETE /api/skills/:slug — 删除技能（仅 admin；OSS skills/<slug>/ 下全部对象一并删除） */
+    app.delete(
+      "/api/skills/:slug",
+      {
+        schema: {
+          params: Type.Object({ slug: Type.String() }),
+          response: {
+            200: OkResponseSchema,
+            "4xx": ErrorResponseSchema,
+            "5xx": ErrorResponseSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        // admin 判断对齐 upload（username === "admin"）
+        if (request.currentUser!.username !== "admin") {
+          return reply.code(403).send({ error: "仅管理员可删除技能" });
+        }
+        const slug = request.params.slug;
+        if (!isValidSkillSlug(slug)) {
+          return reply.code(400).send({ error: "非法的 skill 标识" });
+        }
+        const deleted = await deleteSkill(oss, slug);
+        if (!deleted) {
+          return reply.code(404).send({ error: "技能不存在" });
+        }
+        return reply.send({ ok: true as const });
       }
     );
   };
