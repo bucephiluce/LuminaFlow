@@ -239,11 +239,6 @@ export default function PreferencePanel({
               <span className="h-4 w-4 rounded-full bg-surface shadow" />
             </button>
           </div>
-          <p className="-mt-1 text-xs text-faint">
-            {customizing
-              ? "已按推荐默认填好（图片 2:3·1K，视频 16:9·720P·Prime），可逐项调整"
-              : "全部使用系统默认（生图 GPT Image 2 VIP / 生视频 Wan3.0-Video，视频 720P）"}
-          </p>
 
           {customizing && (
             <>
@@ -283,10 +278,7 @@ export default function PreferencePanel({
                   <div>
                     <p className="mb-2 text-xs font-medium text-muted">清晰度</p>
                     <PillGroup
-                      options={[
-                        { value: null, label: "自动" },
-                        ...IMAGE_TIERS.map((t) => ({ value: t as string, label: t })),
-                      ]}
+                      options={IMAGE_TIERS.map((t) => ({ value: t as string, label: t }))}
                       value={prefs.imageQuality}
                       onChange={(v) => onChange({ ...prefs, imageQuality: v })}
                     />
@@ -318,13 +310,10 @@ export default function PreferencePanel({
                   <div>
                     <p className="mb-2 text-xs font-medium text-muted">清晰度</p>
                     <PillGroup
-                      options={[
-                        { value: null, label: "自动（720P）" },
-                        ...VIDEO_RESOLUTIONS.map((r) => ({
-                          value: r as string,
-                          label: r,
-                        })),
-                      ]}
+                      options={VIDEO_RESOLUTIONS.map((r) => ({
+                        value: r as string,
+                        label: r,
+                      }))}
                       value={prefs.videoResolution}
                       onChange={(v) => onChange({ ...prefs, videoResolution: v })}
                     />
@@ -343,9 +332,6 @@ export default function PreferencePanel({
                   </div>
                 </>
               )}
-              <p className="text-xs text-faint">
-                偏好仅作用于新创建的 Agent 会话；单项「自动」使用系统默认。
-              </p>
             </>
           )}
         </div>
