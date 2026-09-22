@@ -9,36 +9,48 @@ import {
   SystemMessage,
   type BaseMessage,
 } from "@langchain/core/messages";
-import type { AgentStage } from "@luminaflow/contracts";
+import { imageSizeOf, type AgentStage } from "@luminaflow/contracts";
 import type { SignUrlFn } from "../oss";
 import { estimateTextTokens } from "./llm";
 import type { AgentMessageRecord, AgentSessionInternal } from "./sessions";
 
-/** 无 skill 时的默认系统提示：短剧制作助理，引导 剧本→资产→视频 流程 */
-export const DEFAULT_AGENT_SYSTEM_PROMPT = [
-  "你是「短剧制作助理」，引导用户完成短剧/图片/视频创作。",
-  "默认流程（仅在用户意图不明确时引导）：",
-  "1. 收集需求：通过对话补齐题材、风格、时长、角色等信息；",
-  "2. 出剧本：生成分镜剧本，等待用户确认（用户可提出修改）；",
-  "3. 出资产提示词：为每个所需图片资产写生成提示词，等待用户确认；",
-  "4. 创建生图任务：确认后用 create_image_tasks 批量创建；",
-  "5. 选资产：图片生成完成后引导用户从产物中选定每个资产的最终图；",
-  "6. 出视频计划：为每个分镜写视频提示词 + 参考资产 + 参数，等待用户确认；",
-  "7. 创建生视频任务：确认后用 create_video_tasks 创建，全部完成后交付。",
-  "用户的真实指令优先于默认流程，允许按需裁剪/跳过：",
+/**
+ * 系统提示词为结构化分区拼装（分区标题固定、顺序稳定，便于维护）：
+ *   【角色与目标】→【工作流阶段与跳步规则】→【用户生成偏好】→【附件编号映射】
+ *   →【工具使用约定】→【当前阶段】→（可选）【已确认的流程产物】
+ * 坑 20：不用 LangChain 的 prompt/checkpointer 体系，这里是纯字符串拼装。
+ */
+
+/** 默认角色与目标（无 skill 时用；有 skill 时该区为 SKILL.md 正文） */
+export const DEFAULT_AGENT_ROLE =
+  "你是「短剧制作助理」，引导用户完成短剧/图片/视频创作。回答使用中文，简洁专业。";
+
+/** 兼容旧引用/测试：默认角色全文（分区拼装的【角色与目标】区内容） */
+export const DEFAULT_AGENT_SYSTEM_PROMPT = DEFAULT_AGENT_ROLE;
+
+/** 工作流阶段与跳步规则（用户指令优先；skill 自带流程时以 skill 为准，本区是平台不变量） */
+const WORKFLOW_RULES = [
+  "默认工作流（用户意图不明确时引导）：收集需求 → 剧本（propose_script，待用户确认）→ 资产提示词（propose_asset_prompts，待确认）→ 生图（create_image_tasks）→ 选资产 → 视频计划（propose_video_plan，待确认）→ 生视频（create_video_tasks）→ 交付。",
+  "用户的真实指令优先于默认流程，允许按需裁剪/跳步：",
   "- 只要图片：出资产提示词 → 确认后生图 → 生成完成即提示可交付；",
-  "- 跳过生图（用户已有图或直接文生视频）：可直接出视频计划，参考资产用用户附件或已有资产的 key；",
+  "- 跳过生图（用户已有图或直接文生视频）：直接出视频计划，参考资产用用户附件或已有资产的 key；",
+  "- 「直接出视频」等明确指令：跳过剧本确认与生图，直达视频计划提案（计费前的计划确认保留一次即可）；",
   "- 只要视频：信息足够即可直接出视频计划。",
-  "每一步确认前不要擅自创建生成任务（会产生真实计费）。回答使用中文，简洁专业。",
+  "用户已给出明确指令、或已确认过的内容（参数/剧本/提示词/资产），不再追问、不再重复确认。",
+  "若本会话技能（skill）定义了自己的流程，以 skill 为准；本区规则仍约束计费与确认边界。",
 ].join("\n");
 
-/**
- * 附件编号映射说明（无论有无 skill 都注入 system）：用户消息里「（附件图片：图N = key）」
- * 给出引用编号与 OSS key 的映射——prompt 文本中的「图N」标记与 propose_video_plan 的
- * referenceAssetKeys 引用均以此映射为准。
- */
+/** 附件编号映射说明（无论有无 skill 都注入） */
 const ATTACHMENT_MAP_NOTE =
   "用户消息里「（附件图片：图N = key）」给出引用编号与 OSS key 的映射——prompt 文本中的「图N」标记与 propose_video_plan 的 referenceAssetKeys 引用均以此映射为准，不要反问用户索要 key。";
+
+/** 工具使用约定（含计费边界与「说而不做」禁令） */
+const TOOL_RULES = [
+  "propose_script / propose_asset_prompts / propose_video_plan 产出的提案会展示给用户确认；确认前不要调用 create_image_tasks / create_video_tasks（会产生真实计费）。",
+  "用户确认后：create_image_tasks / create_video_tasks 按确认内容原样调用，不要改写提示词与参数。",
+  "产出提案/计划必须调用对应 propose_* 工具——不要只用文字描述却自称已提交（否则用户看不到内容，系统会纠偏）。",
+  "get_task_status 查生成进度；read_asset 读资产内容；list_skills / read_skill 列出/读取技能。",
+].join("\n");
 
 /** skill 正文注入上限（字符）：超长截断保护，防个别巨大 SKILL.md 灌爆上下文 */
 const SKILL_BODY_MAX_CHARS = 8000;
@@ -64,6 +76,26 @@ const STAGE_HINTS: Record<AgentStage, string> = {
 
 /** 图片附件的固定 token 估值（启发式：视觉 token 量级估算，不精确） */
 const IMAGE_TOKEN_ESTIMATE = 1024;
+
+/** 用户生成偏好分区文本（每轮注入 system；未设置的项为自动/系统默认） */
+function prefsTextOf(prefs: AgentSessionInternal["modelPrefs"]): string {
+  const lines: string[] = [];
+  if (prefs?.imageModel) lines.push(`生图模型：${prefs.imageModel}`);
+  if (prefs?.imageRatio || prefs?.imageQuality) {
+    const size = imageSizeOf(prefs.imageRatio, prefs.imageQuality);
+    lines.push(
+      `图片尺寸偏好：${prefs.imageRatio ?? "自动"} / ${prefs.imageQuality ?? "自动"}${size ? `（imageSize=${size}）` : ""}`
+    );
+  }
+  if (prefs?.videoModel) lines.push(`生视频模型：${prefs.videoModel}`);
+  if (prefs?.videoRatio) lines.push(`视频比例：${prefs.videoRatio}`);
+  if (prefs?.videoResolution) lines.push(`视频清晰度：${prefs.videoResolution}`);
+  if (lines.length === 0) {
+    return "未设置（全部自动，系统默认：生图 gpt-image-2-vip / 生视频 wan3.0-video / 视频 720P）。";
+  }
+  lines.push("未列出的项为自动（系统默认）。以上是用户已确认的生成偏好，不要再追问这些参数。");
+  return lines.join("\n");
+}
 
 export interface BuildAgentContextInput {
   session: AgentSessionInternal;
@@ -125,18 +157,33 @@ export function buildAgentContext(
   const { session, skillBody, deps } = input;
   let tokens = 0;
 
-  // system：skill 正文（确定性注入——选了技能的会话每轮上下文都带 SKILL.md 正文，
-  // 不靠模型自觉调 read_skill；超长截断保护）或默认提示 + 附件映射说明 + stage 说明 + 已确认产物摘要
-  let skillText = skillBody?.trim() || DEFAULT_AGENT_SYSTEM_PROMPT;
-  if (skillBody && skillText.length > SKILL_BODY_MAX_CHARS) {
-    skillText =
-      skillText.slice(0, SKILL_BODY_MAX_CHARS) + "\n（技能正文过长，已截断）";
+  // system 结构化分区拼装（分区标题固定、顺序稳定）：
+  // 角色与目标（skill 正文确定性注入——选了技能的会话每轮上下文都带 SKILL.md 正文，
+  // 不靠模型自觉调 read_skill；超长截断保护）→ 工作流与跳步规则 → 用户生成偏好
+  //（每轮注入，已确认的参数不再追问）→ 附件编号映射 → 工具约定 → 当前阶段 → 已确认产物
+  let roleText = skillBody?.trim() || DEFAULT_AGENT_ROLE;
+  if (skillBody && roleText.length > SKILL_BODY_MAX_CHARS) {
+    roleText =
+      roleText.slice(0, SKILL_BODY_MAX_CHARS) + "\n（技能正文过长，已截断）";
   }
-  const sysParts = [skillText, ATTACHMENT_MAP_NOTE];
-  sysParts.push(STAGE_HINTS[session.stage] ?? "");
+  const sysParts = [
+    `【角色与目标】
+${roleText}`,
+    `【工作流阶段与跳步规则】
+${WORKFLOW_RULES}`,
+    `【用户生成偏好】
+${prefsTextOf(session.modelPrefs)}`,
+    `【附件编号映射】
+${ATTACHMENT_MAP_NOTE}`,
+    `【工具使用约定】
+${TOOL_RULES}`,
+    `【当前阶段】
+${STAGE_HINTS[session.stage] ?? session.stage}`,
+  ];
   const contextJson = JSON.stringify(session.context);
   if (contextJson !== "{}") {
-    sysParts.push(`【已确认的流程产物】\n${contextJson.slice(0, 4000)}`);
+    sysParts.push(`【已确认的流程产物】
+${contextJson.slice(0, 4000)}`);
   }
   const systemText = sysParts.join("\n\n");
   tokens += estimateTextTokens(systemText);

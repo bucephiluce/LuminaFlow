@@ -1,12 +1,13 @@
 // Agent 主面板：会话消息流 + 各 stage 的确认操作区 + 轮询。
 // 数据流：GET /api/agent/sessions/:id（session + messages + tasks）3s 轮询
-// （session.running / 有进行中任务 / 等待 assistant 回复时满频，稳定后降频 8 拍一次）。
+// （run 进行中 / 有进行中任务 / 等待 assistant 回复时满频，稳定后降频 8 拍一次）。
 // 发送/确认是写操作：成功后立即 load 一次，后续靠轮询跟进 worker 产出。
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GenerationTask } from "@/lib/types";
 import type {
+  AgentSession,
   AgentSessionDetail,
   AgentSkill,
   AssetPromptsProposal,
@@ -236,6 +237,7 @@ export default function AgentPanel({
   onSessionsChanged,
   onNewSession,
   registerSend,
+  onSessionLoaded,
 }: {
   sessionId: number | null;
   /** 当前 composer 选中的技能（开场态提示与首条消息创建会话用） */
@@ -249,6 +251,8 @@ export default function AgentPanel({
   onNewSession(): void;
   /** 注册/注销发送方法（AgentComposer 经 page.tsx 桥调用） */
   registerSend(fn: ((input: AgentSendInput) => Promise<boolean>) | null): void;
+  /** 会话详情首次加载后回传 session（page.tsx 据此回显落库的 skillSlug/modelPrefs 到 composer） */
+  onSessionLoaded(session: AgentSession): void;
 }) {
   const [detail, setDetail] = useState<AgentSessionDetail | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -258,6 +262,8 @@ export default function AgentPanel({
   // 等待 assistant 回复（刚发送完满频轮询；出现新 assistant 消息后解除）
   const [pendingReply, setPendingReply] = useState(false);
   const sentMaxId = useRef(0);
+  const pendingSince = useRef(0); // 等回复看门狗的起始时间（防 run 崩溃无回复时永久满频轮询）
+  const loadedNotifiedRef = useRef(false); // onSessionLoaded 只回传一次（重挂载重置）
   const seq = useRef(0);
 
   const load = useCallback(async () => {
@@ -276,6 +282,11 @@ export default function AgentPanel({
       const next = data as AgentSessionDetail;
       setDetail(next);
       setLoadError("");
+      // 首次加载回传 session（page.tsx 回显落库的 skillSlug/modelPrefs 到 composer）
+      if (!loadedNotifiedRef.current) {
+        loadedNotifiedRef.current = true;
+        onSessionLoaded(next.session);
+      }
       if (
         next.messages.some(
           (m) => m.role === "assistant" && m.id > sentMaxId.current
@@ -286,7 +297,7 @@ export default function AgentPanel({
     } catch {
       // 网络异常静默，下一轮再试
     }
-  }, [sessionId]);
+  }, [sessionId, onSessionLoaded]);
 
   // 切换会话由 page.tsx 传 key={sessionId} 重挂载（全部本地状态自然重置）；
   // 首次加载走 setTimeout（对齐 page.tsx 首屏模式，避免 effect 体内同步 setState 级联渲染）
@@ -295,23 +306,56 @@ export default function AgentPanel({
     return () => clearTimeout(t);
   }, [load]);
 
-  // 轮询：活跃（running / 进行中任务 / 等回复）每 3s；稳定后降频 8 拍（≈24s）
+  // 轮询：活跃（run 进行中 / 有进行中任务 / 等回复 / 挂载宽限期）每 3s；稳定后降频 8 拍（≈24s）。
+  // 「思考中」不盲信 session.running（库中 running 标志可能因 worker 异常滞留为 1，
+  // 实测出现过 run 已结束但 running 未复位 → 指示器永不消失）：已有新 assistant 回复
+  // 覆盖最后一条 user 消息即视为本轮 run 已落定，不再显示思考中、也不再因此满频轮询。
+  const msgs = detail?.messages ?? [];
+  const lastUserId = msgs.reduce(
+    (max, m) => (m.role === "user" ? Math.max(m.id, max) : max),
+    0
+  );
+  const hasFreshReply =
+    lastUserId > 0 &&
+    msgs.some((m) => m.role === "assistant" && m.id > lastUserId);
+  const thinking = !!detail && detail.session.running && !hasFreshReply;
+  // 指示器 = 刚发送等回复（pendingReply）或 run 在进行中（thinking）。
+  // pendingReply 必须算进去：新建会话的首条消息会触发 key 重挂载、panel 状态重置，
+  // 此时 run 刚经发件箱派发、session.running 还没置位，只靠 running 会漏掉这段空窗。
+  const showThinking = pendingReply || thinking;
   const activeRef = useRef(true);
+  // 挂载宽限期：新建/切换会话后的 90s 内保持满频（发件箱派发 + LLM 首轮的完整窗口），
+  // 否则首轮 load 看到「未在跑 + 无任务」会立即降频，run 完成时页面不刷新（实测 bug）。
+  // 宽限期判定放在轮询 tick 里（mountedAt 是 ref，effect 体内调 Date.now() 会触发 purity 规则）
+  const mountedAt = useRef(0); // 0 = 未初始化（purity 规则禁止 render 期 Date.now()）
+  useEffect(() => {
+    if (mountedAt.current === 0) mountedAt.current = Date.now();
+  }, []);
   useEffect(() => {
     activeRef.current =
       pendingReply ||
-      detail?.session.running === true ||
+      thinking ||
       (detail?.tasks.some(
         (t) => t.status === "queued" || t.status === "running"
       ) ??
         true);
   });
+  const pendingReplyRef = useRef(false);
+  useEffect(() => {
+    pendingReplyRef.current = pendingReply;
+  }, [pendingReply]);
   useEffect(() => {
     if (!sessionId) return;
     let idle = 0;
     const timer = setInterval(() => {
       if (document.hidden) return;
-      if (activeRef.current) {
+      // 等回复看门狗：run 崩溃无 assistant 回复时 120s 后降为低频轮询（不永久满频）
+      if (pendingReplyRef.current && Date.now() - pendingSince.current > 120_000) {
+        setPendingReply(false);
+      }
+      // 挂载宽限期内（新建/切换会话 90s）无条件满频
+      const inGrace = Date.now() - mountedAt.current < 90_000;
+      if (inGrace || activeRef.current) {
         idle = 0;
         void load();
       } else if (++idle >= 8) {
@@ -371,12 +415,14 @@ export default function AgentPanel({
       .catch(() => {});
   }, [detail, signMap]);
 
-  /** 发送（供 AgentComposer 经桥调用）：无会话/会话非 active 时先建会话再发 */
+  /** 发送（供 AgentComposer 经桥调用）：无会话/会话非 active 时先建会话再发；
+   *  已有会话时每条消息携带当前偏好做热更新（服务端仅值变化才写库），技能变更同理 */
   const send = useCallback(
     async (input: AgentSendInput): Promise<boolean> => {
       try {
         let sid = sessionId;
-        if (!sid || !detail || detail.session.status !== "active") {
+        const isNewSession = !sid || !detail || detail.session.status !== "active";
+        if (isNewSession) {
           const res = await fetch("/api/agent/sessions", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -402,6 +448,14 @@ export default function AgentPanel({
             ...(input.attachments.length > 0
               ? { attachments: input.attachments }
               : {}),
+            // 已有会话：偏好/技能热更新（新建会话已在上面落定，不再携带）
+            ...(!isNewSession
+              ? {
+                  ...(input.modelPrefs ? { modelPrefs: input.modelPrefs } : {}),
+                  ...(input.skillSlug ? { skillSlug: input.skillSlug } : {}),
+                  ...(input.clearSkill ? { clearSkill: true } : {}),
+                }
+              : {}),
           }),
         });
         const mdata = await mres.json().catch(() => ({}));
@@ -410,6 +464,7 @@ export default function AgentPanel({
           return false;
         }
         sentMaxId.current = mdata.messageId as number;
+        pendingSince.current = Date.now();
         setPendingReply(true);
         // 立即拉一次（用户消息可见），assistant 回复靠轮询跟进
         await load();
@@ -446,6 +501,7 @@ export default function AgentPanel({
         return;
       }
       sentMaxId.current = data.messageId as number;
+      pendingSince.current = Date.now();
       setPendingReply(true);
       setSelected(new Set());
       await load();
@@ -538,7 +594,7 @@ export default function AgentPanel({
         <span className="rounded-full bg-accent-soft px-2 py-0.5 text-xs text-accent">
           {STAGE_TEXT[session.stage] ?? session.stage}
         </span>
-        {session.running && (
+        {showThinking && (
           <span className="flex items-center gap-1 text-xs text-muted">
             <span className="h-1.5 w-1.5 animate-ping rounded-full bg-accent" />
             Agent 思考中
@@ -652,7 +708,7 @@ export default function AgentPanel({
             </div>
           );
         })}
-        {session.running && (
+        {showThinking && (
           <div className="flex">
             <div className="flex items-center gap-2 rounded-2xl rounded-bl-md border border-hairline bg-surface px-4 py-2.5 text-sm text-muted">
               <span className="h-4 w-4 animate-spin rounded-full border-2 border-faint border-t-accent" />
@@ -668,7 +724,7 @@ export default function AgentPanel({
           {session.stage === "script_review" && (
             <button
               onClick={() => void confirm("confirm_script")}
-              disabled={confirmBusy || session.running}
+              disabled={confirmBusy || showThinking}
               className="w-full rounded-2xl bg-ink py-3 text-sm text-surface transition hover:bg-ink/85 disabled:opacity-40"
             >
               确认剧本，继续生成资产提示词
@@ -677,7 +733,7 @@ export default function AgentPanel({
           {session.stage === "asset_prompts_review" && (
             <button
               onClick={() => void confirm("confirm_asset_prompts")}
-              disabled={confirmBusy || session.running}
+              disabled={confirmBusy || showThinking}
               className="w-full rounded-2xl bg-ink py-3 text-sm text-surface transition hover:bg-ink/85 disabled:opacity-40"
             >
               确认提示词，开始生成图片（会真实计费）
@@ -732,7 +788,7 @@ export default function AgentPanel({
               )}
               <button
                 onClick={() => void confirm("select_assets", [...selected])}
-                disabled={selected.size === 0 || confirmBusy || session.running}
+                disabled={selected.size === 0 || confirmBusy || showThinking}
                 className="w-full rounded-2xl bg-ink py-3 text-sm text-surface transition hover:bg-ink/85 disabled:opacity-40"
               >
                 选定资产并继续
@@ -740,7 +796,7 @@ export default function AgentPanel({
               {/* 只要图片的收尾路径（次要按钮，样式弱于主按钮）：worker 侧确定性交付，不跑 LLM */}
               <button
                 onClick={() => void confirm("finish_with_images")}
-                disabled={confirmBusy || session.running}
+                disabled={confirmBusy || showThinking}
                 className="mt-2 w-full rounded-2xl border border-hairline bg-surface py-2.5 text-sm text-muted transition hover:border-accent/50 hover:text-accent disabled:opacity-40"
               >
                 只要图片，到此交付
@@ -750,7 +806,7 @@ export default function AgentPanel({
           {session.stage === "video_review" && (
             <button
               onClick={() => void confirm("confirm_video")}
-              disabled={confirmBusy || session.running}
+              disabled={confirmBusy || showThinking}
               className="w-full rounded-2xl bg-ink py-3 text-sm text-surface transition hover:bg-ink/85 disabled:opacity-40"
             >
               确认生成视频（会真实计费）

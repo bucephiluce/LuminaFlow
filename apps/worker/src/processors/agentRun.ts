@@ -187,7 +187,9 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
     const { sessionId, triggerMessageId } = job.data;
     const log = deps.logger.child({ job: "agent.run", sessionId, triggerMessageId });
 
-    // failed/done 会话直接完成 job（抢锁 SQL 要求 active，不先拦会无限重排）
+    // failed/done 会话直接完成 job（抢锁 SQL 要求 active，不先拦会无限重排）。
+    // 热更新边界：每轮 run 从这里现读 DB 的 session（skill_slug/model_prefs 等），
+    // 用户在 run 进行中改的偏好/技能不会打断本轮（本轮用旧值），下一轮 run 生效。
     const loaded = await deps.getSession(sessionId);
     if (!loaded || loaded.status !== "active") {
       log.info({ status: loaded?.status ?? null }, "[agent.run] 会话非 active，丢弃");

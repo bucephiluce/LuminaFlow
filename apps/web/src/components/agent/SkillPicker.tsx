@@ -377,6 +377,19 @@ export default function SkillPicker({
               className="w-full rounded-lg bg-paper px-2.5 py-1.5 text-sm text-ink focus:outline-none"
             />
           </div>
+          {/* 取消技能入口：仅当前有选中技能时显示（在列表容器外，不占键盘序列/滚动索引） */}
+          {selected && (
+            <button
+              onClick={() => {
+                onSelect(null);
+                handleOpenChange(false);
+              }}
+              className="flex w-full items-center gap-2 border-b border-hairline px-3 py-2 text-left text-sm text-danger transition hover:bg-danger-soft"
+            >
+              <CloseIcon width={14} height={14} />
+              不使用技能（当前：{selected.name}）
+            </button>
+          )}
           <div ref={listRef} className="max-h-64 overflow-y-auto py-1">
             {loading ? (
               <p className="px-3 py-3 text-sm text-faint">加载中…</p>

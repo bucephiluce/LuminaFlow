@@ -36,6 +36,8 @@ export interface AgentSendInput {
   /** 图片附件：引用编号（图1…，与 prompt 文本中的「图N」标记对应）+ OSS key */
   attachments: { label: string; key: string }[];
   skillSlug: string | null;
+  /** 显式取消当前会话的技能（与 skillSlug 互斥） */
+  clearSkill?: boolean;
   modelPrefs: AgentModelPrefs | null;
 }
 
@@ -78,6 +80,9 @@ export default function AgentComposer({
   onSend,
   onToast,
   onSwitchCreationType,
+  hasSession,
+  sessionSkillSlug,
+  onSessionSkillSynced,
 }: {
   skill: AgentSkill | null;
   onSkillChange(skill: AgentSkill | null): void;
@@ -88,6 +93,12 @@ export default function AgentComposer({
   onToast(msg: string): void;
   /** 创作类型切换（Agent 模式的切回视频/图片入口，回调到 page.tsx 的 switchCreationType） */
   onSwitchCreationType(next: string): void;
+  /** 是否有进行中的会话（有：技能跟随会话，不显示胶囊；变更经消息热更新同步） */
+  hasSession: boolean;
+  /** 当前会话落库的 skillSlug（会话态「技能」按钮显示它；由 AgentPanel 加载后回显） */
+  sessionSkillSlug: string | null;
+  /** 技能热更新成功发送后回写（page.tsx 更新 sessionSkillSlug 显示） */
+  onSessionSkillSynced(slug: string | null): void;
 }) {
   // 草稿与附件从模块级快照恢复（就地切换创作类型/切页不丢）
   const snap = composerStore.snapshot;
@@ -98,6 +109,8 @@ export default function AgentComposer({
   const [mediaPop, setMediaPop] = useState(false);
   // 技能面板开闭（按钮入口与输入框「/」快捷键共用同一受控面板）
   const [skillPopOpen, setSkillPopOpen] = useState(false);
+  // 会话态技能覆盖项：null=跟随会话落库值；{slug} 待下条消息热更新；{slug:null} 待取消技能
+  const [skillOverride, setSkillOverride] = useState<{ slug: string | null } | null>(null);
   // 创作类型切换弹层
   const [ctypePop, setCtypePop] = useState(false);
   // 资产库选择弹层（MVP 仅图片）
@@ -127,9 +140,18 @@ export default function AgentComposer({
   const hoverReadyRef = useRef(false);
   const atListRef = useRef<HTMLDivElement>(null);
   // 「/」唤起技能面板：与 @ 同机制（beforeinput 捕获位置，选中后删掉该 / 字符）
+  // 切换会话（落库技能变化）时清掉待同步的覆盖项（避免串到另一个会话）；
+  // 用「渲染期派生状态」模式（React 官方推荐，替代 effect 内同步 setState）
+  const [prevSessionSkill, setPrevSessionSkill] = useState(sessionSkillSlug);
+  if (prevSessionSkill !== sessionSkillSlug) {
+    setPrevSessionSkill(sessionSkillSlug);
+    setSkillOverride(null);
+  }
   const slashMarkRef = useRef<{ node: Text; offset: number } | null>(null);
   const slashPendingRef = useRef(false);
   const slashTypedRef = useRef(false); // 面板由键入「/」触发（关闭/选中时删掉该字符）
+  // 选中技能后聚焦编辑器并把光标落到胶囊右侧（在 skill effect 插入胶囊后执行）
+  const focusAfterCapsuleRef = useRef(false);
   // 药丸悬停大预览（与普通模式 PillPreview 一致）
   const [pillPreview, setPillPreview] = useState<{
     chip: AttachChip;
@@ -352,30 +374,47 @@ export default function AgentComposer({
     return el;
   }
 
-  /** 同步技能胶囊：skill 非空时胶囊在编辑区行首（且是唯一一个），空时移除 */
+  /** 同步技能胶囊：仅开场态（无会话）显示——skill 非空时胶囊在编辑区行首（且是唯一一个）。
+   *  有会话时技能跟随会话落库值（skill_slug），不显示胶囊（变更经消息热更新同步）。
+   *  选中技能后（focusAfterCapsuleRef）聚焦编辑器并把光标落到胶囊右侧 */
   function syncSkillCapsule() {
     const editor = editorRef.current;
     if (!editor) return;
     const existing = editor.querySelector(
       "[data-skill-capsule]"
     ) as HTMLElement | null;
-    if (!skill) {
+    if (!skill || hasSession) {
       existing?.remove();
       return;
     }
-    if (existing?.dataset.skillCapsule === skill.slug) return; // 已是当前技能
-    existing?.remove();
-    const capsule = makeSkillCapsule(skill);
-    editor.insertBefore(capsule, editor.firstChild);
-    // 胶囊后无内容时补空格，便于继续输入
-    if (!capsule.nextSibling) capsule.after(document.createTextNode(" "));
+    if (!existing || existing.dataset.skillCapsule !== skill.slug) {
+      existing?.remove();
+      const capsule = makeSkillCapsule(skill);
+      editor.insertBefore(capsule, editor.firstChild);
+      // 胶囊后无内容时补空格，便于继续输入
+      if (!capsule.nextSibling) capsule.after(document.createTextNode(" "));
+    }
+    if (focusAfterCapsuleRef.current) {
+      focusAfterCapsuleRef.current = false;
+      const capsule = editor.querySelector("[data-skill-capsule]");
+      editor.focus();
+      const after = capsule?.nextSibling ?? capsule;
+      if (after) {
+        const range = document.createRange();
+        range.setStartAfter(after); // 光标落在胶囊（及其后空格）右侧
+        range.collapse(true);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      }
+    }
   }
 
-  // skill 变化 → 同步胶囊（含快照恢复：page.tsx 从 composerStore 恢复 agentSkill 后传入）
+  // skill/hasSession 变化 → 同步胶囊（含快照恢复：page.tsx 从 composerStore 恢复 agentSkill 后传入）
   useEffect(() => {
     syncSkillCapsule();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [skill]);
+  }, [skill, hasSession]);
 
   /** 删掉键入触发技能面板的那个「/」字符（触发字符不是内容；选中/关闭面板都删） */
   function removeSlashChar() {
@@ -400,10 +439,18 @@ export default function AgentComposer({
     if (!open && slashTypedRef.current) removeSlashChar();
   }
 
-  /** 选中技能（按钮面板与「/」路径同一收口）：替换掉触发字符「/」 */
+  /** 选中技能（按钮面板与「/」路径同一收口）：替换掉触发字符「/」。
+   *  无会话：进 capsule（新建会话时随首条消息落定）；有会话：记为覆盖项，随下条消息热更新 */
   function handleSkillSelect(s: AgentSkill | null) {
     if (slashTypedRef.current) removeSlashChar();
-    onSkillChange(s);
+    if (hasSession) {
+      // 会话态：技能跟随会话，不进编辑器胶囊；与落库值相同则不产生覆盖
+      const slug = s?.slug ?? null;
+      setSkillOverride(slug === sessionSkillSlug ? null : { slug });
+    } else {
+      focusAfterCapsuleRef.current = !!s; // syncSkillCapsule 里执行聚焦
+      onSkillChange(s);
+    }
   }
 
   // 「+ 参考媒体」弹层：点容器外关闭（data-pop 模式）
@@ -596,22 +643,34 @@ export default function AgentComposer({
       attachments: chips
         .filter((c) => c.status === "ready" && c.record)
         .map((c) => ({ label: chipLabel(c)!, key: c.record!.key })),
-      skillSlug: skill?.slug ?? null,
-      // 偏好全字段透传（null 字段不下发；全 null 时传 null=自动）
+      // 技能：开场态用 composer 选中值（建会话时落定）；会话态用覆盖项（热更新）
+      skillSlug: hasSession
+        ? (skillOverride?.slug ?? null)
+        : (skill?.slug ?? null),
+      // 会话态显式取消技能
+      clearSkill: hasSession && skillOverride?.slug === null,
+      // 偏好全字段透传（null 字段不下发；全 null 时传 null=自动）；
+      // 会话态每条消息都携带，服务端仅值变化才写库（热更新，下轮上下文生效）
       modelPrefs: Object.values(prefs).some((v) => v !== null)
         ? (Object.fromEntries(
             Object.entries(prefs).filter(([, v]) => v !== null)
           ) as AgentModelPrefs)
-        : null,
+        : hasSession
+          ? {}
+          : null, // 会话态全自动也要携带（服务端据此把已有偏好清回自动）
     });
     setBusy(false);
     if (ok) {
-      if (editorRef.current) {
-        editorRef.current.innerHTML = "";
-        syncSkillCapsule(); // 清空把胶囊一并抹掉了，发送成功但技能保留 → 手动补回行首胶囊
-      }
+      if (editorRef.current) editorRef.current.innerHTML = "";
       setText("");
       setChips([]);
+      // 开场态发送成功（新会话已带 skillSlug 创建）→ 清胶囊；会话态覆盖项已同步落库
+      if (hasSession) {
+        if (skillOverride) onSessionSkillSynced(skillOverride.slug);
+        setSkillOverride(null);
+      } else {
+        onSkillChange(null);
+      }
     } else {
       setError("发送失败，请重试");
     }
@@ -690,7 +749,7 @@ export default function AgentComposer({
           contentEditable
           suppressContentEditableWarning
           data-placeholder="和 Agent 一起创作：描述你的短剧想法，@ 引用附件图片，或敲「/」选择技能"
-          className="max-h-72 min-h-[9rem] min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words py-0.5 text-[15px] leading-6 text-ink focus:outline-none"
+          className="h-[11.5rem] max-h-[11.5rem] min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words py-0.5 text-[15px] leading-6 text-ink focus:outline-none"
           onInput={() => {
             // 键入 @ 后的首个 input：记录 @ 字符位置（供确认时替换）
             if (atPendingRef.current) {
@@ -919,7 +978,18 @@ export default function AgentComposer({
         </div>
         <PreferencePanel prefs={prefs} onChange={onPrefsChange} />
         <SkillPicker
-          selected={skill}
+          selected={
+            hasSession
+              ? // 会话态：显示覆盖项（待同步）或落库技能（slug 即展示名）
+                skillOverride
+                ? skillOverride.slug
+                  ? { slug: skillOverride.slug, name: skillOverride.slug, description: "" }
+                  : null
+                : sessionSkillSlug
+                  ? { slug: sessionSkillSlug, name: sessionSkillSlug, description: "" }
+                  : null
+              : skill
+          }
           onSelect={handleSkillSelect}
           onToast={onToast}
           open={skillPopOpen}

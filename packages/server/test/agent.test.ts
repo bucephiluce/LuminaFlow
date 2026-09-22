@@ -20,7 +20,7 @@ import {
   shouldCompress,
   summarizeMessages,
 } from "../src/agent/llm";
-import { buildAgentContext, DEFAULT_AGENT_SYSTEM_PROMPT } from "../src/agent/context";
+import { buildAgentContext } from "../src/agent/context";
 import {
   acquireSessionRun,
   mergeSessionContext,
@@ -555,8 +555,39 @@ test("buildAgentContext：早期消息的裸 string 附件按顺序兜底编号"
   assert.match(blocks[0].text ?? "", /图1 = assets\/images\/7\/old\.png/);
 });
 
-test("默认系统提示：允许按用户指令裁剪流程", () => {
-  assert.match(DEFAULT_AGENT_SYSTEM_PROMPT, /真实指令优先/);
+test("系统提示词分区：默认角色 + 跳步规则（用户指令优先）+ 偏好区 + 工具约定都在 system 里", () => {
+  const { messages } = buildAgentContext({
+    session: makeSession({
+      modelPrefs: { videoRatio: "16:9", videoResolution: "720P", videoModel: "wan3.0-video-prime" },
+    }),
+    skillBody: null,
+    messages: [makeMsg({ id: 1, content: "开始" })],
+    deps: { signUrl: (k) => `signed://${k}` },
+  });
+  const systemText = messages[0].content as string;
+  assert.match(systemText, /【角色与目标】/);
+  assert.match(systemText, /短剧制作助理/);
+  assert.match(systemText, /【工作流阶段与跳步规则】/);
+  assert.match(systemText, /真实指令优先/); // 跳步规则关键句
+  assert.match(systemText, /直接出视频.*直达视频计划/);
+  assert.match(systemText, /不再追问/);
+  assert.match(systemText, /【用户生成偏好】/);
+  assert.match(systemText, /wan3\.0-video-prime/); // 偏好注入
+  assert.match(systemText, /16:9/);
+  assert.match(systemText, /720P/);
+  assert.match(systemText, /【附件编号映射】/);
+  assert.match(systemText, /【工具使用约定】/);
+  assert.match(systemText, /【当前阶段】/);
+});
+
+test("用户生成偏好未设置时注入「全部自动（系统默认）」", () => {
+  const { messages } = buildAgentContext({
+    session: makeSession(),
+    skillBody: null,
+    messages: [makeMsg({ id: 1, content: "开始" })],
+    deps: { signUrl: (k) => `signed://${k}` },
+  });
+  assert.match(messages[0].content as string, /未设置（全部自动，系统默认/);
 });
 
 test("buildAgentContext：选了技能的会话，上下文含技能正文（确定性强注入，不靠模型自觉调 read_skill）", () => {

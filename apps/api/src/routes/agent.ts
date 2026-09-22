@@ -256,11 +256,58 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           }
         }
 
+        // 偏好/技能热更新：携带即同步进会话（同事务），下一轮 run 的上下文即生效
+        const { modelPrefs, skillSlug, clearSkill } = request.body;
+        if (modelPrefs) {
+          if (
+            modelPrefs.imageModel &&
+            !IMAGE_MODELS.includes(modelPrefs.imageModel)
+          ) {
+            return reply.code(400).send({ error: "非法的图片模型" });
+          }
+          if (
+            modelPrefs.videoModel &&
+            !VIDEO_MODELS.includes(modelPrefs.videoModel)
+          ) {
+            return reply.code(400).send({ error: "非法的视频模型" });
+          }
+        }
+        if (skillSlug !== undefined) {
+          if (!isValidSkillSlug(skillSlug)) {
+            return reply.code(400).send({ error: "技能不存在" });
+          }
+          const skill = await readSkill(oss, skillSlug).catch(() => null);
+          if (!skill) {
+            return reply.code(400).send({ error: "技能不存在" });
+          }
+        }
+        if (clearSkill && skillSlug !== undefined) {
+          return reply
+            .code(400)
+            .send({ error: "skillSlug 与 clearSkill 不能同时携带" });
+        }
+        // 仅值变化才写库（防写放大）：浅比较 model_prefs（JSON 字段序一致由写入方保证）
+        const sync: {
+          modelPrefs?: typeof modelPrefs | null;
+          skillSlug?: string | null;
+        } = {};
+        if (modelPrefs !== undefined) {
+          const cur = JSON.stringify(session.modelPrefs ?? null);
+          const next = JSON.stringify(modelPrefs ?? null);
+          if (cur !== next) sync.modelPrefs = modelPrefs;
+        }
+        if (clearSkill) {
+          if (session.skillSlug !== null) sync.skillSlug = null;
+        } else if (skillSlug !== undefined && skillSlug !== session.skillSlug) {
+          sync.skillSlug = skillSlug;
+        }
+
         const messageId = await postAgentMessageTx(db, {
           sessionId: id,
           content,
           setTitle: true, // 首条 user 消息自动命名会话（前 10 字）；confirm 不命名
           ...(attachments.length > 0 ? { payload: { attachments } } : {}),
+          ...(Object.keys(sync).length > 0 ? { sync } : {}),
         });
         return reply.code(201).send({ messageId });
       }

@@ -230,6 +230,11 @@ export type AgentAttachment = Static<typeof AgentAttachmentSchema>;
 export const PostAgentMessageBodySchema = Type.Object({
   content: Type.String({ minLength: 1 }),
   attachments: Type.Optional(Type.Array(AgentAttachmentSchema)), // 图片附件（进多模态上下文 + 编号映射）
+  /** 偏好/技能热更新：携带即同步进会话（服务端仅值变化才写库），下轮 LLM 上下文即生效 */
+  modelPrefs: Type.Optional(AgentModelPrefsSchema),
+  skillSlug: Type.Optional(Type.String()),
+  /** 显式取消会话技能（与 skillSlug 互斥；true 时 skill_slug 置 NULL） */
+  clearSkill: Type.Optional(Type.Boolean()),
 });
 export type PostAgentMessageBody = Static<typeof PostAgentMessageBodySchema>;
 

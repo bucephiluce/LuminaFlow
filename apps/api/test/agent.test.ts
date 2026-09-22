@@ -705,3 +705,121 @@ test("POST confirm：确认动作不参与命名（无 title UPDATE）", async (
   );
   await app.close();
 });
+
+/* ==================== 偏好/技能热更新（POST messages 携带 sync） ==================== */
+
+test("POST messages 热更新：prefs 变化 → 同事务写 model_prefs", async () => {
+  const { db, connCalls } = makeDb(
+    defaultOnQuery(sessionRow({ model_prefs: null }))
+  );
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/messages", {
+      content: "改成横屏",
+      modelPrefs: { videoRatio: "16:9", videoResolution: "1080P" },
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  const sync = connCalls.find((c) =>
+    c.sql.includes("UPDATE agent_sessions SET model_prefs")
+  );
+  assert.ok(sync, "prefs 变化应写 model_prefs");
+  const written = JSON.parse(sync.args![0] as string);
+  assert.deepEqual(written, { videoRatio: "16:9", videoResolution: "1080P" });
+  await app.close();
+});
+
+test("POST messages 热更新：prefs 未变 → 不写库（无 sync UPDATE）", async () => {
+  const { db, connCalls } = makeDb(
+    defaultOnQuery(
+      sessionRow({ model_prefs: '{"videoRatio":"16:9","videoResolution":"1080P"}' })
+    )
+  );
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/messages", {
+      content: "继续",
+      modelPrefs: { videoRatio: "16:9", videoResolution: "1080P" },
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  assert.equal(
+    connCalls.filter((c) => c.sql.includes("SET model_prefs")).length,
+    0
+  );
+  await app.close();
+});
+
+test("POST messages 热更新：换技能写 skill_slug；clearSkill 置 NULL；非法 skill 400", async () => {
+  // 换技能（oss.get 返回有效 SKILL.md）
+  const { db, connCalls } = makeDb(
+    defaultOnQuery(sessionRow({ skill_slug: "old-skill" }))
+  );
+  const app = await buildApp(makeDeps({ db, oss: makeOss({ skillMd: SKILL_MD }) }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/messages", {
+      content: "换技能",
+      skillSlug: "new-skill",
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  const sync = connCalls.find((c) =>
+    c.sql.includes("UPDATE agent_sessions SET skill_slug")
+  );
+  assert.ok(sync, "换技能应写 skill_slug");
+  assert.equal(sync.args![0], "new-skill");
+
+  // 取消技能
+  const { db: db2, connCalls: cc2 } = makeDb(
+    defaultOnQuery(sessionRow({ skill_slug: "old-skill" }))
+  );
+  const app2 = await buildApp(makeDeps({ db: db2 }));
+  const res2 = await app2.inject(
+    authedPost("/api/agent/sessions/11/messages", {
+      content: "不要技能了",
+      clearSkill: true,
+    })
+  );
+  assert.equal(res2.statusCode, 201);
+  const sync2 = cc2.find((c) =>
+    c.sql.includes("UPDATE agent_sessions SET skill_slug")
+  );
+  assert.ok(sync2, "取消技能应写 skill_slug=NULL");
+  assert.equal(sync2.args![0], null);
+
+  // 非法 skill → 400
+  const { db: db3 } = makeDb(defaultOnQuery());
+  const app3 = await buildApp(
+    makeDeps({ db: db3, oss: makeOss() }) // get 恒抛 NoSuchKey
+  );
+  const res3 = await app3.inject(
+    authedPost("/api/agent/sessions/11/messages", {
+      content: "换技能",
+      skillSlug: "no-such",
+    })
+  );
+  assert.equal(res3.statusCode, 400);
+  assert.deepEqual(res3.json(), { error: "技能不存在" });
+  await app.close();
+  await app2.close();
+  await app3.close();
+});
+
+test("POST messages 热更新：skillSlug 与落库相同 → 不写库", async () => {
+  const { db, connCalls } = makeDb(
+    defaultOnQuery(sessionRow({ skill_slug: "same-skill" }))
+  );
+  const app = await buildApp(makeDeps({ db, oss: makeOss({ skillMd: SKILL_MD }) }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/messages", {
+      content: "继续",
+      skillSlug: "same-skill",
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  assert.equal(
+    connCalls.filter((c) => c.sql.includes("SET skill_slug")).length,
+    0
+  );
+  await app.close();
+});

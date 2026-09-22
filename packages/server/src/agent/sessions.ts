@@ -236,6 +236,12 @@ export async function postAgentMessageTx(
     payload?: unknown;
     /** 首条用户消息时自动命名会话（仅 messages 端点传 true；confirm 不传） */
     setTitle?: boolean;
+    /**
+     * 偏好/技能热更新：路由层比对过现值、仅在变化时传入（防写放大）。
+     * modelPrefs=null 表示清空偏好（回自动）；skillSlug=null 表示取消技能。
+     * 与消息同一事务落库，下一轮 agent.run 装配上下文即生效（进行中的 run 用旧值）。
+     */
+    sync?: { modelPrefs?: AgentModelPrefs | null; skillSlug?: string | null };
   }
 ): Promise<number> {
   const conn = await db.getConnection();
@@ -267,6 +273,28 @@ export async function postAgentMessageTx(
           messageId,
         ]
       );
+    }
+    // 热更新（仅变化时由路由传入）：同事务写 model_prefs / skill_slug
+    if (input.sync) {
+      const sets: string[] = [];
+      const args: unknown[] = [];
+      if (input.sync.modelPrefs !== undefined) {
+        sets.push("model_prefs = ?");
+        args.push(
+          input.sync.modelPrefs === null ? null : JSON.stringify(input.sync.modelPrefs)
+        );
+      }
+      if (input.sync.skillSlug !== undefined) {
+        sets.push("skill_slug = ?");
+        args.push(input.sync.skillSlug);
+      }
+      if (sets.length > 0) {
+        args.push(input.sessionId);
+        await conn.query(
+          `UPDATE agent_sessions SET ${sets.join(", ")} WHERE id = ?`,
+          args
+        );
+      }
     }
     await conn.query(
       `INSERT INTO outbox_events (event_type, payload) VALUES ('agent.run', ?)`,

@@ -960,6 +960,22 @@ export default function Home() {
     },
     []
   );
+  // 当前会话落库的 skillSlug（AgentPanel 加载后回显；会话态「技能」按钮显示它）
+  const [agentSessionSkill, setAgentSessionSkill] = useState<string | null>(null);
+  /** 会话详情首次加载后回显：skill/prefs 以会话落库值为准（覆盖 composer 草稿态） */
+  const handleAgentSessionLoaded = useCallback((s: AgentSession) => {
+    setAgentSessionSkill(s.skillSlug);
+    setAgentPrefs({
+      imageModel: s.modelPrefs?.imageModel ?? null,
+      videoModel: s.modelPrefs?.videoModel ?? null,
+      imageRatio: s.modelPrefs?.imageRatio ?? null,
+      imageQuality: s.modelPrefs?.imageQuality ?? null,
+      videoRatio: s.modelPrefs?.videoRatio ?? null,
+      videoResolution: s.modelPrefs?.videoResolution ?? null,
+    });
+    // 会话态技能跟随落库值，清空开场态的胶囊选择
+    setAgentSkill(s.skillSlug ? { slug: s.skillSlug, name: s.skillSlug, description: "" } : null);
+  }, []);
 
   // 请求序号：切换对话后丢弃迟到的旧响应，避免旧对话数据覆盖新对话
   const refreshSeq = useRef(0);
@@ -1122,6 +1138,7 @@ export default function Home() {
   async function createConversation() {
     if (isAgent) {
       setCurrentAgentSessionId(null); // 干净的开场态（技能/偏好芯片保留在 composer 上）
+      setAgentSessionSkill(null); // 清掉会话技能回显
       return;
     }
     try {
@@ -1163,7 +1180,10 @@ export default function Home() {
       showToast(data.error ?? "删除会话失败");
       return;
     }
-    if (currentAgentSessionId === id) setCurrentAgentSessionId(null);
+    if (currentAgentSessionId === id) {
+      setCurrentAgentSessionId(null);
+      setAgentSessionSkill(null);
+    }
     await refreshAgentSessions();
   }
 
@@ -2027,6 +2047,7 @@ export default function Home() {
       // 切入 Agent 模式不回选快照/列表里的历史会话（否则「新对话→切 Agent」会跳到
       // 历史会话）：显示开场态；只有用户主动点左侧某个 Agent 会话才加载它
       setCurrentAgentSessionId(null);
+      setAgentSessionSkill(null);
     } else if (next === "image") {
       setModel("gpt-image-2-vip");
       setMode("reference");
@@ -2348,6 +2369,9 @@ export default function Home() {
                 }
                 onToast={showToast}
                 onSwitchCreationType={switchCreationType}
+                hasSession={currentAgentSessionId !== null}
+                sessionSkillSlug={agentSessionSkill}
+                onSessionSkillSynced={setAgentSessionSkill}
               />
             ) : (
             <>
@@ -3139,8 +3163,12 @@ export default function Home() {
           onToast={showToast}
           onSessionCreated={(id) => setCurrentAgentSessionId(id)}
           onSessionsChanged={() => void refreshAgentSessions()}
-          onNewSession={() => setCurrentAgentSessionId(null)}
+          onNewSession={() => {
+            setCurrentAgentSessionId(null);
+            setAgentSessionSkill(null);
+          }}
           registerSend={registerAgentSend}
+          onSessionLoaded={handleAgentSessionLoaded}
         />
       ) : (
       /* 生成历史（底部留白约 340px，避免被固定 composer 遮挡） */
