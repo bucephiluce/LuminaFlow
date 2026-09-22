@@ -15,6 +15,31 @@ if (process.platform === "win32") {
 
 const MAX_RESTARTS = 5;
 const STABLE_MS = 60_000;
+const PORTS = [3000, 3001, 3002];
+
+// 同步 sleep（主线程 Atomics.wait，避免引入额外依赖）
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// 启动前清理占用我方端口的残留进程：上次异常退出（强杀/控制台直接关）会留下
+// 孤儿 node 占着 3000/3001/3002，next dev 端口被占会静默改用 3001——那正是
+// API 的端口，会把整套栈搅乱。宁可启动慢一点也要先清干净。
+function freePorts() {
+  if (process.platform !== "win32") return;
+  const out = spawnSync("netstat", ["-ano"], { encoding: "utf8" }).stdout || "";
+  const pids = new Set();
+  for (const line of out.split("\n")) {
+    const m = line.match(/TCP\s+\S+?:(3000|3001|3002)\s+\S+\s+LISTENING\s+(\d+)/);
+    if (m) pids.add(m[2]);
+  }
+  for (const pid of pids) {
+    console.log(`[dev] 端口被上次残留的进程占用，清理 PID ${pid}`);
+    spawnSync("taskkill", ["/PID", pid, "/T", "/F"], { stdio: "ignore" });
+  }
+  if (pids.size) sleepSync(2000); // 等端口真正释放
+}
+freePorts();
 
 const processes = [
   { name: "api", cmd: "pnpm --filter @luminaflow/api dev" },
