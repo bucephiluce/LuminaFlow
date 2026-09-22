@@ -208,6 +208,10 @@ export default function SkillPicker({
   const [search, setSearch] = useState("");
   const [uploadOpen, setUploadOpen] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
+  // 键盘导航高亮下标：序列 = 过滤后技能列表 + 末尾「上传技能」项（admin 删除按钮不进序列）
+  const [activeIndex, setActiveIndex] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
+  const uploadItemRef = useRef<HTMLButtonElement>(null);
 
   /** 拉列表：有模块级缓存直接用；force 时失效重拉（上传/删除成功后调用） */
   async function load(force = false) {
@@ -252,16 +256,23 @@ export default function SkillPicker({
     }
   }
 
+  /** 开闭收口：面板每次打开重置高亮到首项（空列表自然落到末尾「上传技能」项） */
+  function handleOpenChange(next: boolean) {
+    if (next) setActiveIndex(0);
+    onOpenChange(next);
+  }
+
   // data-pop 模式：点容器外关闭
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
       if (!(e.target as Element | null)?.closest?.("[data-skill-pop]")) {
-        onOpenChange(false);
+        handleOpenChange(false);
       }
     };
     document.addEventListener("pointerdown", onDown, true);
     return () => document.removeEventListener("pointerdown", onDown, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, onOpenChange]);
 
   const filtered = skills.filter(
@@ -272,12 +283,57 @@ export default function SkillPicker({
       s.slug.includes(search.trim())
   );
 
+  // 键盘导航：面板打开期间挂 document keydown（capture 阶段）——
+  // 焦点在 textarea（「/」唤起）或搜索框（按钮唤起）都生效；preventDefault 防
+  // 方向键移动 textarea 光标、Enter 在 textarea 换行/搜索框默认行为。到顶/到底停住不循环。
+  useEffect(() => {
+    if (!open) return;
+    const last = filtered.length; // 末尾「上传技能」项的下标
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        setActiveIndex((i) =>
+          Math.min(last, Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)))
+        );
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const s = filtered[activeIndex];
+        handleOpenChange(false);
+        if (s) {
+          onSelect(s); // 技能项：选中挂载芯片并关面板
+        } else {
+          setUploadOpen(true); // 上传项：打开上传弹窗
+        }
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        handleOpenChange(false);
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, filtered, activeIndex]);
+
+  // 高亮项滚入视野（长列表防看不见；末尾上传项在列表容器外，单独处理）
+  useEffect(() => {
+    if (!open) return;
+    const el =
+      activeIndex < filtered.length
+        ? (listRef.current?.children[activeIndex] as HTMLElement | undefined)
+        : uploadItemRef.current;
+    el?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, open, filtered.length]);
+
   return (
     <div className="relative" data-skill-pop>
       <button
         onClick={() => {
           const next = !open;
-          onOpenChange(next);
+          handleOpenChange(next);
           if (next) {
             void load(); // 打开时拉列表（命中模块级缓存则不请求）
             void fetchIsAdmin().then(setIsAdmin); // admin 判定（决定删除按钮显隐）
@@ -296,12 +352,15 @@ export default function SkillPicker({
             <input
               autoFocus
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setActiveIndex(0); // 过滤变化时高亮重置到首项
+              }}
               placeholder="搜索技能名称或描述…"
               className="w-full rounded-lg bg-paper px-2.5 py-1.5 text-sm text-ink focus:outline-none"
             />
           </div>
-          <div className="max-h-64 overflow-y-auto py-1">
+          <div ref={listRef} className="max-h-64 overflow-y-auto py-1">
             {loading ? (
               <p className="px-3 py-3 text-sm text-faint">加载中…</p>
             ) : filtered.length === 0 ? (
@@ -309,15 +368,18 @@ export default function SkillPicker({
                 {skills.length === 0 ? "暂无技能，可点击下方上传" : "没有匹配的技能"}
               </p>
             ) : (
-              filtered.map((s) => (
+              filtered.map((s, i) => (
                 <div
                   key={s.slug}
-                  className="flex items-center gap-1 transition hover:bg-accent-soft"
+                  className={`flex items-center gap-1 transition hover:bg-accent-soft ${
+                    i === activeIndex ? "bg-accent-soft" : "" // 键盘高亮与 hover 同态
+                  }`}
                 >
                   <button
+                    onMouseEnter={() => setActiveIndex(i)} // 鼠标划入同步高亮（与键盘序列一致）
                     onClick={() => {
                       onSelect(s);
-                      onOpenChange(false);
+                      handleOpenChange(false);
                     }}
                     className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left"
                   >
@@ -351,11 +413,15 @@ export default function SkillPicker({
             )}
           </div>
           <button
+            ref={uploadItemRef}
+            onMouseEnter={() => setActiveIndex(filtered.length)}
             onClick={() => {
-              onOpenChange(false);
+              handleOpenChange(false);
               setUploadOpen(true);
             }}
-            className="flex w-full items-center gap-2 border-t border-hairline px-3 py-2.5 text-sm text-muted transition hover:bg-paper hover:text-accent"
+            className={`flex w-full items-center gap-2 border-t border-hairline px-3 py-2.5 text-sm text-muted transition hover:bg-accent-soft hover:text-accent ${
+              activeIndex === filtered.length ? "bg-accent-soft text-accent" : ""
+            }`}
           >
             <UploadIcon width={14} height={14} /> 上传技能
           </button>
