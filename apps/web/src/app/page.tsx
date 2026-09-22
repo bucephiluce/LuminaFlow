@@ -1242,36 +1242,12 @@ export default function Home() {
     }
   }, [tasks, conversations, currentConvId, refreshConversations]);
 
-  /** 新建对话：Agent 模式下新建 Agent 会话（带当前 composer 的技能/模型偏好选择），
-   *  普通模式行为不变（建普通对话）。就地切换，无跳页感 */
+  /** 新建对话：普通模式建普通对话；Agent 模式回开场态（**延迟创建**——不先建空会话，
+   *  等用户发首条消息时由 AgentPanel.send 一并创建，带上那时的技能/偏好选择；
+   *  否则列表会积一堆空的「新会话」）。就地切换，无跳页感 */
   async function createConversation() {
     if (isAgent) {
-      try {
-        const res = await fetch("/api/agent/sessions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...(agentSkill ? { skillSlug: agentSkill.slug } : {}),
-            // 偏好全字段透传（null 不下发；全 null=自动不传 modelPrefs）
-            ...(Object.values(agentPrefs).some((v) => v !== null)
-              ? {
-                  modelPrefs: Object.fromEntries(
-                    Object.entries(agentPrefs).filter(([, v]) => v !== null)
-                  ),
-                }
-              : {}),
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          showToast(data.error ?? "新建会话失败");
-          return;
-        }
-        await refreshAgentSessions();
-        setCurrentAgentSessionId(data.session.id);
-      } catch {
-        showToast("网络异常，新建会话失败");
-      }
+      setCurrentAgentSessionId(null); // 干净的开场态（技能/偏好芯片保留在 composer 上）
       return;
     }
     try {
@@ -2213,7 +2189,10 @@ export default function Home() {
     }
     setCreationType(next);
     if (next === "agent") {
-      // 参数区在 Agent 模式整体隐藏，无需联动
+      // 参数区在 Agent 模式整体隐藏，无需联动。
+      // 切入 Agent 模式不回选快照/列表里的历史会话（否则「新对话→切 Agent」会跳到
+      // 历史会话）：显示开场态；只有用户主动点左侧某个 Agent 会话才加载它
+      setCurrentAgentSessionId(null);
     } else if (next === "image") {
       setModel("gpt-image-2-vip");
       setMode("reference");

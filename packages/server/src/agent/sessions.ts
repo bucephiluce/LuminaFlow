@@ -225,10 +225,18 @@ export async function appendAgentMessage(
  * 同一事务内落 user 消息 + outbox_events（event_type='agent.run'，
  * payload={sessionId, triggerMessageId}），由发件箱 worker 投递 agent 队列。
  * 归属/状态/附件校验由路由层在调用前完成。
+ * setTitle=true 时同事务命名：首条 user 消息且标题仍是「新会话」→ 取内容前 10 字
+ * （对齐对话的自动命名，Agent 用 10 字可读性更好；confirm 动作的默认文案不参与命名）。
  */
 export async function postAgentMessageTx(
   db: DbPool,
-  input: { sessionId: number; content: string; payload?: unknown }
+  input: {
+    sessionId: number;
+    content: string;
+    payload?: unknown;
+    /** 首条用户消息时自动命名会话（仅 messages 端点传 true；confirm 不传） */
+    setTitle?: boolean;
+  }
 ): Promise<number> {
   const conn = await db.getConnection();
   try {
@@ -243,6 +251,23 @@ export async function postAgentMessageTx(
       ]
     );
     const messageId = (r as { insertId: number }).insertId;
+    if (input.setTitle) {
+      // 条件 UPDATE：仅首条 user 消息（id 更小的 user 消息不存在）且标题未命名时生效，
+      // 第二条起不覆盖（用户可能已改名或已命名过）
+      await conn.query(
+        `UPDATE agent_sessions SET title = ?
+         WHERE id = ? AND title = '新会话'
+           AND NOT EXISTS (
+             SELECT 1 FROM agent_messages WHERE session_id = ? AND role = 'user' AND id < ?
+           )`,
+        [
+          input.content.trim().slice(0, 10) || "新会话",
+          input.sessionId,
+          input.sessionId,
+          messageId,
+        ]
+      );
+    }
     await conn.query(
       `INSERT INTO outbox_events (event_type, payload) VALUES ('agent.run', ?)`,
       [JSON.stringify({ sessionId: input.sessionId, triggerMessageId: messageId })]

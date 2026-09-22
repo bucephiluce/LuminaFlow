@@ -121,13 +121,19 @@ export default function PreferencePanel({
 }) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"image" | "video">("image");
-  const isAuto =
-    prefs.imageModel === null &&
-    prefs.videoModel === null &&
-    prefs.imageRatio === null &&
-    prefs.imageQuality === null &&
-    prefs.videoRatio === null &&
-    prefs.videoResolution === null;
+  /** 是否处于自定义展开态（本地 state）：
+   *  不能用「prefs 全 null」当开关状态——全 null 时点开关若不写值，开关会立刻弹回自动，
+   *  自定义项永远展不开（实测 bug）。关=展开自定义（prefs 不动，改哪项写哪项）；
+   *  开=清空 prefs 回系统默认并收起。 */
+  const [customizing, setCustomizing] = useState(
+    () =>
+      prefs.imageModel !== null ||
+      prefs.videoModel !== null ||
+      prefs.imageRatio !== null ||
+      prefs.imageQuality !== null ||
+      prefs.videoRatio !== null ||
+      prefs.videoResolution !== null
+  );
 
   // data-pop 模式：点容器外关闭
   useEffect(() => {
@@ -149,20 +155,20 @@ export default function PreferencePanel({
         title="生成偏好"
       >
         <SettingsIcon width={14} height={14} />
-        {isAuto ? "自动" : "自定义"}
+        {customizing ? "自定义" : "自动"}
         <span className="text-xs text-faint">▾</span>
       </button>
       {open && (
         <div className="absolute bottom-full left-0 z-40 mb-2 flex w-80 flex-col gap-3 rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop">
-          {/* 自动开关：开=清空自定义回到系统默认 */}
+          {/* 自动开关：开=清空自定义回到系统默认并收起；关=展开自定义项（不写值） */}
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium text-ink">自动</span>
             <button
               role="switch"
-              aria-checked={isAuto}
+              aria-checked={!customizing}
               onClick={() => {
-                // 打开自动 = 清空全部自定义；关闭自动 = 展开自定义（不写值，改哪项写哪项）
-                if (!isAuto) {
+                if (customizing) {
+                  // 回自动：清空全部自定义
                   onChange({
                     imageModel: null,
                     videoModel: null,
@@ -171,21 +177,28 @@ export default function PreferencePanel({
                     videoRatio: null,
                     videoResolution: null,
                   });
+                  setCustomizing(false);
+                } else {
+                  setCustomizing(true); // 展开自定义（prefs 不动，改哪项写哪项）
                 }
               }}
               className={`flex h-5 w-9 items-center rounded-full p-0.5 transition ${
-                isAuto ? "justify-end bg-accent" : "justify-start bg-faint/40"
+                customizing
+                  ? "justify-start bg-faint/40"
+                  : "justify-end bg-accent"
               }`}
-              title={isAuto ? "自动（系统默认）" : "自定义"}
+              title={customizing ? "自定义" : "自动（系统默认）"}
             >
               <span className="h-4 w-4 rounded-full bg-surface shadow" />
             </button>
           </div>
           <p className="-mt-1 text-xs text-faint">
-            {isAuto ? "全部使用系统默认（生图 GPT Image 2 VIP / 生视频 Wan3.0-Video，视频 720P）" : "自定义各项参数"}
+            {customizing
+              ? "自定义各项参数（未改的项仍为自动）"
+              : "全部使用系统默认（生图 GPT Image 2 VIP / 生视频 Wan3.0-Video，视频 720P）"}
           </p>
 
-          {!isAuto && (
+          {customizing && (
             <>
               {/* 图片/视频 Tab */}
               <div className="flex gap-1 rounded-xl bg-paper p-1">

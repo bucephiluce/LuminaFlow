@@ -259,6 +259,7 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
         const messageId = await postAgentMessageTx(db, {
           sessionId: id,
           content,
+          setTitle: true, // 首条 user 消息自动命名会话（前 10 字）；confirm 不命名
           ...(attachments.length > 0 ? { payload: { attachments } } : {}),
         });
         return reply.code(201).send({ messageId });

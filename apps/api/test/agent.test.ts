@@ -662,3 +662,42 @@ test("POST confirm：finish_with_images 映射 asset_select（成功）；stage 
   assert.deepEqual(res2.json(), { error: "当前阶段不支持该操作" });
   await app2.close();
 });
+
+/* ==================== 会话自动命名（首条 user 消息前 10 字） ==================== */
+
+test("POST messages：首条 user 消息同事务命名会话（前 10 字），SQL 带防覆盖条件", async () => {
+  const { db, connCalls } = makeDb(defaultOnQuery());
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/messages", {
+      content: "  帮我做一个关于猫的短剧，要有反转  ",
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  const naming = connCalls.find(
+    (c) => c.sql.includes("UPDATE agent_sessions SET title")
+  );
+  assert.ok(naming, "首条消息应触发命名 UPDATE");
+  assert.equal(naming.args![0], "帮我做一个关于猫的短"); // trim 后前 10 字
+  // 第二条不覆盖的语义由 SQL 条件保证：标题未命名 + 此前无 user 消息
+  assert.match(naming.sql, /title = '新会话'/);
+  assert.match(naming.sql, /NOT EXISTS[\s\S]*role = 'user' AND id < \?/);
+  await app.close();
+});
+
+test("POST confirm：确认动作不参与命名（无 title UPDATE）", async () => {
+  const { db, connCalls } = makeDb(
+    defaultOnQuery(sessionRow({ stage: "script_review" }))
+  );
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/confirm", { action: "confirm_script" })
+  );
+  assert.equal(res.statusCode, 201);
+  assert.equal(
+    connCalls.filter((c) => c.sql.includes("UPDATE agent_sessions SET title"))
+      .length,
+    0
+  );
+  await app.close();
+});
