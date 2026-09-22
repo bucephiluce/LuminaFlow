@@ -48,6 +48,8 @@
 20. **LangChain 1.x 的 createAgent / summarizationMiddleware 强耦合自家 checkpointer**：createAgent 要真实 BaseChatModel 实例（单测无法注入脚本化 fake）且只回消息数组（收尾要工具调用明细还得反解）；summarizationMiddleware 压缩的是 agent 图内内存状态。项目记忆在 MySQL，不要 checkpointer——工具调用循环用 `packages/server/src/agent/loop.ts` 手写的窄接口版（`ToolCallingChatModel` = bindTools→invoke，可 fake），滚动摘要在 `agent/llm.ts` 手写同语义。接 LangChain 新能力前先核对这一约束。
 21. **Agent 会话锁（running 标志）的生命期**：互斥靠 `acquireSessionRun` 条件 UPDATE（running=0 且 status='active' 才抢得到），抢不到 moveToDelayed 5s 重排；**worker 启动时 recover 一律 `running=0` 清零**（崩溃遗留锁），中断的 agent.run 由 BullMQ stalled 重投——重跑只有 LLM token 成本，不产生计费生成。已知理论窗口：agent.run 在「create_*_tasks 已执行、收尾未落库」时崩溃重跑可能重复建任务（收尾按库中状态推进只能缓解不能根除；如需严格防重，给工具加 run 级去重键）。注意抢锁 SQL 要求 active——处理器必须先查会话状态再抢锁，否则 failed/done 会话的 job 会无限重排。
 22. **Mock 隔离验证的两道泄漏**：① `REDIS_KEY_PREFIX` 只能隔离 BullMQ 队列键，`outbox_events` 是 MySQL 共享表——**任何在跑的 worker（含用户的 dev stack）的派发器都会抢走事件**并投到自己的命名空间执行（真实踩过：隔离 mock 实例的视频任务被真实 worker 抢走，真调了 DashScope）。多实例并行验证必须先停掉其他 worker。② 手动解析 .env 会吞掉 dotenv 的引号语义（密码带引号时 WRONGPASS），脚本一律用 dotenv 正式加载。
+23. **Windows 上 Turbopack 偶发原生崩溃（exit 3221226505 / 0xC0000409）**：属 Next/Turbopack 已知的 Windows 原生层崩溃，不可复现时先 `rm -rf apps/web/.next` 清缓存再启动。`scripts/dev.mjs` 已做自动重启兜底——子进程异常退出最多拉起 5 次（指数退避、稳定运行 60s 重置计数），不再「一个进程崩溃拖死整套栈」；停止时按进程树 taskkill，避免孤儿进程占端口。
+24. **会话失效时页面必须跳登录**：proxy 只做 cookie 存在性检查，cookie 过期/换 SESSION_SECRET 后页面照渲染、数据接口全 401（表现为历史会话为空、资产页报错）。`apps/web/src/components/AuthRedirect.tsx` 在根布局全局拦截 `window.fetch` 的 401 跳 `/login`（登录页自身除外）。新增数据请求无需各自处理 401，但**不要在登录页发会 401 的请求**。
 
 ## UI 规范
 

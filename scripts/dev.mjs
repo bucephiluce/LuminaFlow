@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-// 开发环境一键启动：按数组顺序拉起 api / worker / web，任一退出则全部退出。
+// 开发环境一键启动：按数组顺序拉起 api / worker / web。
+// 子进程正常退出（code 0）→ 停止全部；异常崩溃 → 自动拉起（最多 5 次、
+// 指数退避，稳定运行 60s 后重置计数）——Windows 上 Turbopack 偶发原生崩溃
+// （exit 3221226505 / 0xC0000409，见 AGENTS.md 坑 23），不能把整套栈拖死。
 // 各进程独立管理自己的连接与优雅退出（见 apps/api、apps/worker 的 main.ts）。
 import { spawn, spawnSync } from "node:child_process";
 
@@ -10,25 +13,68 @@ if (process.platform === "win32") {
   spawnSync("chcp.com", ["65001"], { stdio: "ignore" });
 }
 
+const MAX_RESTARTS = 5;
+const STABLE_MS = 60_000;
+
 const processes = [
   { name: "api", cmd: "pnpm --filter @luminaflow/api dev" },
   { name: "worker", cmd: "pnpm --filter @luminaflow/worker dev" },
   { name: "web", cmd: "pnpm --filter @luminaflow/web dev" },
 ];
 
+let stopping = false;
+const liveChildren = new Set();
+
+function killTree(child) {
+  // Windows 下 child 是 cmd.exe 壳，child.kill() 杀不到 node 孙子进程
+  // （端口会被孤儿进程占用导致下次启动 EADDRINUSE），必须 taskkill /T 杀整棵树
+  if (process.platform === "win32" && child.pid) {
+    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+  } else {
+    child.kill();
+  }
+}
+
+function stopAll(code) {
+  if (stopping) return;
+  stopping = true;
+  for (const child of liveChildren) killTree(child);
+  // 给 taskkill 一点时间再退，避免端口未释放
+  setTimeout(() => process.exit(code), 500);
+}
+
 // Windows 下 pnpm 是 .cmd，spawn 必须走 shell（Node 安全限制），否则报 EINVAL
-const children = processes.map(({ name, cmd }) => {
+function start({ name, cmd }, state) {
   const child = spawn(cmd, { stdio: "inherit", shell: true });
+  liveChildren.add(child);
+  state.startedAt = Date.now();
   child.on("exit", (code) => {
-    console.log(`[dev] ${name} 已退出（code=${code}），停止全部进程`);
-    process.exit(code ?? 0);
+    liveChildren.delete(child);
+    if (stopping) return;
+    if (code === 0 || code === null) {
+      console.log(`[dev] ${name} 正常退出，停止全部进程`);
+      stopAll(code ?? 0);
+      return;
+    }
+    if (Date.now() - state.startedAt > STABLE_MS) state.restarts = 0; // 稳定运行过则重置
+    state.restarts += 1;
+    if (state.restarts > MAX_RESTARTS) {
+      console.error(`[dev] ${name} 连续崩溃 ${MAX_RESTARTS} 次（最近 code=${code}），停止全部进程`);
+      stopAll(code ?? 1);
+      return;
+    }
+    const delay = Math.min(2000 * state.restarts, 10000);
+    console.warn(`[dev] ${name} 异常退出（code=${code}），${delay / 1000}s 后自动重启（第 ${state.restarts}/${MAX_RESTARTS} 次）`);
+    setTimeout(() => {
+      if (!stopping) start({ name, cmd }, state);
+    }, delay);
   });
   return child;
-});
+}
 
-const shutdown = () => {
-  for (const child of children) child.kill();
-  process.exit(0);
-};
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+for (const p of processes) start(p, { restarts: 0, startedAt: Date.now() });
+
+// 退出时由控制台关闭连带终止子进程（stdio inherit + shell 场景下 kill 信号不可靠，
+// 且子进程都是监听端口的常驻服务，随窗口关闭即释放）。
+process.on("SIGINT", () => stopAll(0));
+process.on("SIGTERM", () => stopAll(0));
