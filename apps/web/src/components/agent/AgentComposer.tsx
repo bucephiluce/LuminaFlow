@@ -9,7 +9,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { AssetObject } from "@/lib/types";
-import type { AgentSkill } from "@/lib/agentTypes";
+import type { AgentModelPrefs, AgentSkill } from "@/lib/agentTypes";
 import { composerStore, type ComposerChip } from "@/lib/composerStore";
 import { CREATION_TYPES } from "@/lib/models";
 import SkillPicker from "./SkillPicker";
@@ -31,7 +31,7 @@ export interface AgentSendInput {
   text: string;
   attachmentKeys: string[];
   skillSlug: string | null;
-  modelPrefs: { imageModel?: string; videoModel?: string } | null;
+  modelPrefs: AgentModelPrefs | null;
 }
 
 /** 附件芯片（复用 ComposerChip 结构，快照直通；Agent MVP 恒为 image） */
@@ -313,13 +313,12 @@ export default function AgentComposer({
         .filter((c) => c.status === "ready" && c.record)
         .map((c) => c.record!.key),
       skillSlug: skill?.slug ?? null,
-      modelPrefs:
-        prefs.imageModel || prefs.videoModel
-          ? {
-              ...(prefs.imageModel ? { imageModel: prefs.imageModel } : {}),
-              ...(prefs.videoModel ? { videoModel: prefs.videoModel } : {}),
-            }
-          : null,
+      // 偏好全字段透传（null 字段不下发；全 null 时传 null=自动）
+      modelPrefs: Object.values(prefs).some((v) => v !== null)
+        ? (Object.fromEntries(
+            Object.entries(prefs).filter(([, v]) => v !== null)
+          ) as AgentModelPrefs)
+        : null,
     });
     setBusy(false);
     if (ok) {

@@ -136,7 +136,7 @@ export function createAgentProgressProcessor(deps: AgentProgressDeps) {
           content:
             `图片生成完成：成功 ${succeeded.length} 项` +
             (failedCount > 0 ? `，失败 ${failedCount} 项（可在任务卡片重试）` : "") +
-            "。请选定用于视频生成的资产。",
+            "。请选定用于视频生成的资产；如果只需要这批图片，点下方「只要图片，到此交付」即可。",
           payload: {
             assetKeys,
             failedIds: batch.filter((t) => t.status !== "succeeded").map((t) => Number(t.id)),

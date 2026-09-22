@@ -54,6 +54,7 @@ const CONFIRM_STAGE: Record<AgentConfirmBody["action"], AgentStage> = {
   confirm_asset_prompts: "asset_prompts_review",
   select_assets: "asset_select",
   confirm_video: "video_review",
+  finish_with_images: "asset_select", // 只要图片到此交付（与选资产同阶段）
 };
 
 /** 各确认动作的默认用户消息文案（note 为空时用） */
@@ -62,6 +63,7 @@ const CONFIRM_DEFAULT_TEXT: Record<AgentConfirmBody["action"], string> = {
   confirm_asset_prompts: "确认资产提示词",
   select_assets: "确认选定资产",
   confirm_video: "确认视频计划",
+  finish_with_images: "只要图片，到此交付",
 };
 
 /** 内部视图 → API 视图（剥离 context/summary/summaryUpTo/userId） */

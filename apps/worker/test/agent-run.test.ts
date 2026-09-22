@@ -152,6 +152,11 @@ function makeHarness(
       releases.push(id);
     },
     listMessages: async () => store.messages,
+    listTasks: async () => [],
+    markDone: async (id) => {
+      store.session = { ...store.session, status: "done" };
+      void id;
+    },
     readSkillBody: async () => null,
     signUrl: (k) => `signed://${k}`,
     appendMessage: async (input) => {
@@ -174,7 +179,7 @@ function makeHarness(
       store.summaryUpdates.push({ summary, upTo });
       store.session = { ...store.session, summary, summaryUpTo: upTo };
     },
-    makeTools: ({ userId, sessionId, imageModel, videoModel }) =>
+    makeTools: ({ userId, sessionId, modelPrefs }) =>
       buildAgentTools({
         db,
         oss: fakeOss,
@@ -183,8 +188,7 @@ function makeHarness(
         logger: nullLogger,
         userId,
         sessionId,
-        imageModel,
-        videoModel,
+        modelPrefs,
       }),
     runLoop:
       over.runLoop ??
@@ -603,4 +607,101 @@ test("普通消息轮纯文本：不触发纠偏重试（runLoop 只调一次）
   await createAgentRunProcessor(h.deps)(job);
   assert.equal(loopCalls, 1);
   assert.equal(h.store.appended.at(-1)!.kind, "text");
+});
+
+test("收尾优先级：同一轮既有新 draft 又建成任务 → 任务创建优先（防 stage 撕裂）", async () => {
+  const trigger = makeMsg({
+    id: 88,
+    payload: { action: "confirm_asset_prompts" },
+  });
+  const draft = {
+    type: "asset_prompts",
+    data: { items: [{ key: "asset-1", purpose: "主图", prompt: "一只猫" }] },
+  };
+  const h = makeHarness({
+    session: makeSession({ stage: "asset_prompts_review", context: { draft } }),
+    messages: [makeMsg({ id: 1 }), trigger],
+    runLoop: async ({ tools }) => {
+      // 一轮里既 propose（产生新 draft）又 create_image_tasks（建成任务）
+      const pt = tools.find((x) => x.name === "propose_script")!;
+      const proposalOut = (await pt.invoke({
+        scenes: [{ no: 1, title: "开场", description: "主角登场" }],
+      })) as string;
+      const ct = tools.find((x) => x.name === "create_image_tasks")!;
+      const taskOut = (await ct.invoke({ items: [{ prompt: "一只猫" }] })) as string;
+      return {
+        finalText: "好的",
+        toolCalls: [
+          { name: "propose_script", input: {}, output: proposalOut },
+          { name: "create_image_tasks", input: {}, output: taskOut },
+        ],
+        usage: { promptTokens: 1, completionTokens: 1 },
+        iterations: 1,
+      };
+    },
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, triggerMessageId: 88 });
+  await createAgentRunProcessor(h.deps)(job);
+  // 任务创建优先：stage 推进到 image_generating（不停留在 review），消息是 task_status 而非 proposal
+  assert.equal(h.store.session.stage, "image_generating");
+  assert.equal(h.store.appended.at(-1)!.kind, "task_status");
+});
+
+test("finish_with_images：asset_select 阶段全确定性交付（delivered+done+图片清单，不跑 LLM）", async () => {
+  const trigger = makeMsg({
+    id: 88,
+    content: "只要图片，到此交付",
+    payload: { action: "finish_with_images" },
+  });
+  let runLoopCalled = false;
+  const h = makeHarness({
+    session: makeSession({ stage: "asset_select" }),
+    messages: [makeMsg({ id: 1 }), trigger],
+    runLoop: async () => {
+      runLoopCalled = true;
+      return defaultLoopResult;
+    },
+  });
+  h.deps.listTasks = async () => [
+    {
+      id: "1",
+      creationType: "image",
+      status: "succeeded",
+      videoPath: "assets/generated/images/7/a.png",
+    },
+    { id: "2", creationType: "image", status: "failed" },
+    {
+      id: "3",
+      creationType: "video",
+      status: "succeeded",
+      videoPath: "assets/generated/videos/7/b.mp4", // 视频不进图片交付清单
+    },
+  ] as never;
+  const { job } = fakeJob({ sessionId: SESSION_ID, triggerMessageId: 88 });
+  await createAgentRunProcessor(h.deps)(job);
+
+  assert.equal(runLoopCalled, false); // 不跑 LLM
+  assert.equal(h.store.session.stage, "delivered");
+  assert.equal(h.store.session.status, "done");
+  const msg = h.store.appended.at(-1)!;
+  assert.equal(msg.kind, "task_status");
+  assert.match(msg.content, /已交付 1 张图片/);
+  assert.deepEqual(msg.payload, { assetKeys: ["assets/generated/images/7/a.png"] });
+});
+
+test("finish_with_images 与 stage 不符（重复/乱序投递）：按普通消息走 LLM，不重复交付", async () => {
+  const trigger = makeMsg({ id: 88, payload: { action: "finish_with_images" } });
+  let runLoopCalls = 0;
+  const h = makeHarness({
+    session: makeSession({ stage: "delivered", status: "active" }),
+    messages: [makeMsg({ id: 1 }), trigger],
+    runLoop: async () => {
+      runLoopCalls++;
+      return defaultLoopResult;
+    },
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, triggerMessageId: 88 });
+  await createAgentRunProcessor(h.deps)(job);
+  assert.equal(runLoopCalls, 1); // 走普通消息路径
+  assert.equal(h.store.session.stage, "delivered"); // stage 不变
 });

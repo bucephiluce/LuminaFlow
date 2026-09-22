@@ -14,10 +14,18 @@ export type AgentStage =
 
 export type AgentSessionStatus = "active" | "failed" | "done";
 
-/** 会话级生成偏好（NULL=系统默认模型） */
+/** 会话级生成偏好（NULL=系统默认模型；与 contracts AgentModelPrefsSchema 同步） */
 export interface AgentModelPrefs {
   imageModel?: string;
   videoModel?: string;
+  /** 图片比例（偏好面板九宫格；缺省=自动由模型判断） */
+  imageRatio?: string;
+  /** 图片清晰度档（1K/2K/4K；与 imageRatio 一起换算 imageSize） */
+  imageQuality?: string;
+  /** 视频比例 */
+  videoRatio?: string;
+  /** 视频清晰度（480P/720P/1080P） */
+  videoResolution?: string;
 }
 
 /** 会话视图（GET /api/agent/sessions 元素） */

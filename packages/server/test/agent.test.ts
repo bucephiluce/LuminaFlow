@@ -20,7 +20,7 @@ import {
   shouldCompress,
   summarizeMessages,
 } from "../src/agent/llm";
-import { buildAgentContext } from "../src/agent/context";
+import { buildAgentContext, DEFAULT_AGENT_SYSTEM_PROMPT } from "../src/agent/context";
 import {
   acquireSessionRun,
   mergeSessionContext,
@@ -506,4 +506,31 @@ test("deleteSkill 后 listSkills 缓存失效（重新列 OSS）", async () => {
   await listSkills(oss); // 重新列
   assert.ok(listCalls >= 2);
   invalidateSkillsCache();
+});
+
+test("buildAgentContext：附件 key 注入文本通道（模型可引用 referenceAssetKeys），image_url 块不变", () => {
+  const { messages } = buildAgentContext({
+    session: makeSession(),
+    skillBody: null,
+    messages: [
+      makeMsg({
+        id: 1,
+        content: "参考这张图",
+        payload: { attachments: ["assets/images/7/a.png", "assets/images/7/b.png"] },
+      }),
+    ],
+    deps: { signUrl: (k) => `signed://${k}` },
+  });
+  const user = messages[1] as HumanMessage;
+  const blocks = user.content as { type: string; text?: string; image_url?: { url: string } }[];
+  // 文本块携带附件 key（文本通道）
+  assert.match(blocks[0].text ?? "", /附件图片 key：assets\/images\/7\/a\.png, assets\/images\/7\/b\.png/);
+  // 多模态块不受影响
+  assert.equal(blocks[1].image_url?.url, "signed://assets/images/7/a.png");
+  assert.equal(blocks[2].image_url?.url, "signed://assets/images/7/b.png");
+});
+
+test("默认系统提示：允许按用户指令裁剪流程 + 附件 key 可直接引用", () => {
+  assert.match(DEFAULT_AGENT_SYSTEM_PROMPT, /真实指令优先/);
+  assert.match(DEFAULT_AGENT_SYSTEM_PROMPT, /referenceAssetKeys/);
 });

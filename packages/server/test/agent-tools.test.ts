@@ -60,8 +60,7 @@ function makeDeps(over: Partial<AgentToolDeps> = {}): AgentToolDeps {
     config: {} as AppConfig,
     userId: USER_ID,
     sessionId: SESSION_ID,
-    imageModel: "gpt-image-2-vip",
-    videoModel: "wan3.0-video",
+    modelPrefs: { imageModel: "gpt-image-2-vip", videoModel: "wan3.0-video" },
     ...over,
   };
 }
@@ -292,4 +291,104 @@ test("propose_video_plan：越权 referenceAssetKeys 被拒（不落 draft）", 
     0
   );
   assert.equal(lastToolCallRecord(poolCalls)[5], "failed");
+});
+
+test("create_image_tasks 默认值链：item 指定 > prefs（比例+清晰度档换算）> 系统默认", async () => {
+  // prefs 换算：16:9 + 2K → 2048x1152
+  const { db, connCalls } = makeFakeDb();
+  const tools = buildAgentTools(
+    makeDeps({
+      db,
+      modelPrefs: {
+        imageModel: "gpt-image-2-vip",
+        videoModel: "wan3.0-video",
+        imageRatio: "16:9",
+        imageQuality: "2K",
+      },
+    })
+  );
+  await findTool(tools, "create_image_tasks").invoke({ items: [{ prompt: "猫" }] });
+  let args = connCalls.find((c) => c.sql.includes("INSERT INTO generation_records"))!
+    .args as unknown[];
+  assert.equal(args[9], "2048x1152"); // prefs 换算命中
+
+  // item 显式指定优先于 prefs
+  const { db: db2, connCalls: cc2 } = makeFakeDb();
+  const tools2 = buildAgentTools(
+    makeDeps({
+      db: db2,
+      modelPrefs: {
+        imageModel: "gpt-image-2-vip",
+        videoModel: "wan3.0-video",
+        imageRatio: "16:9",
+        imageQuality: "2K",
+      },
+    })
+  );
+  await findTool(tools2, "create_image_tasks").invoke({
+    items: [{ prompt: "猫", imageSize: "1024x1536" }],
+  });
+  args = cc2.find((c) => c.sql.includes("INSERT INTO generation_records"))!
+    .args as unknown[];
+  assert.equal(args[9], "1024x1536"); // item 指定优先
+
+  // 无 prefs → 系统默认 1536x1024 / high
+  const { db: db3, connCalls: cc3 } = makeFakeDb();
+  const tools3 = buildAgentTools(makeDeps({ db: db3 }));
+  await findTool(tools3, "create_image_tasks").invoke({ items: [{ prompt: "猫" }] });
+  args = cc3.find((c) => c.sql.includes("INSERT INTO generation_records"))!
+    .args as unknown[];
+  assert.equal(args[9], "1536x1024");
+  assert.equal(args[10], "high");
+});
+
+test("create_video_tasks 默认值链：prefs 命中 > 系统默认；自动时末端恒为 720P", async () => {
+  // prefs 命中
+  const { db, connCalls } = makeFakeDb();
+  const tools = buildAgentTools(
+    makeDeps({
+      db,
+      modelPrefs: {
+        imageModel: "gpt-image-2-vip",
+        videoModel: "wan3.0-video",
+        videoRatio: "9:16",
+        videoResolution: "1080P",
+      },
+    })
+  );
+  await findTool(tools, "create_video_tasks").invoke({ items: [{ prompt: "猫在跑" }] });
+  let args = connCalls.find((c) => c.sql.includes("INSERT INTO generation_records"))!
+    .args as unknown[];
+  assert.equal(args[9], "9:16");
+  assert.equal(args[10], "1080P");
+
+  // item 指定优先
+  const { db: db2, connCalls: cc2 } = makeFakeDb();
+  const tools2 = buildAgentTools(
+    makeDeps({
+      db: db2,
+      modelPrefs: {
+        imageModel: "gpt-image-2-vip",
+        videoModel: "wan3.0-video",
+        videoRatio: "9:16",
+        videoResolution: "1080P",
+      },
+    })
+  );
+  await findTool(tools2, "create_video_tasks").invoke({
+    items: [{ prompt: "猫在跑", ratio: "1:1", resolution: "480P" }],
+  });
+  args = cc2.find((c) => c.sql.includes("INSERT INTO generation_records"))!
+    .args as unknown[];
+  assert.equal(args[9], "1:1");
+  assert.equal(args[10], "480P");
+
+  // 无 prefs 且 item 未指定 → 系统默认 adaptive / 720P（自动时视频默认 720P）
+  const { db: db3, connCalls: cc3 } = makeFakeDb();
+  const tools3 = buildAgentTools(makeDeps({ db: db3 }));
+  await findTool(tools3, "create_video_tasks").invoke({ items: [{ prompt: "猫在跑" }] });
+  args = cc3.find((c) => c.sql.includes("INSERT INTO generation_records"))!
+    .args as unknown[];
+  assert.equal(args[9], "adaptive");
+  assert.equal(args[10], "720P");
 });

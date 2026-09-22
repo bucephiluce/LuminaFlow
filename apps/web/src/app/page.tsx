@@ -1071,6 +1071,10 @@ export default function Home() {
   const [agentPrefs, setAgentPrefs] = useState<AgentPrefs>({
     imageModel: snap?.agentImageModel ?? null,
     videoModel: snap?.agentVideoModel ?? null,
+    imageRatio: snap?.agentImageRatio ?? null,
+    imageQuality: snap?.agentImageQuality ?? null,
+    videoRatio: snap?.agentVideoRatio ?? null,
+    videoResolution: snap?.agentVideoResolution ?? null,
   });
   // AgentComposer → AgentPanel 的发送桥（Panel mount 时注册 send 方法）
   const agentSendRef = useRef<
@@ -1248,16 +1252,12 @@ export default function Home() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             ...(agentSkill ? { skillSlug: agentSkill.slug } : {}),
-            ...(agentPrefs.imageModel || agentPrefs.videoModel
+            // 偏好全字段透传（null 不下发；全 null=自动不传 modelPrefs）
+            ...(Object.values(agentPrefs).some((v) => v !== null)
               ? {
-                  modelPrefs: {
-                    ...(agentPrefs.imageModel
-                      ? { imageModel: agentPrefs.imageModel }
-                      : {}),
-                    ...(agentPrefs.videoModel
-                      ? { videoModel: agentPrefs.videoModel }
-                      : {}),
-                  },
+                  modelPrefs: Object.fromEntries(
+                    Object.entries(agentPrefs).filter(([, v]) => v !== null)
+                  ),
                 }
               : {}),
           }),
@@ -1820,6 +1820,10 @@ export default function Home() {
       agentSkillName: agentSkill?.name ?? null,
       agentImageModel: agentPrefs.imageModel,
       agentVideoModel: agentPrefs.videoModel,
+      agentImageRatio: agentPrefs.imageRatio,
+      agentImageQuality: agentPrefs.imageQuality,
+      agentVideoRatio: agentPrefs.videoRatio,
+      agentVideoResolution: agentPrefs.videoResolution,
       currentAgentSessionId,
       // Agent composer 草稿由 AgentComposer 自己合并写快照，这里透传保留（防本 effect 整体覆盖丢掉）
       agentDraftText: composerStore.snapshot?.agentDraftText,

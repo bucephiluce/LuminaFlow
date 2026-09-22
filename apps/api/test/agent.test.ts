@@ -637,3 +637,28 @@ test("DELETE agent 会话：成功级联——终态任务删除、OSS 产物清
   );
   await app.close();
 });
+
+test("POST confirm：finish_with_images 映射 asset_select（成功）；stage 不匹配 400", async () => {
+  // 在 asset_select 阶段：受理（落 user 消息 + outbox agent.run）
+  const { db, connCalls } = makeDb(
+    defaultOnQuery(sessionRow({ stage: "asset_select" }))
+  );
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/confirm", { action: "finish_with_images" })
+  );
+  assert.equal(res.statusCode, 201);
+  const msgInsert = connCalls.find((c) => c.sql.includes("INSERT INTO agent_messages"))!;
+  assert.equal(msgInsert.args![1], "只要图片，到此交付"); // 默认文案
+  await app.close();
+
+  // stage 不匹配（如 video_review）→ 400
+  const { db: db2 } = makeDb(defaultOnQuery(sessionRow({ stage: "video_review" })));
+  const app2 = await buildApp(makeDeps({ db: db2 }));
+  const res2 = await app2.inject(
+    authedPost("/api/agent/sessions/11/confirm", { action: "finish_with_images" })
+  );
+  assert.equal(res2.statusCode, 400);
+  assert.deepEqual(res2.json(), { error: "当前阶段不支持该操作" });
+  await app2.close();
+});

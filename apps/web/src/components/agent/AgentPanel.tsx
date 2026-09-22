@@ -725,6 +725,14 @@ export default function AgentPanel({
               >
                 选定资产并继续
               </button>
+              {/* 只要图片的收尾路径（次要按钮，样式弱于主按钮）：worker 侧确定性交付，不跑 LLM */}
+              <button
+                onClick={() => void confirm("finish_with_images")}
+                disabled={confirmBusy || session.running}
+                className="mt-2 w-full rounded-2xl border border-hairline bg-surface py-2.5 text-sm text-muted transition hover:border-accent/50 hover:text-accent disabled:opacity-40"
+              >
+                只要图片，到此交付
+              </button>
             </div>
           )}
           {session.stage === "video_review" && (

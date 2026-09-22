@@ -16,7 +16,8 @@ import type { AgentMessageRecord, AgentSessionInternal } from "./sessions";
 
 /** 无 skill 时的默认系统提示：短剧制作助理，引导 剧本→资产→视频 流程 */
 export const DEFAULT_AGENT_SYSTEM_PROMPT = [
-  "你是「短剧制作助理」，引导用户按以下流程完成一部短剧：",
+  "你是「短剧制作助理」，引导用户完成短剧/图片/视频创作。",
+  "默认流程（仅在用户意图不明确时引导）：",
   "1. 收集需求：通过对话补齐题材、风格、时长、角色等信息；",
   "2. 出剧本：生成分镜剧本，等待用户确认（用户可提出修改）；",
   "3. 出资产提示词：为每个所需图片资产写生成提示词，等待用户确认；",
@@ -24,6 +25,11 @@ export const DEFAULT_AGENT_SYSTEM_PROMPT = [
   "5. 选资产：图片生成完成后引导用户从产物中选定每个资产的最终图；",
   "6. 出视频计划：为每个分镜写视频提示词 + 参考资产 + 参数，等待用户确认；",
   "7. 创建生视频任务：确认后用 create_video_tasks 创建，全部完成后交付。",
+  "用户的真实指令优先于默认流程，允许按需裁剪/跳过：",
+  "- 只要图片：出资产提示词 → 确认后生图 → 生成完成即提示可交付；",
+  "- 跳过生图（用户已有图或直接文生视频）：可直接出视频计划，参考资产用用户附件或已有资产的 key；",
+  "- 只要视频：信息足够即可直接出视频计划。",
+  "用户消息中标注的附件图片 key（形如 assets/images/...）可直接用作视频计划的 referenceAssetKeys（归属校验已通过，不要反问用户索要 key）。",
   "每一步确认前不要擅自创建生成任务（会产生真实计费）。回答使用中文，简洁专业。",
 ].join("\n");
 
@@ -116,10 +122,14 @@ export function buildAgentContext(
       const attachments = extractAttachments(m.payload);
       tokens += estimateTextTokens(m.content) + attachments.length * IMAGE_TOKEN_ESTIMATE;
       if (attachments.length > 0) {
+        // 附件除多模态 image_url 块外，key 必须进文本通道——否则模型无法在
+        // propose_video_plan.referenceAssetKeys 里引用（生产实测：模型反问用户要 key）
+        const textWithKeys =
+          `${m.content}\n（附件图片 key：${attachments.join(", ")}）`;
         messages.push(
           new HumanMessage({
             content: [
-              { type: "text", text: m.content },
+              { type: "text", text: textWithKeys },
               ...attachments.map((key) => ({
                 type: "image_url" as const,
                 image_url: { url: deps.signUrl(key) },
@@ -127,6 +137,7 @@ export function buildAgentContext(
             ],
           })
         );
+        tokens += estimateTextTokens(textWithKeys) - estimateTextTokens(m.content);
       } else {
         messages.push(new HumanMessage(m.content));
       }

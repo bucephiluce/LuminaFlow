@@ -47,6 +47,7 @@
 19. **busboy 把 multipart filename 归一为 basename**：目录上传（webkitdirectory）时文件 part 的 filename 会被剥掉路径（`@fastify/busboy/lib/utils/basename.js`），相对路径必须改走**文件 part 的 fieldname** 传递——`/api/skills/upload` 的契约即「fieldname=相对路径，fieldname 为 "file" 时回落 filename」，前端构造 FormData 与新增任何多文件上传端点都按此办理。
 20. **LangChain 1.x 的 createAgent / summarizationMiddleware 强耦合自家 checkpointer**：createAgent 要真实 BaseChatModel 实例（单测无法注入脚本化 fake）且只回消息数组（收尾要工具调用明细还得反解）；summarizationMiddleware 压缩的是 agent 图内内存状态。项目记忆在 MySQL，不要 checkpointer——工具调用循环用 `packages/server/src/agent/loop.ts` 手写的窄接口版（`ToolCallingChatModel` = bindTools→invoke，可 fake），滚动摘要在 `agent/llm.ts` 手写同语义。接 LangChain 新能力前先核对这一约束。
 21. **Agent 会话锁（running 标志）的生命期**：互斥靠 `acquireSessionRun` 条件 UPDATE（running=0 且 status='active' 才抢得到），抢不到 moveToDelayed 5s 重排；**worker 启动时 recover 一律 `running=0` 清零**（崩溃遗留锁），中断的 agent.run 由 BullMQ stalled 重投——重跑只有 LLM token 成本，不产生计费生成。已知理论窗口：agent.run 在「create_*_tasks 已执行、收尾未落库」时崩溃重跑可能重复建任务（收尾按库中状态推进只能缓解不能根除；如需严格防重，给工具加 run 级去重键）。注意抢锁 SQL 要求 active——处理器必须先查会话状态再抢锁，否则 failed/done 会话的 job 会无限重排。
+22. **Mock 隔离验证的两道泄漏**：① `REDIS_KEY_PREFIX` 只能隔离 BullMQ 队列键，`outbox_events` 是 MySQL 共享表——**任何在跑的 worker（含用户的 dev stack）的派发器都会抢走事件**并投到自己的命名空间执行（真实踩过：隔离 mock 实例的视频任务被真实 worker 抢走，真调了 DashScope）。多实例并行验证必须先停掉其他 worker。② 手动解析 .env 会吞掉 dotenv 的引号语义（密码带引号时 WRONGPASS），脚本一律用 dotenv 正式加载。
 
 ## UI 规范
 

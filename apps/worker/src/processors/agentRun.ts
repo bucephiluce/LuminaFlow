@@ -22,6 +22,7 @@ import type {
   AgentConfirmBody,
   AgentStage,
   GenerationParams,
+  GenerationTask,
 } from "@luminaflow/contracts";
 import type {
   AgentLoopResult,
@@ -53,6 +54,8 @@ export interface AgentRunDeps {
   acquire(sessionId: number): Promise<boolean>;
   release(sessionId: number): Promise<void>;
   listMessages(sessionId: number): Promise<AgentMessageRecord[]>;
+  /** 本会话生成任务（finish_with_images 终态迁移列交付资产用） */
+  listTasks(sessionId: number): Promise<GenerationTask[]>;
   /** 读 skill 正文；无 skill/读取失败传 null（用默认系统提示） */
   readSkillBody(slug: string): Promise<string | null>;
   signUrl(key: string): string;
@@ -60,13 +63,22 @@ export interface AgentRunDeps {
   mergeContext(sessionId: number, patch: Record<string, unknown>): Promise<void>;
   updateStage(sessionId: number, stage: AgentStage): Promise<void>;
   failSession(sessionId: number, error: string): Promise<void>;
+  /** 交付完成：status='done'（finish_with_images 终态迁移用） */
+  markDone(sessionId: number): Promise<void>;
   updateSummary(sessionId: number, summary: string, upToMessageId: number): Promise<void>;
   /** 构造本会话的工具集（main.ts 里桥接 buildAgentTools；测试可注入真实工具+fake 基础设施） */
   makeTools(input: {
     userId: number;
     sessionId: number;
-    imageModel: GenerationParams["model"];
-    videoModel: GenerationParams["model"];
+    /** 会话偏好（模型字段已填系统默认；尺寸/比例类缺省由工具内兜底） */
+    modelPrefs: {
+      imageModel: GenerationParams["model"];
+      videoModel: GenerationParams["model"];
+      imageRatio?: string | null;
+      imageQuality?: string | null;
+      videoRatio?: string | null;
+      videoResolution?: string | null;
+    };
   }): StructuredToolInterface[];
   /** 跑 LLM 工具循环（main.ts 里桥接 runAgentToolLoop + createAgentChatModel；测试脚本化 fake） */
   runLoop(input: {
@@ -85,9 +97,10 @@ export interface AgentRunDeps {
   logger: WorkerLogger;
 }
 
-/** 确认动作 → 前置迁移规则（API 已校验 action↔stage，这里是执行侧的确定性迁移） */
+/** 确认动作 → 前置迁移规则（API 已校验 action↔stage，这里是执行侧的确定性迁移）。
+ *  finish_with_images（只要图片到此交付）不在此表：它是全确定性终态动作，不跑 LLM（处理器内特判） */
 const CONFIRM_FLOW: Record<
-  AgentConfirmBody["action"],
+  Exclude<AgentConfirmBody["action"], "finish_with_images">,
   {
     stage: AgentStage;
     /** draft 应有的 type；null = 不依赖 draft（select_assets 用 payload 的 keys） */
@@ -136,7 +149,7 @@ const DRAFT_REVIEW_STAGE: Record<string, AgentStage> = {
  * draftType：应产生的新 draft 类型；taskTool：应成功执行的建任务工具；toolName：纠偏提示里的工具名。
  */
 const CONFIRM_EXPECT: Record<
-  AgentConfirmBody["action"],
+  Exclude<AgentConfirmBody["action"], "finish_with_images">,
   { draftType?: string; taskTool?: string; toolName: string }
 > = {
   confirm_script: { draftType: "asset_prompts", toolName: "propose_asset_prompts" },
@@ -148,9 +161,10 @@ const CONFIRM_EXPECT: Record<
   confirm_video: { taskTool: "create_video_tasks", toolName: "create_video_tasks" },
 };
 
-/** 从 trigger 消息 payload 提取确认动作（无则 null） */
+/** 从 trigger 消息 payload 提取确认动作（无则 null；finish_with_images 走终态特判不在 CONFIRM_FLOW 里） */
 function extractAction(payload: unknown): AgentConfirmBody["action"] | null {
   const action = (payload as { action?: unknown } | null)?.action;
+  if (action === "finish_with_images") return action;
   return typeof action === "string" && action in CONFIRM_FLOW
     ? (action as AgentConfirmBody["action"])
     : null;
@@ -219,7 +233,35 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
       // ── 确认动作：先做确定性的 context 迁移（在装配前做，产物摘要能及时进 system） ──
       let confirmHint: string | null = null;
       const action = extractAction(trigger?.payload);
-      if (action) {
+      // 终态特判：只要图片到此交付（全确定性，不跑 LLM 不迁移 context）
+      if (action === "finish_with_images") {
+        if (session.stage !== "asset_select") {
+          // API 已按 stage 拦过；走到这多为重复/乱序投递——按普通消息继续走 LLM
+          log.warn(
+            { stage: session.stage },
+            "[agent.run] finish_with_images 与当前阶段不符，按普通消息处理"
+          );
+        } else {
+          const keys = (await deps.listTasks(sessionId))
+            .filter(
+              (t) =>
+                t.creationType === "image" && t.status === "succeeded" && t.videoPath
+            )
+            .map((t) => t.videoPath!);
+          await deps.updateStage(sessionId, "delivered");
+          await deps.markDone(sessionId);
+          await deps.appendMessage({
+            sessionId,
+            role: "assistant",
+            kind: "task_status",
+            content: `已交付 ${keys.length} 张图片，本次制作流程到此完成。`,
+            payload: { assetKeys: keys },
+          });
+          log.info({ assets: keys.length }, "[agent.run] 只要图片，直接交付完成");
+          return; // finally 放锁
+        }
+      }
+      if (action && action !== "finish_with_images") {
         const flow = CONFIRM_FLOW[action];
         if (session.stage !== flow.stage) {
           // API 已按 stage 拦过；走到这多为重复/乱序投递——跳过迁移按普通消息处理
@@ -297,12 +339,19 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
       const tools = deps.makeTools({
         userId: session.userId,
         sessionId,
-        imageModel: session.modelPrefs?.imageModel
-          ? (session.modelPrefs.imageModel as GenerationParams["model"])
-          : deps.defaultImageModel,
-        videoModel: session.modelPrefs?.videoModel
-          ? (session.modelPrefs.videoModel as GenerationParams["model"])
-          : deps.defaultVideoModel,
+        // 模型字段填系统默认；尺寸/比例类原样透传（缺省由工具内默认值链兜底）
+        modelPrefs: {
+          imageModel: session.modelPrefs?.imageModel
+            ? (session.modelPrefs.imageModel as GenerationParams["model"])
+            : deps.defaultImageModel,
+          videoModel: session.modelPrefs?.videoModel
+            ? (session.modelPrefs.videoModel as GenerationParams["model"])
+            : deps.defaultVideoModel,
+          imageRatio: session.modelPrefs?.imageRatio ?? null,
+          imageQuality: session.modelPrefs?.imageQuality ?? null,
+          videoRatio: session.modelPrefs?.videoRatio ?? null,
+          videoResolution: session.modelPrefs?.videoResolution ?? null,
+        },
       });
       const result0 = await deps.runLoop({ messages: llmMessages, tools });
 
@@ -312,7 +361,7 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
       let expectationUnmet = false;
       /** 期望达成判定：draft 类查 context、建任务类查 toolCalls 里的成功输出 */
       const expectationMet = async (
-        expect: (typeof CONFIRM_EXPECT)[AgentConfirmBody["action"]],
+        expect: (typeof CONFIRM_EXPECT)[keyof typeof CONFIRM_EXPECT],
         r: AgentLoopResult
       ): Promise<boolean> => {
         if (expect.taskTool) {
@@ -325,7 +374,8 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
         return d?.type === expect.draftType;
       };
       if (confirmHint && action) {
-        const expect = CONFIRM_EXPECT[action];
+        // confirmHint 非空时 action 必为 CONFIRM_FLOW 四值之一（finish_with_images 不设 hint）
+        const expect = CONFIRM_EXPECT[action as keyof typeof CONFIRM_EXPECT];
         if (!(await expectationMet(expect, result0))) {
           // 纠偏一次：原上下文 + 模型刚才的自述 + 明确点名工具的纠偏指令
           const retryMessages = [...llmMessages];
@@ -367,27 +417,10 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
         | { type?: string; data?: Record<string, unknown> }
         | null
         | undefined;
-      if (newDraft?.type && DRAFT_REVIEW_STAGE[newDraft.type]) {
-        // 新提案落地 → 对应 *_review 阶段 + proposal 消息（payload 对齐 contracts 提案形状）
-        const stage = DRAFT_REVIEW_STAGE[newDraft.type];
-        await deps.updateStage(sessionId, stage);
-        const items = (newDraft.data?.scenes ?? newDraft.data?.items) as
-          | unknown[]
-          | undefined;
-        await deps.appendMessage({
-          sessionId,
-          role: "assistant",
-          kind: "proposal",
-          content:
-            finalText ||
-            `已生成提案（${Array.isArray(items) ? items.length : 0} 项），请确认`,
-          payload: { type: newDraft.type, ...(newDraft.data ?? {}) },
-          tokenUsage: usage,
-        });
-        log.info({ stage }, "[agent.run] 提案已生成，待用户确认");
-        return;
-      }
 
+      // 收尾优先级：任务创建 > 新提案 > 普通文本。
+      // 同一轮既有 draft 又有 create_*_tasks 成功时必须先按任务创建推进（否则
+      // 「任务已建但 stage 停在 review、progress 事件被忽略」的撕裂——生产实测）。
       const imageCall = result.toolCalls.find(
         (c) => c.name === "create_image_tasks" && parseRecordIds(c.output)
       );
@@ -420,6 +453,27 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
           tokenUsage: usage,
         });
         log.info({ recordIds }, "[agent.run] 视频任务已创建");
+        return;
+      }
+
+      if (newDraft?.type && DRAFT_REVIEW_STAGE[newDraft.type]) {
+        // 新提案落地 → 对应 *_review 阶段 + proposal 消息（payload 对齐 contracts 提案形状）
+        const stage = DRAFT_REVIEW_STAGE[newDraft.type];
+        await deps.updateStage(sessionId, stage);
+        const items = (newDraft.data?.scenes ?? newDraft.data?.items) as
+          | unknown[]
+          | undefined;
+        await deps.appendMessage({
+          sessionId,
+          role: "assistant",
+          kind: "proposal",
+          content:
+            finalText ||
+            `已生成提案（${Array.isArray(items) ? items.length : 0} 项），请确认`,
+          payload: { type: newDraft.type, ...(newDraft.data ?? {}) },
+          tokenUsage: usage,
+        });
+        log.info({ stage }, "[agent.run] 提案已生成，待用户确认");
         return;
       }
 

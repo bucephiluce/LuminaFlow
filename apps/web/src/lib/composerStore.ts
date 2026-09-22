@@ -39,6 +39,10 @@ export interface ComposerSnapshot {
   agentSkillName?: string | null;
   agentImageModel?: string | null; // 生图偏好（null=自动）
   agentVideoModel?: string | null; // 生视频偏好（null=自动）
+  agentImageRatio?: string | null; // 图片比例偏好
+  agentImageQuality?: string | null; // 图片清晰度档（1K/2K/4K）
+  agentVideoRatio?: string | null; // 视频比例偏好
+  agentVideoResolution?: string | null; // 视频清晰度偏好
   currentAgentSessionId?: number | null;
   /** Agent composer 草稿（就地切换创作类型不丢输入；由 AgentComposer 合并写入、Home 透传保留） */
   agentDraftText?: string;

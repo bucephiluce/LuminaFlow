@@ -35,8 +35,73 @@ export type AgentSessionStatus = (typeof AGENT_SESSION_STATUS)[number];
 export const AgentModelPrefsSchema = Type.Object({
   imageModel: Type.Optional(Type.String()),
   videoModel: Type.Optional(Type.String()),
+  /** 图片比例（偏好面板九宫格；缺省=自动由模型判断） */
+  imageRatio: Type.Optional(Type.String()),
+  /** 图片清晰度档（1K/2K/4K；与 imageRatio 一起换算 imageSize，见下方换算表） */
+  imageQuality: Type.Optional(Type.String()),
+  /** 视频比例（21:9 沿用 provider 的 prompt 注入变通，无需特殊处理） */
+  videoRatio: Type.Optional(Type.String()),
+  /** 视频清晰度（480P/720P/1080P） */
+  videoResolution: Type.Optional(Type.String()),
 });
 export type AgentModelPrefs = Static<typeof AgentModelPrefsSchema>;
+
+/* ---------- 偏好面板档位（web PreferencePanel 与 server 工具默认值链共用） ---------- */
+
+/** 图片比例九宫格（auto=智能，由模型判断尺寸） */
+export const AGENT_IMAGE_RATIOS = [
+  "auto",
+  "1:1",
+  "3:4",
+  "16:9",
+  "4:3",
+  "9:16",
+  "2:3",
+  "3:2",
+  "21:9",
+] as const;
+
+/** 图片清晰度档 */
+export const AGENT_IMAGE_TIERS = ["1K", "2K", "4K"] as const;
+
+/** 视频比例（自适应=不指定，由模型/素材判断） */
+export const AGENT_VIDEO_RATIOS = [
+  "auto",
+  "16:9",
+  "4:3",
+  "1:1",
+  "3:4",
+  "9:16",
+  "21:9",
+] as const;
+
+/** 视频清晰度档 */
+export const AGENT_VIDEO_RESOLUTIONS = ["480P", "720P", "1080P"] as const;
+
+/**
+ * 图片「比例 × 清晰度档 → imageSize」换算表（尺寸与 web format 弹层的 30 档表同源，
+ * 均为 gpt-image 系列实测支持的合法尺寸：16 倍数、长边 ≤3840、总像素区间内）。
+ * auto 不在表内（换算函数直接返回 "auto"）。
+ */
+export const AGENT_IMAGE_SIZE_TABLE: Record<string, [string, string, string]> = {
+  "1:1": ["1024x1024", "2048x2048", "2880x2880"],
+  "3:4": ["896x1200", "1792x2400", "2400x3200"],
+  "16:9": ["1376x768", "2048x1152", "3840x2160"],
+  "4:3": ["1200x896", "2400x1792", "3200x2400"],
+  "9:16": ["768x1376", "1152x2048", "2160x3840"],
+  "2:3": ["1024x1536", "1664x2496", "2304x3456"],
+  "3:2": ["1536x1024", "2496x1664", "3456x2304"],
+  "21:9": ["1584x672", "3168x1344", "3584x1536"],
+};
+
+/**
+ * 比例 + 清晰度档 → imageSize：auto/缺比例 → "auto"；未知组合 → null（调用方回落系统默认）。
+ */
+export function imageSizeOf(ratio?: string | null, tier?: string | null): string | null {
+  if (!ratio || ratio === "auto") return ratio === "auto" ? "auto" : null;
+  const ti = tier ? AGENT_IMAGE_TIERS.indexOf(tier as (typeof AGENT_IMAGE_TIERS)[number]) : -1;
+  return AGENT_IMAGE_SIZE_TABLE[ratio]?.[ti] ?? null;
+}
 
 /** 会话视图（API 返回；context/summary 为服务端内部状态，不透出） */
 export const AgentSessionSchema = Type.Object({
@@ -167,6 +232,8 @@ export const AgentConfirmBodySchema = Type.Object({
     Type.Literal("confirm_asset_prompts"),
     Type.Literal("select_assets"),
     Type.Literal("confirm_video"),
+    // 只要图片、到此交付（对应 asset_select 阶段；不做视频计划直接交付图片资产）
+    Type.Literal("finish_with_images"),
   ]),
   selectedAssetKeys: Type.Optional(Type.Array(Type.String())), // select_assets 用
   note: Type.Optional(Type.String()), // 确认时附带的补充说明

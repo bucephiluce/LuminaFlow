@@ -14,6 +14,7 @@ import type {
   ImageSize,
   MediaRef,
 } from "@luminaflow/contracts";
+import { imageSizeOf } from "@luminaflow/contracts";
 import type { AppConfig } from "../config";
 import type { DbPool } from "../db";
 import { isOwnAssetKey, type SignUrlFn } from "../oss";
@@ -33,9 +34,20 @@ export interface AgentToolDeps {
   config: AppConfig;
   userId: number;
   sessionId: number;
-  /** 图片/视频模型（来自会话 model_prefs，缺省由调用方填系统默认） */
-  imageModel: GenerationParams["model"];
-  videoModel: GenerationParams["model"];
+  /**
+   * 会话生成偏好（worker 从 session.model_prefs 透传，模型字段已填系统默认）。
+   * 尺寸/比例类字段缺省时工具内兜底：imageRatio+imageQuality（1K/2K/4K 档）经
+   * contracts 的 imageSizeOf 换算 imageSize；videoRatio/videoResolution 直接作为
+   * ratio/resolution 的默认值。优先级：item 指定 > prefs > 系统默认。
+   */
+  modelPrefs: {
+    imageModel: GenerationParams["model"];
+    videoModel: GenerationParams["model"];
+    imageRatio?: string | null;
+    imageQuality?: string | null;
+    videoRatio?: string | null;
+    videoResolution?: string | null;
+  };
   /** 留痕失败只告警不毁工具调用（可选） */
   logger?: { warn: (msg: string) => void };
 }
@@ -191,8 +203,14 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
           const prompt = item.prompt.trim();
           if (!prompt) throw new Error("prompt 不能为空");
           if (prompt.length > 20000) throw new Error("prompt 不能超过 20000 字符");
-          // 白名单外参数容错回落默认（同 generations 路由语义）
-          const imageSize = parseImageSize(item.imageSize) ?? "1536x1024";
+          // 默认值链：item 指定 > 会话 prefs（比例+清晰度档换算 imageSize）> 系统默认
+          const prefsSize = imageSizeOf(
+            deps.modelPrefs.imageRatio,
+            deps.modelPrefs.imageQuality
+          ) as ImageSize | null;
+          // 白名单外参数容错回落（同 generations 路由语义）
+          const imageSize =
+            parseImageSize(item.imageSize) ?? prefsSize ?? "1536x1024";
           const imageQuality = IMAGE_QUALITIES.includes(item.imageQuality as ImageQuality)
             ? (item.imageQuality as ImageQuality)
             : "high";
@@ -200,7 +218,7 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
             mode: "reference",
             prompt,
             media: [],
-            model: deps.imageModel,
+            model: deps.modelPrefs.imageModel,
             resolution: "720P", // 图片任务占位（列复用存 imageQuality）
             ratio: "adaptive", // 图片任务占位（列复用存 imageSize）
             duration: -1,
@@ -263,14 +281,23 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
             }
             return { type: "reference_image" as const, key };
           });
+          // 默认值链：item 指定 > 会话 prefs > 系统默认（adaptive / 720P）
           const ratio = VIDEO_RATIOS.includes(item.ratio as (typeof VIDEO_RATIOS)[number])
             ? (item.ratio as GenerationParams["ratio"])
-            : "adaptive";
+            : VIDEO_RATIOS.includes(
+                  deps.modelPrefs.videoRatio as (typeof VIDEO_RATIOS)[number]
+                )
+              ? (deps.modelPrefs.videoRatio as GenerationParams["ratio"])
+              : "adaptive";
           const resolution = VIDEO_RESOLUTIONS.includes(
             item.resolution as (typeof VIDEO_RESOLUTIONS)[number]
           )
             ? (item.resolution as GenerationParams["resolution"])
-            : "720P";
+            : VIDEO_RESOLUTIONS.includes(
+                  deps.modelPrefs.videoResolution as (typeof VIDEO_RESOLUTIONS)[number]
+                )
+              ? (deps.modelPrefs.videoResolution as GenerationParams["resolution"])
+              : "720P"; // 自动时视频默认 720P
           // 时长容错：合法为 2-30 整数或 -1（智能时长），非法回落 -1
           const d = item.duration;
           const duration =
@@ -281,7 +308,7 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
             mode: media.length > 0 ? "reference" : "text",
             prompt,
             media,
-            model: deps.videoModel,
+            model: deps.modelPrefs.videoModel,
             resolution,
             ratio,
             duration,
