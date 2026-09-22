@@ -29,7 +29,7 @@ export const DEFAULT_AGENT_SYSTEM_PROMPT = [
   "- 只要图片：出资产提示词 → 确认后生图 → 生成完成即提示可交付；",
   "- 跳过生图（用户已有图或直接文生视频）：可直接出视频计划，参考资产用用户附件或已有资产的 key；",
   "- 只要视频：信息足够即可直接出视频计划。",
-  "用户消息中标注的附件图片 key（形如 assets/images/...）可直接用作视频计划的 referenceAssetKeys（归属校验已通过，不要反问用户索要 key）。",
+  "用户消息里「（附件图片：图N = key）」给出引用编号与 OSS key 的映射——prompt 文本中的「图N」标记与 propose_video_plan 的 referenceAssetKeys 引用均以此映射为准，不要反问用户索要 key。",
   "每一步确认前不要擅自创建生成任务（会产生真实计费）。回答使用中文，简洁专业。",
 ].join("\n");
 
@@ -69,16 +69,36 @@ export interface AgentContextResult {
   estimatedTokens: number;
 }
 
-/** 用户消息 payload 中的附件 key（OSS 图片，进多模态上下文） */
-function extractAttachments(payload: unknown): string[] {
+/** 用户消息 payload 中的附件（OSS 图片，进多模态上下文 + 编号映射）。
+ *  兼容两种存储形状：{label, key}（现行，带引用编号）/ 裸 string key（早期消息） */
+function extractAttachments(payload: unknown): { label: string; key: string }[] {
   if (
     payload &&
     typeof payload === "object" &&
     Array.isArray((payload as { attachments?: unknown }).attachments)
   ) {
-    return ((payload as { attachments: unknown[] }).attachments).filter(
-      (a): a is string => typeof a === "string" && a.startsWith("assets/")
-    );
+    const out: { label: string; key: string }[] = [];
+    for (const [i, a] of (
+      payload as { attachments: unknown[] }
+    ).attachments.entries()) {
+      if (typeof a === "string" && a.startsWith("assets/")) {
+        out.push({ label: `图${i + 1}`, key: a }); // 旧消息无编号，按顺序兜底
+      } else if (
+        a &&
+        typeof a === "object" &&
+        typeof (a as { key?: unknown }).key === "string" &&
+        (a as { key: string }).key.startsWith("assets/")
+      ) {
+        out.push({
+          label:
+            typeof (a as { label?: unknown }).label === "string"
+              ? (a as { label: string }).label
+              : `图${i + 1}`,
+          key: (a as { key: string }).key,
+        });
+      }
+    }
+    return out;
   }
   return [];
 }
@@ -122,17 +142,21 @@ export function buildAgentContext(
       const attachments = extractAttachments(m.payload);
       tokens += estimateTextTokens(m.content) + attachments.length * IMAGE_TOKEN_ESTIMATE;
       if (attachments.length > 0) {
-        // 附件除多模态 image_url 块外，key 必须进文本通道——否则模型无法在
-        // propose_video_plan.referenceAssetKeys 里引用（生产实测：模型反问用户要 key）
-        const textWithKeys =
-          `${m.content}\n（附件图片 key：${attachments.join(", ")}）`;
+        // 附件除多模态 image_url 块外，「编号 ↔ OSS key」映射必须进文本通道——
+        // 否则模型无法在 propose_video_plan.referenceAssetKeys 里引用（生产实测：
+        // 模型反问用户要 key / 多附件时分不清谁是谁）。prompt 文本中的「图N」
+        // 引用标记（用户 @ 药丸）与此映射同源。
+        const mapping = attachments
+          .map((a) => `${a.label} = ${a.key}`)
+          .join("；");
+        const textWithKeys = `${m.content}\n（附件图片：${mapping}）`;
         messages.push(
           new HumanMessage({
             content: [
               { type: "text", text: textWithKeys },
-              ...attachments.map((key) => ({
+              ...attachments.map((a) => ({
                 type: "image_url" as const,
-                image_url: { url: deps.signUrl(key) },
+                image_url: { url: deps.signUrl(a.key) },
               })),
             ],
           })

@@ -283,7 +283,7 @@ test("POST messages：附件越权 → 400", async () => {
   const res = await app.inject(
     authedPost("/api/agent/sessions/11/messages", {
       content: "看这张图",
-      attachments: ["assets/images/8/other.png"],
+      attachments: [{ label: "图1", key: "assets/images/8/other.png" }], // 他人的 key
     })
   );
   assert.equal(res.statusCode, 400);
@@ -297,7 +297,7 @@ test("POST messages：成功——同事务落 user 消息 + outbox agent.run，
   const res = await app.inject(
     authedPost("/api/agent/sessions/11/messages", {
       content: "帮我做个短剧",
-      attachments: ["assets/images/7/a.png"],
+      attachments: [{ label: "图1", key: "assets/images/7/a.png" }],
     })
   );
   assert.equal(res.statusCode, 201);
@@ -309,7 +309,11 @@ test("POST messages：成功——同事务落 user 消息 + outbox agent.run，
   const msgInsert = connCalls.find((c) => c.sql.includes("INSERT INTO agent_messages"))!;
   assert.equal(msgInsert.args![0], 11); // sessionId
   assert.equal(msgInsert.args![1], "帮我做个短剧"); // content
-  assert.match(msgInsert.args![2] as string, /assets\/images\/7\/a\.png/); // payload 附件
+  // payload 附件带引用编号（图N ↔ key 映射，供 LLM 上下文对齐）
+  const payload = JSON.parse(msgInsert.args![2] as string);
+  assert.deepEqual(payload, {
+    attachments: [{ label: "图1", key: "assets/images/7/a.png" }],
+  });
   const outbox = connCalls.find((c) => c.sql.includes("INSERT INTO outbox_events"))!;
   assert.match(outbox.sql, /'agent\.run'/);
   assert.deepEqual(JSON.parse(outbox.args![0] as string), {

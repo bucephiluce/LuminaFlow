@@ -218,10 +218,18 @@ export const AgentSessionsResponseSchema = Type.Object({
   sessions: Type.Array(AgentSessionSchema),
 });
 
+/** 消息附件（OSS 图片）：引用编号 + key——编号（图1…）与 prompt 文本中的「图N」标记对应，
+ *  服务端装配 LLM 上下文时以「图N = key」映射进文本通道（模型据此把编号对上具体资产） */
+export const AgentAttachmentSchema = Type.Object({
+  label: Type.String(),
+  key: Type.String(),
+});
+export type AgentAttachment = Static<typeof AgentAttachmentSchema>;
+
 /** POST /api/agent/sessions/:id/messages 请求体 */
 export const PostAgentMessageBodySchema = Type.Object({
   content: Type.String({ minLength: 1 }),
-  attachments: Type.Optional(Type.Array(Type.String())), // OSS 资产 key（图片进多模态上下文）
+  attachments: Type.Optional(Type.Array(AgentAttachmentSchema)), // 图片附件（进多模态上下文 + 编号映射）
 });
 export type PostAgentMessageBody = Static<typeof PostAgentMessageBodySchema>;
 

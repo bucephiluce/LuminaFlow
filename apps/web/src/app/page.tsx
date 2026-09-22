@@ -29,6 +29,12 @@ import {
   type ComposerChip,
 } from "@/lib/composerStore";
 import {
+  labelOfChips,
+  makePill,
+  rebuildEditor,
+  updatePillContent,
+} from "@/lib/promptPills";
+import {
   ArrowUpIcon,
   AudioIcon,
   BotIcon,
@@ -40,7 +46,6 @@ import {
   FolderIcon,
   ImageIcon,
   InfoIcon,
-  KIND_SVG,
   LinkIcon,
   PaperclipIcon,
   PlusIcon,
@@ -103,8 +108,7 @@ const MODES: { value: GenMode; label: string }[] = [
   { value: "frames", label: "首尾帧" },
 ];
 
-/** 素材编号前缀（与 API 引用规则一致） */
-const KIND_LABEL = { image: "图", video: "视频", audio: "音频" } as const;
+/** 素材编号前缀（与 API 引用规则一致；实现已抽至 @/lib/promptPills，Agent composer 共用） */
 const ACCEPT: Record<UploadKind, string> = {
   image: ".jpg,.jpeg,.png,.bmp,.webp",
   audio: ".wav,.mp3",
@@ -706,45 +710,6 @@ function ChipThumb({ chip }: { chip: Chip }) {
 }
 
 let chipSeq = 0;
-
-/** 药丸节点的基础 class（内嵌于 contentEditable，contenteditable=false） */
-const PILL_CLS =
-  "mx-[0.2em] inline-flex h-[1.5em] items-center gap-[0.25em] whitespace-nowrap rounded-md border border-accent/25 bg-accent-soft px-[0.15em] align-[-0.3em]";
-
-/** 用 DOM API 填充药丸内容（缩略图 + 流光紫编号文字），供创建与刷新复用 */
-function updatePillContent(el: HTMLElement, chip: Chip, label: string) {
-  el.textContent = "";
-  const thumb = document.createElement("span");
-  thumb.className =
-    "inline-block h-[1.2em] w-[1.2em] shrink-0 overflow-hidden rounded border border-hairline bg-paper text-center text-[0.9em] leading-[1.2em] text-faint";
-  if (chip.kind === "image" && chip.record) {
-    const img = document.createElement("img");
-    img.src = chip.record.url;
-    img.alt = label;
-    img.className = "h-full w-full object-cover";
-    thumb.appendChild(img);
-  } else if (chip.status === "uploading") {
-    // 上传中：小加载圈（DOM 场景无法用 React 组件）
-    thumb.innerHTML =
-      '<span class="inline-block h-[0.9em] w-[0.9em] animate-spin rounded-full border border-faint border-t-accent"></span>';
-  } else {
-    thumb.innerHTML = KIND_SVG[chip.kind] ?? KIND_SVG.image;
-  }
-  const text = document.createElement("span");
-  text.className = "text-[0.92em] font-medium leading-none text-accent";
-  text.textContent = label;
-  el.append(thumb, text);
-}
-
-/** 创建药丸节点（data-token 供文本提取，contenteditable=false 原子删除） */
-function makePill(chip: Chip, label: string): HTMLElement {
-  const el = document.createElement("span");
-  el.contentEditable = "false";
-  el.dataset.token = label;
-  el.className = PILL_CLS;
-  updatePillContent(el, chip, label);
-  return el;
-}
 
 /** 药丸悬停大预览（portal + fixed 定位，不被编辑器 overflow 裁剪） */
 function PillPreview({
@@ -1685,15 +1650,6 @@ export default function Home() {
     setRefChips((list) => list.filter((c) => c.key !== key));
   }
 
-  /** 素材芯片的引用编号：同类素材按加入顺序编号（图1/视频1/音频1），与 API 规则一致 */
-  /** 在给定芯片数组中计算引用编号（同类按加入顺序，与 API 规则一致） */
-  function labelOfChips(chips: Chip[], chip: Chip): string | null {
-    if (chip.kind === "doc" || chip.kind === "link") return null;
-    const same = chips.filter((c) => c.kind === chip.kind);
-    const idx = same.findIndex((c) => c.key === chip.key) + 1;
-    return `${KIND_LABEL[chip.kind]}${idx}`;
-  }
-
   /** 素材芯片的引用编号（基于当前 refChips） */
   function chipLabel(chip: Chip): string | null {
     return labelOfChips(refChips, chip);
@@ -1707,37 +1663,6 @@ export default function Home() {
     const editor = editorRef.current;
     if (!editor) return;
     setPrompt(extractPromptText(editor));
-  }
-
-  /** 用快照文本 + 芯片重建编辑器内容（引用标记重新变回药丸节点） */
-  function rebuildEditor(editor: HTMLElement, text: string, chips: Chip[]) {
-    const map = new Map<string, Chip>();
-    for (const c of chips) {
-      // 用传入的芯片数组计算编号（而非闭包 refChips），重新编辑场景才正确
-      const l = labelOfChips(chips, c);
-      if (l) map.set(l, c);
-    }
-    editor.textContent = "";
-    const re = /(图\d+|视频\d+|音频\d+)/g;
-    text.split("\n").forEach((line, li) => {
-      if (li > 0) editor.appendChild(document.createElement("br"));
-      let last = 0;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(line)) !== null) {
-        if (m.index > last) {
-          editor.appendChild(document.createTextNode(line.slice(last, m.index)));
-        }
-        const chip = map.get(m[0]);
-        // 素材还在 → 药丸；已不在 → 保留纯文本标记
-        editor.appendChild(
-          chip ? makePill(chip, m[0]) : document.createTextNode(m[0])
-        );
-        last = m.index + m[0].length;
-      }
-      if (last < line.length) {
-        editor.appendChild(document.createTextNode(line.slice(last)));
-      }
-    });
   }
 
   // 挂载时：从快照重建编辑器内容；并把 chipSeq 推到已用最大编号之后防 key 冲突

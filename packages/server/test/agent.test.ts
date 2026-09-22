@@ -508,26 +508,51 @@ test("deleteSkill 后 listSkills 缓存失效（重新列 OSS）", async () => {
   invalidateSkillsCache();
 });
 
-test("buildAgentContext：附件 key 注入文本通道（模型可引用 referenceAssetKeys），image_url 块不变", () => {
+test("buildAgentContext：附件「编号↔key」映射注入文本通道（模型可对齐 referenceAssetKeys），image_url 块不变", () => {
   const { messages } = buildAgentContext({
     session: makeSession(),
     skillBody: null,
     messages: [
       makeMsg({
         id: 1,
-        content: "参考这张图",
-        payload: { attachments: ["assets/images/7/a.png", "assets/images/7/b.png"] },
+        content: "图1 做参考，生成图2 的续集",
+        payload: {
+          attachments: [
+            { label: "图1", key: "assets/images/7/a.png" },
+            { label: "图2", key: "assets/images/7/b.png" },
+          ],
+        },
       }),
     ],
     deps: { signUrl: (k) => `signed://${k}` },
   });
   const user = messages[1] as HumanMessage;
   const blocks = user.content as { type: string; text?: string; image_url?: { url: string } }[];
-  // 文本块携带附件 key（文本通道）
-  assert.match(blocks[0].text ?? "", /附件图片 key：assets\/images\/7\/a\.png, assets\/images\/7\/b\.png/);
+  // 文本块携带编号↔key 映射（与用户 prompt 里的「图N」标记同源）
+  assert.match(
+    blocks[0].text ?? "",
+    /附件图片：图1 = assets\/images\/7\/a\.png；图2 = assets\/images\/7\/b\.png/
+  );
   // 多模态块不受影响
   assert.equal(blocks[1].image_url?.url, "signed://assets/images/7/a.png");
   assert.equal(blocks[2].image_url?.url, "signed://assets/images/7/b.png");
+});
+
+test("buildAgentContext：早期消息的裸 string 附件按顺序兜底编号", () => {
+  const { messages } = buildAgentContext({
+    session: makeSession(),
+    skillBody: null,
+    messages: [
+      makeMsg({
+        id: 1,
+        content: "参考",
+        payload: { attachments: ["assets/images/7/old.png"] },
+      }),
+    ],
+    deps: { signUrl: (k) => `signed://${k}` },
+  });
+  const blocks = (messages[1] as HumanMessage).content as { text?: string }[];
+  assert.match(blocks[0].text ?? "", /图1 = assets\/images\/7\/old\.png/);
 });
 
 test("默认系统提示：允许按用户指令裁剪流程 + 附件 key 可直接引用", () => {

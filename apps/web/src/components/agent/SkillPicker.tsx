@@ -210,6 +210,9 @@ export default function SkillPicker({
   const [isAdmin, setIsAdmin] = useState(false);
   // 键盘导航高亮下标：序列 = 过滤后技能列表 + 末尾「上传技能」项（admin 删除按钮不进序列）
   const [activeIndex, setActiveIndex] = useState(0);
+  // hover 同步高亮的门槛：弹层向上展开，打开瞬间鼠标常恰好悬停在靠下的行上，
+  // onMouseEnter 会抢走默认高亮（第一项）——鼠标真正移动后才受理 hover 同步
+  const hoverReadyRef = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
   const uploadItemRef = useRef<HTMLButtonElement>(null);
 
@@ -261,6 +264,7 @@ export default function SkillPicker({
    *  关闭即重置可保证两个入口下次打开都从首项开始 */
   function handleOpenChange(next: boolean) {
     if (!next) setActiveIndex(0);
+    else hoverReadyRef.current = false; // 打开时重置 hover 门槛（默认高亮第一项）
     onOpenChange(next);
   }
 
@@ -355,7 +359,12 @@ export default function SkillPicker({
         <span className="text-xs text-faint">▾</span>
       </button>
       {open && (
-        <div className="absolute bottom-full left-0 z-40 mb-2 w-80 overflow-hidden rounded-2xl border border-hairline bg-surface shadow-xl animate-pop">
+        <div
+          className="absolute bottom-full left-0 z-40 mb-2 w-80 overflow-hidden rounded-2xl border border-hairline bg-surface shadow-xl animate-pop"
+          onMouseMove={() => {
+            hoverReadyRef.current = true; // 面板内鼠标真正移动后才受理 hover 同步高亮
+          }}
+        >
           <div className="border-b border-hairline p-2">
             <input
               autoFocus
@@ -384,7 +393,10 @@ export default function SkillPicker({
                   }`}
                 >
                   <button
-                    onMouseEnter={() => setActiveIndex(i)} // 鼠标划入同步高亮（与键盘序列一致）
+                    onMouseEnter={() => {
+                      // 鼠标移动前不受理（防打开瞬间悬停项抢高亮），移动后与键盘序列同步
+                      if (hoverReadyRef.current) setActiveIndex(i);
+                    }}
                     onClick={() => {
                       onSelect(s);
                       handleOpenChange(false);
@@ -422,7 +434,9 @@ export default function SkillPicker({
           </div>
           <button
             ref={uploadItemRef}
-            onMouseEnter={() => setActiveIndex(filtered.length)}
+            onMouseEnter={() => {
+              if (hoverReadyRef.current) setActiveIndex(filtered.length);
+            }}
             onClick={() => {
               handleOpenChange(false);
               setUploadOpen(true);

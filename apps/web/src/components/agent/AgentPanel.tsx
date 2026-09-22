@@ -341,8 +341,12 @@ export default function AgentPanel({
         | { attachments?: unknown; items?: { referenceAssetKeys?: unknown }[] }
         | undefined;
       if (Array.isArray(p?.attachments)) {
-        for (const k of p.attachments) {
-          if (typeof k === "string") keys.add(k);
+        for (const a of p.attachments) {
+          // 兼容两种形状：{label, key}（现行）/ 裸 string key（早期消息）
+          if (typeof a === "string") keys.add(a);
+          else if (a && typeof a === "object" && typeof (a as { key?: unknown }).key === "string") {
+            keys.add((a as { key: string }).key);
+          }
         }
       }
       if (Array.isArray(p?.items)) {
@@ -395,8 +399,8 @@ export default function AgentPanel({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             content: input.text,
-            ...(input.attachmentKeys.length > 0
-              ? { attachments: input.attachmentKeys }
+            ...(input.attachments.length > 0
+              ? { attachments: input.attachments }
               : {}),
           }),
         });
@@ -562,34 +566,42 @@ export default function AgentPanel({
       <div className="mt-4 flex flex-col gap-4">
         {messages.map((m) => {
           if (m.role === "user") {
-            const attachments =
-              (m.payload as { attachments?: string[] } | undefined)
-                ?.attachments ?? [];
+            // 附件：{label, key}（现行，带引用编号角标）/ 裸 string（早期消息）
+            const attachments = (
+              (m.payload as { attachments?: (string | { label?: string; key: string })[] } | undefined)
+                ?.attachments ?? []
+            ).map((a) =>
+              typeof a === "string" ? { label: null, key: a } : { label: a.label ?? null, key: a.key }
+            );
             return (
               <div key={m.id} className="flex justify-end">
                 <div className="max-w-[85%] rounded-2xl rounded-br-md bg-ink px-4 py-2.5 text-sm leading-6 text-surface">
                   <p className="whitespace-pre-wrap break-words">{m.content}</p>
                   {attachments.length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-1.5">
-                      {attachments.map((key) =>
-                        signMap[key] ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            key={key}
-                            src={signMap[key]}
-                            alt=""
-                            loading="lazy"
-                            className="h-14 w-14 rounded-lg object-cover"
-                          />
-                        ) : (
-                          <span
-                            key={key}
-                            className="flex h-14 w-14 items-center justify-center rounded-lg bg-surface/10"
-                          >
-                            <ImageIcon width={16} height={16} />
-                          </span>
-                        )
-                      )}
+                      {attachments.map((a) => (
+                        <span key={a.key} className="relative inline-block">
+                          {signMap[a.key] ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={signMap[a.key]}
+                              alt=""
+                              loading="lazy"
+                              className="h-14 w-14 rounded-lg object-cover"
+                            />
+                          ) : (
+                            <span className="flex h-14 w-14 items-center justify-center rounded-lg bg-surface/10">
+                              <ImageIcon width={16} height={16} />
+                            </span>
+                          )}
+                          {/* 引用编号角标（与 prompt 文本里的「图N」对应） */}
+                          {a.label && (
+                            <span className="absolute bottom-0 left-0 rounded-tr-md bg-ink/60 px-1 text-[10px] text-white">
+                              {a.label}
+                            </span>
+                          )}
+                        </span>
+                      ))}
                     </div>
                   )}
                 </div>

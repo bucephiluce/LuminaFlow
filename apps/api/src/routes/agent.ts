@@ -246,13 +246,13 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
         if (content.length > 20000) {
           return reply.code(400).send({ error: "消息内容不能超过 20000 字符" });
         }
-        // 附件（OSS 图片 key，进多模态上下文）逐个过归属校验
+        // 附件（OSS 图片：{label 引用编号, key}）逐个过归属校验
         const attachments = request.body.attachments ?? [];
-        for (const key of attachments) {
-          if (!isOwnAssetKey(key, user.id)) {
+        for (const a of attachments) {
+          if (!isOwnAssetKey(a.key, user.id)) {
             return reply
               .code(400)
-              .send({ error: `非法的附件 key：${String(key)}` });
+              .send({ error: `非法的附件 key：${String(a.key)}` });
           }
         }
 
