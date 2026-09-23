@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GenerationTask } from "@/lib/types";
 import type {
+  AgentMessage,
   AgentSession,
   AgentSessionDetail,
   AgentSkill,
@@ -34,6 +35,33 @@ const STAGE_TEXT: Record<string, string> = {
   video_generating: "视频生成中",
   delivered: "已交付",
 };
+
+/** 耗时格式化（机器数据 font-mono 用）：42s / 3m12s / 1h2m3s */
+function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  if (total < 60) return `${total}s`;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}h${m}m${s}s`;
+  return `${m}m${s}s`;
+}
+
+/**
+ * 每条 assistant 消息的「本轮耗时」：该消息与其触发用户消息（最近一条 id 更小的 user 消息）
+ * 的 createdAt 差值。没有前置 user 消息（异常数据）返回 null 不显示。
+ */
+function roundDurationOf(
+  messages: AgentMessage[],
+  assistant: AgentMessage
+): number | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.id >= assistant.id) continue;
+    if (m.role === "user") return assistant.createdAt - m.createdAt;
+  }
+  return null;
+}
 
 /** 任务状态小徽标（配色对齐 page.tsx 的 StatusBadge） */
 function MiniStatus({ status }: { status: GenerationTask["status"] }) {
@@ -645,16 +673,25 @@ export default function AgentPanel({
     /* 外壳与任务流容器完全一致（max-w-5xl/px-6/pb-[340px]），内容列收窄居中保持对话可读性 */
     <main className="mx-auto w-full max-w-5xl px-6 pb-[340px]">
       <div className="mx-auto max-w-3xl">
-      {/* 会话头：标题 + stage 标签 */}
+      {/* 会话头：标题 + stage 标签 +（done 时）总耗时 */}
       <div className="mt-8 flex items-center gap-2">
         <h2 className="text-base font-semibold text-ink">{displayTitle}</h2>
         <span className="rounded-full bg-accent-soft px-2 py-0.5 text-xs text-accent">
           {STAGE_TEXT[session.stage] ?? session.stage}
         </span>
+        {session.status === "done" && (
+          // 总耗时：会话创建 → 交付完成（updated_at 在 markDone 时落定）
+          <span
+            className="font-mono text-xs text-faint"
+            title={`创建于 ${new Date(session.createdAt).toLocaleString("zh-CN", { hour12: false })}`}
+          >
+            总耗时 {formatDuration(session.updatedAt - session.createdAt)}
+          </span>
+        )}
         {showThinking && (
           <span className="flex items-center gap-1 text-xs text-muted">
             <span className="h-1.5 w-1.5 animate-ping rounded-full bg-accent" />
-            Agent 思考中
+            Agent 运行中{session.skillSlug ? ` · 技能：${session.skillSlug}` : ""}
           </span>
         )}
       </div>
@@ -740,6 +777,8 @@ export default function AgentPanel({
           const linkedTasks = recordIds
             .map((id) => tasks.find((t) => Number(t.id) === id))
             .filter((t): t is GenerationTask => !!t);
+          // 本轮耗时：用户消息发出 → 该轮回复完成（createdAt 差值；user→assistant 同一轮）
+          const roundMs = roundDurationOf(messages, m);
           return (
             <div key={m.id} className="flex">
               <div className="max-w-[85%] rounded-2xl rounded-bl-md border border-hairline bg-surface px-4 py-2.5 text-sm leading-6 text-ink">
@@ -761,6 +800,12 @@ export default function AgentPanel({
                     ))}
                   </div>
                 )}
+                {roundMs !== null && roundMs >= 1000 && (
+                  // 本轮耗时（<1s 不显示，避免秒回场景噪声）
+                  <p className="mt-1 text-right font-mono text-[11px] leading-none text-faint">
+                    本轮 {formatDuration(roundMs)}
+                  </p>
+                )}
               </div>
             </div>
           );
@@ -780,7 +825,7 @@ export default function AgentPanel({
           <div className="flex">
             <div className="flex items-center gap-2 rounded-2xl rounded-bl-md border border-hairline bg-surface px-4 py-2.5 text-sm text-muted">
               <span className="h-4 w-4 animate-spin rounded-full border-2 border-faint border-t-accent" />
-              Agent 正在处理…
+              Agent 运行中{session.skillSlug ? ` · 技能：${session.skillSlug}` : ""}…
             </div>
           </div>
         )}

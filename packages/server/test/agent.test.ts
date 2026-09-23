@@ -572,7 +572,9 @@ test("系统提示词分区：默认角色 + 跳步规则（用户指令优先�
   assert.match(systemText, /直接出视频.*直达视频计划/);
   assert.match(systemText, /流程结束双轨制/); // 需求 1：范围限定收尾规则
   assert.match(systemText, /只做到 XX，如需继续/); // 范围限定收尾话术要求
-  assert.match(systemText, /最长支持 30 秒/); // 需求 2：Wan3.0 单段时长能力
+  assert.match(systemText, /上限 30 秒/); // 需求 2：Wan3.0 时长上限
+  assert.match(systemText, /多个镜头\/分镜/); // 单视频内可多镜头（本轮措辞澄清）
+  assert.match(systemText, /≤30 秒一律只建 1 个视频任务/); // ≤30s 不分段
   assert.match(systemText, /不再追问/);
   assert.match(systemText, /【用户生成偏好】/);
   assert.match(systemText, /wan3\.0-video-prime/); // 偏好注入

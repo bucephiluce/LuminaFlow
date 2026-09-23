@@ -962,10 +962,12 @@ export default function AgentComposer({
       {/* 底部工具行：创作类型切换 → 自动（偏好）→ 技能 → @ 资产库 → 最右圆形发送 */}
       <div className="mt-1 flex flex-wrap items-center gap-1.5">
         {locked && (
-          // 运行中锁定轻提示（问题 4；解锁由轮询拿到 running=false 后自动消失）
+          // 运行中锁定轻提示（问题 4；解锁由轮询拿到 running=false 后自动消失）；
+          // 带当前会话技能名（无技能则不显示技能段）
           <span className="inline-flex items-center gap-1.5 text-xs text-faint">
             <span className="h-1.5 w-1.5 animate-ping rounded-full bg-accent" />
-            Agent 正在处理，完成后可继续输入
+            Agent 运行中{sessionSkillSlug ? ` · 技能：${sessionSkillSlug}` : ""}
+            ，完成后可继续输入
           </span>
         )}
         <div className="relative" data-agent-ctype-pop>
