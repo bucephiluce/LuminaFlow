@@ -41,7 +41,7 @@ export interface VideoSubmitDeps {
   /** 入队延迟 10s 的 video.poll（pollCount:0） */
   enqueuePoll(recordId: number): Promise<void>;
   /** Agent 终态钩子（判赢后调用；main 注入投 agent.progress，无 agentSessionId 为 no-op） */
-  onTerminal?(task: GenerationTask): Promise<void>;
+  onTerminal?(task: GenerationTask, outcome: "succeeded" | "failed" | "submit_unknown"): Promise<void>;
   logger: WorkerLogger;
 }
 
@@ -103,12 +103,12 @@ export function createVideoSubmitProcessor(deps: VideoSubmitDeps) {
       if (hasHttpResponse(err)) {
         // 收到 HTTP 响应（4xx/5xx、参数非法）：确定未被受理，直接判死
         if (await deps.failTask(recordId, `提交失败：${message}`)) {
-          await deps.onTerminal?.(task);
+          await deps.onTerminal?.(task, "failed");
         }
       } else {
         // 无响应（fetch 超时/网络错误）：结果未知，可能已受理计费，禁止自动重提
         if (await deps.markSubmitUnknown(recordId, `提交结果未知：${message}`)) {
-          await deps.onTerminal?.(task);
+          await deps.onTerminal?.(task, "submit_unknown");
         }
       }
       await deps.recordAttempt({

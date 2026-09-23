@@ -58,6 +58,7 @@ function makeDeps(over: Partial<AgentProgressDeps> = {}) {
     listTasks: async () => [sessionTask()],
     transitionStage: transitionStage.fn,
     markDone: markDone.fn,
+    recoverSession: async () => true, // 恢复路径用例在 makeRecoverDeps 覆盖
     failSession: failSession.fn,
     appendMessage: async (input) => {
       appended.push(input);
@@ -242,4 +243,150 @@ test("生成记录不存在 → 忽略（不查任务不推进）", async () => 
   await createAgentProgressProcessor(deps)(job);
   assert.equal(listCalled, false);
   assert.equal(transitionStage.calls.length, 0);
+});
+
+/* ==================== 「全部失败挂起 → 重试成功 → 会话恢复」 ==================== */
+
+function makeRecoverDeps(over: Partial<AgentProgressDeps> = {}) {
+  const appended: AgentAppendInput[] = [];
+  const transitionStage = spy<[number, AgentStage, AgentStage], Promise<boolean>>(
+    async () => true
+  );
+  const markDone = spy<[number], Promise<void>>(async () => {});
+  const recoverSession = spy<[number], Promise<boolean>>(async () => true);
+  const failSession = spy<[number, string], Promise<void>>(async () => {});
+  const deps: AgentProgressDeps = {
+    getSession: async () =>
+      makeSession({
+        stage: "image_generating",
+        status: "failed",
+        error: "图片生成全部失败",
+      }),
+    getRecord: async () => ({ creationType: "image" }),
+    listTasks: async () => [sessionTask()],
+    transitionStage: transitionStage.fn,
+    markDone: markDone.fn,
+    recoverSession: recoverSession.fn,
+    failSession: failSession.fn,
+    appendMessage: async (input) => {
+      appended.push(input);
+      return 1;
+    },
+    logger: nullLogger,
+    ...over,
+  };
+  return { deps, appended, transitionStage, markDone, recoverSession, failSession };
+}
+
+test("恢复路径（图片）：重试成功 → recoverSession + asset_select + 恢复消息（assetKeys）", async () => {
+  const { deps, appended, transitionStage, recoverSession, markDone } =
+    makeRecoverDeps({
+      listTasks: async () => [
+        sessionTask({
+          id: "9",
+          status: "succeeded",
+          videoPath: "assets/generated/images/7/retry-ok.png",
+        }),
+      ],
+    });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 9 });
+  await createAgentProgressProcessor(deps)(job);
+
+  assert.deepEqual(recoverSession.calls, [[SESSION_ID]]);
+  assert.deepEqual(transitionStage.calls, [
+    [SESSION_ID, "image_generating", "asset_select"],
+  ]);
+  assert.equal(markDone.calls.length, 0); // 图片不交付
+  const msg = appended.at(-1)!;
+  assert.equal(msg.kind, "task_status");
+  assert.match(msg.content, /重试成功/);
+  assert.deepEqual((msg.payload as { assetKeys: string[] }).assetKeys, [
+    "assets/generated/images/7/retry-ok.png",
+  ]);
+});
+
+test("恢复路径（图片）：重试中的任务未到终态 → 等待不动作", async () => {
+  const { deps, recoverSession, transitionStage, appended } = makeRecoverDeps({
+    listTasks: async () => [
+      sessionTask({ id: "1", status: "failed" }),
+      sessionTask({ id: "2", status: "running" }),
+    ],
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 1 });
+  await createAgentProgressProcessor(deps)(job);
+  assert.equal(recoverSession.calls.length, 0);
+  assert.equal(transitionStage.calls.length, 0);
+  assert.equal(appended.length, 0);
+});
+
+test("恢复路径（图片）：重试仍全部失败 → 不恢复，会话保持挂起", async () => {
+  const { deps, recoverSession, transitionStage, appended } = makeRecoverDeps({
+    listTasks: async () => [sessionTask({ id: "1", status: "failed" })],
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 1 });
+  await createAgentProgressProcessor(deps)(job);
+  assert.equal(recoverSession.calls.length, 0);
+  assert.equal(transitionStage.calls.length, 0);
+  assert.equal(appended.length, 0);
+});
+
+test("恢复路径（图片）：非「生成全部失败」的挂起原因 → 不自动恢复", async () => {
+  const { deps, recoverSession, appended } = makeRecoverDeps({
+    getSession: async () =>
+      makeSession({
+        stage: "image_generating",
+        status: "failed",
+        error: "Agent 执行失败，请新建会话重试", // 非生成失败类错误
+      }),
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 1 });
+  await createAgentProgressProcessor(deps)(job);
+  assert.equal(recoverSession.calls.length, 0);
+  assert.equal(appended.length, 0);
+});
+
+test("恢复路径（视频）：重试成功 → recoverSession + delivered + markDone + 恢复消息", async () => {
+  const { deps, appended, transitionStage, recoverSession, markDone } =
+    makeRecoverDeps({
+      getSession: async () =>
+        makeSession({
+          stage: "video_generating",
+          status: "failed",
+          error: "视频生成全部失败",
+        }),
+      getRecord: async () => ({ creationType: "video" }),
+      listTasks: async () => [
+        sessionTask({
+          id: "7",
+          creationType: "video",
+          status: "succeeded",
+          videoPath: "assets/generated/videos/7/retry-ok.mp4",
+        }),
+      ],
+    });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 7 });
+  await createAgentProgressProcessor(deps)(job);
+
+  assert.deepEqual(recoverSession.calls, [[SESSION_ID]]);
+  assert.deepEqual(transitionStage.calls, [
+    [SESSION_ID, "video_generating", "delivered"],
+  ]);
+  assert.deepEqual(markDone.calls, [[SESSION_ID]]);
+  const msg = appended.at(-1)!;
+  assert.equal(msg.kind, "task_status");
+  assert.match(msg.content, /重试成功，视频生成完成/);
+  assert.deepEqual((msg.payload as { videoKeys: string[] }).videoKeys, [
+    "assets/generated/videos/7/retry-ok.mp4",
+  ]);
+});
+
+test("恢复路径：recoverSession 判输（已被其他路径恢复）→ 不写消息", async () => {
+  const { deps, appended, transitionStage } = makeRecoverDeps({
+    recoverSession: async () => false,
+    listTasks: async () => [sessionTask({ id: "9", status: "succeeded" })],
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 9 });
+  await createAgentProgressProcessor(deps)(job);
+  assert.equal(transitionStage.calls.length, 0);
+  assert.equal(appended.length, 0);
 });

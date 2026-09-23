@@ -30,6 +30,7 @@ import {
   getAgentSession,
   getConfig,
   getTaskById,
+  recoverAgentSession,
   listAgentMessages,
   listSessionTasks,
   markOutboxDispatched,
@@ -225,13 +226,16 @@ async function main(): Promise<void> {
    * 投递失败只记日志：任务本身已终态，下次 worker 重启的恢复扫描不覆盖此钩子——
    * 故这里失败时告警级别，需人工排查（极端情况：会话停在 *_generating 可人工 fail）。
    */
-  const onAgentTerminal = (task: { id: string; agentSessionId?: number | null }) =>
+  const onAgentTerminal = (
+    task: { id: string; agentSessionId?: number | null },
+    outcome: "succeeded" | "failed" | "submit_unknown"
+  ) =>
     task.agentSessionId
       ? queues.agent
           .add(
             "agent.progress",
             { sessionId: task.agentSessionId, recordId: Number(task.id) },
-            agentProgressJobOpts(task.agentSessionId, Number(task.id))
+            agentProgressJobOpts(task.agentSessionId, Number(task.id), outcome)
           )
           .then(() => {})
           .catch((err) =>
@@ -398,6 +402,7 @@ async function main(): Promise<void> {
     transitionStage: (id, from, to) => transitionSessionStage(db, id, from, to),
     markDone: (id) => markSessionDone(db, id),
     failSession: (id, error) => failAgentSession(db, id, error),
+    recoverSession: (id) => recoverAgentSession(db, id),
     appendMessage: (input) => appendAgentMessage(db, input),
     logger,
   };

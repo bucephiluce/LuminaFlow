@@ -34,6 +34,8 @@ export interface AgentProgressDeps {
   transitionStage(sessionId: number, from: AgentStage, to: AgentStage): Promise<boolean>;
   markDone(sessionId: number): Promise<void>;
   failSession(sessionId: number, error: string): Promise<void>;
+  /** 恢复挂起会话：failed → active + 清 error（重试任务成功后的会话恢复用） */
+  recoverSession(sessionId: number): Promise<boolean>;
   appendMessage(input: AgentAppendInput): Promise<number>;
   logger: WorkerLogger;
 }
@@ -61,8 +63,15 @@ export function createAgentProgressProcessor(deps: AgentProgressDeps) {
     const log = deps.logger.child({ job: "agent.progress", sessionId, recordId });
 
     const session = await deps.getSession(sessionId);
-    if (!session || session.status !== "active") {
-      log.info({ status: session?.status ?? null }, "[agent.progress] 会话非 active，忽略");
+    if (!session) return;
+
+    // 「全部生成失败挂起 → 用户重试任务成功」的恢复路径：
+    // failSession 时 stage 停在 *_generating 不动，重试到终态后本事件再次到达。
+    // 可恢复条件：status='failed' 且 error 是「生成全部失败」（其他挂起原因不自动恢复）。
+    const isRecoverableFail =
+      session.status === "failed" && session.error?.includes("生成全部失败");
+    if (session.status !== "active" && !isRecoverableFail) {
+      log.info({ status: session.status }, "[agent.progress] 会话非 active，忽略");
       return;
     }
 
@@ -74,6 +83,107 @@ export function createAgentProgressProcessor(deps: AgentProgressDeps) {
       return;
     }
     const expected = STAGE_OF_TYPE[record.creationType];
+    const isImage = record.creationType === "image";
+
+    if (isRecoverableFail) {
+      // 恢复路径：stage 必须还停在 generating（用户若已走其他路径处理过则不动）
+      if (session.stage !== expected.generating) {
+        log.info(
+          { stage: session.stage },
+          "[agent.progress] 挂起会话 stage 已变化，不自动恢复"
+        );
+        return;
+      }
+      const batch = (await deps.listTasks(sessionId)).filter(
+        (t) => t.creationType === record.creationType
+      );
+      // 还有重试中的任务未到终态 → 等它的终态事件再判定
+      if (batch.some((t) => t.status === "queued" || t.status === "running")) {
+        log.info("[agent.progress] 重试中的任务未完成，等待后续终态事件");
+        return;
+      }
+      const recovered = batch.filter((t) => t.status === "succeeded");
+      if (recovered.length === 0) {
+        log.info("[agent.progress] 重试仍全部失败，会话保持挂起");
+        return;
+      }
+      // 恢复会话 active + 按现有规则推进（条件迁移判赢，并发终态事件只有一个写消息）
+      const won = await deps.recoverSession(sessionId);
+      if (!won) {
+        log.info("[agent.progress] 会话已被其他路径恢复，忽略");
+        return;
+      }
+      if (isImage) {
+        const moved = await deps.transitionStage(
+          sessionId,
+          "image_generating",
+          "asset_select"
+        );
+        if (!moved) {
+          log.info("[agent.progress] stage 已被其他事件推进，忽略");
+          return;
+        }
+        const assetKeys = recovered
+          .map((t) => t.videoPath)
+          .filter(Boolean) as string[];
+        await deps.appendMessage({
+          sessionId,
+          role: "assistant",
+          kind: "task_status",
+          content:
+            `重试成功，图片生成完成：成功 ${recovered.length} 项` +
+            (recovered.length < batch.length
+              ? `，失败 ${batch.length - recovered.length} 项（可继续重试）`
+              : "") +
+            "。请选定用于视频生成的资产；如果只需要这批图片，点下方「只要图片，到此交付」即可。",
+          payload: {
+            recordIds: recovered.map((t) => Number(t.id)),
+            assetKeys,
+            failedIds: batch
+              .filter((t) => t.status !== "succeeded")
+              .map((t) => Number(t.id)),
+          },
+        });
+        log.info(
+          { recovered: recovered.length },
+          "[agent.progress] 重试成功，会话已恢复并进入选资产阶段"
+        );
+        return;
+      }
+      const moved = await deps.transitionStage(
+        sessionId,
+        "video_generating",
+        "delivered"
+      );
+      if (!moved) {
+        log.info("[agent.progress] stage 已被其他事件推进，忽略");
+        return;
+      }
+      const videoKeys = recovered
+        .map((t) => t.videoPath)
+        .filter(Boolean) as string[];
+      await deps.markDone(sessionId);
+      await deps.appendMessage({
+        sessionId,
+        role: "assistant",
+        kind: "task_status",
+        content:
+          `重试成功，视频生成完成，交付 ${recovered.length} 个视频` +
+          (recovered.length < batch.length
+            ? `（${batch.length - recovered.length} 个失败，可继续重试）`
+            : "") +
+          "。本次短剧制作流程已完成。",
+        payload: {
+          recordIds: recovered.map((t) => Number(t.id)),
+          videoKeys,
+        },
+      });
+      log.info(
+        { recovered: recovered.length },
+        "[agent.progress] 重试成功，会话已恢复并交付"
+      );
+      return;
+    }
 
     if (session.stage === expected.review) {
       // agent.run 收尾还在飞：延迟重排等它把 stage 置为 generating（60s 窗口）
@@ -95,7 +205,6 @@ export function createAgentProgressProcessor(deps: AgentProgressDeps) {
       return;
     }
 
-    const isImage = record.creationType === "image";
     const batch = (await deps.listTasks(sessionId)).filter((t) =>
       isImage ? t.creationType === "image" : t.creationType === "video"
     );
@@ -116,7 +225,7 @@ export function createAgentProgressProcessor(deps: AgentProgressDeps) {
             sessionId,
             role: "assistant",
             kind: "error",
-            content: `图片全部生成失败（${failedCount} 个），会话已挂起，请新建会话重试`,
+            content: `图片全部生成失败（${failedCount} 个）。可点任务卡片「重试」恢复会话，或新建会话重试`,
           });
           await deps.failSession(sessionId, "图片生成全部失败");
           log.warn("[agent.progress] 图片全部失败，会话挂起");
@@ -152,7 +261,7 @@ export function createAgentProgressProcessor(deps: AgentProgressDeps) {
           sessionId,
           role: "assistant",
           kind: "error",
-          content: `视频全部生成失败（${failedCount} 个），会话已挂起，请新建会话重试`,
+          content: `视频全部生成失败（${failedCount} 个）。可点任务卡片「重试」恢复会话，或新建会话重试`,
         });
         await deps.failSession(sessionId, "视频生成全部失败");
         log.warn("[agent.progress] 视频全部失败，会话挂起");

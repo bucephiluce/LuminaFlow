@@ -946,12 +946,46 @@ export default function AgentPanel({
         </div>
       )}
 
-      {/* delivered：成果展示 */}
+      {/* delivered：成果展示（视频 + 图片-only 交付的图片资产） */}
       {session.stage === "delivered" &&
-        videoTasks.some((t) => t.status === "succeeded") && (
+        (videoTasks.some((t) => t.status === "succeeded") ||
+          imageTasks.some((t) => t.status === "succeeded")) && (
           <div className="mt-6">
             <h3 className="mb-3 text-sm font-semibold text-muted">交付成果</h3>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {imageTasks
+                .filter((t) => t.status === "succeeded" && t.videoPath)
+                .map((t) => (
+                  <div
+                    key={t.id}
+                    className="overflow-hidden rounded-2xl border border-hairline bg-surface"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={t.videoPath!}
+                      alt={t.params.prompt ?? "图片"}
+                      className="w-full bg-black object-contain"
+                    />
+                    <div className="flex items-center justify-between px-3 py-2">
+                      <span
+                        className="truncate text-xs text-muted"
+                        title={t.params.prompt}
+                      >
+                        {t.params.prompt ?? "图片"}
+                      </span>
+                      {t.videoKey && (
+                        <button
+                          onClick={() =>
+                            downloadAsset(t.videoKey!, `${t.id}.png`)
+                          }
+                          className="shrink-0 text-xs text-accent hover:underline"
+                        >
+                          下载
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
               {videoTasks
                 .filter((t) => t.status === "succeeded" && t.videoPath)
                 .map((t) => (

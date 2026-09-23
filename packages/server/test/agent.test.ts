@@ -25,6 +25,7 @@ import {
   acquireSessionRun,
   mergeSessionContext,
   recordAgentToolCall,
+  recoverAgentSession,
   rowToAgentSession,
   type AgentMessageRecord,
   type AgentSessionInternal,
@@ -617,4 +618,17 @@ test("buildAgentContext：skill 正文超 8k 字符截断并注明", () => {
   const systemText = messages[0].content as string;
   assert.match(systemText, /技能正文过长，已截断/);
   assert.ok(systemText.length < 9000 + 1000);
+});
+
+test("recoverAgentSession：条件 UPDATE（仅 failed 才恢复）", async () => {
+  // failed → 恢复成功
+  const won = makeFakeDb(() => ({ affectedRows: 1 }));
+  assert.equal(await recoverAgentSession(won.db, 9), true);
+  assert.match(won.calls[0].sql, /SET status = 'active', error = NULL/);
+  assert.match(won.calls[0].sql, /status = 'failed'/);
+  assert.deepEqual(won.calls[0].args, [9]);
+
+  // 非 failed（active/done）→ 不恢复（并发/重复事件安全）
+  const lost = makeFakeDb(() => ({ affectedRows: 0 }));
+  assert.equal(await recoverAgentSession(lost.db, 9), false);
 });

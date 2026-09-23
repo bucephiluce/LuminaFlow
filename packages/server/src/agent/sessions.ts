@@ -393,6 +393,21 @@ export async function failAgentSession(
   );
 }
 
+/**
+ * 恢复挂起的会话：failed → active + 清 error（条件 UPDATE 防并发重复恢复）。
+ * 用于「生成全部失败挂起 → 用户重试任务成功」的恢复链路（agent.progress 判定可恢复后调用）。
+ */
+export async function recoverAgentSession(
+  db: DbPool,
+  sessionId: number
+): Promise<boolean> {
+  const [r] = await db.query(
+    "UPDATE agent_sessions SET status = 'active', error = NULL WHERE id = ? AND status = 'failed'",
+    [sessionId]
+  );
+  return (r as { affectedRows: number }).affectedRows > 0;
+}
+
 /** 交付完成：status='done' */
 export async function markSessionDone(
   db: DbPool,

@@ -76,10 +76,20 @@ export function agentRunJobOpts(sessionId: number, triggerMessageId: number): Jo
   };
 }
 
-/** agent.progress：生成任务终态推进会话 stage（条件迁移保幂等，重试安全） */
-export function agentProgressJobOpts(sessionId: number, recordId: number): JobsOptions {
+/**
+ * agent.progress：生成任务终态推进会话 stage（条件迁移保幂等，重试安全）。
+ * jobId 带结局：同一记录「失败→重试→成功」会到两个不同终态（failed/succeeded），
+ * 是两次不同事件必须各入队一次（生产实测：不含结局时重试成功事件被 jobId 去重吞掉）；
+ * 同结局的重复终态（如同一记录重复 failed）仍被去重（幂等语义保留）。
+ */
+export function agentProgressJobOpts(
+  sessionId: number,
+  recordId: number,
+  outcome: "succeeded" | "failed" | "submit_unknown"
+): JobsOptions {
   return {
-    jobId: makeJobId("aprog", sessionId, recordId),
+    // jobId 直接拼（makeJobId 的 aprog 只收两个 id，不含结局段）
+    jobId: `aprog-${sessionId}-${recordId}-${outcome}`,
     attempts: 3,
     backoff: { type: "exponential", delay: 2_000 },
     removeOnComplete: true,

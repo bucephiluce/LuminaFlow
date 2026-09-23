@@ -32,7 +32,7 @@ export interface VideoTransferDeps {
     meta?: Record<string, unknown>;
   }): Promise<void>;
   /** Agent 终态钩子（判赢后调用；main 注入投 agent.progress，无 agentSessionId 为 no-op） */
-  onTerminal?(task: GenerationTask): Promise<void>;
+  onTerminal?(task: GenerationTask, outcome: "succeeded" | "failed" | "submit_unknown"): Promise<void>;
   logger: WorkerLogger;
 }
 
@@ -73,14 +73,14 @@ export function createVideoTransferProcessor(deps: VideoTransferDeps) {
         meta: { key },
       });
       log.info({ key }, "[video.transfer] 转存成功");
-      await deps.onTerminal?.(task); // succeedTransfer 已判赢（won=true）
+      await deps.onTerminal?.(task, "succeeded"); // succeedTransfer 已判赢（won=true）
       await slot.releaseOnce();
     } catch (err) {
       const message = errMsg(err);
       if (job.attemptsMade + 1 >= VIDEO_TRANSFER_MAX_ATTEMPTS) {
         // 重试用尽：终败（旧「2s/4s 重试 3 次再判死」语义，由 BullMQ attempts 承担）
         const error = `产物转存失败：${message}`;
-        if (await deps.failTask(recordId, error)) await deps.onTerminal?.(task);
+        if (await deps.failTask(recordId, error)) await deps.onTerminal?.(task, "failed");
         await deps.recordAttempt({ recordId, kind: "video.transfer", status: "failed", error });
         log.warn({ err: message }, "[video.transfer] 转存终败");
         await slot.releaseOnce();
