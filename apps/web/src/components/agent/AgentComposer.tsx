@@ -627,14 +627,28 @@ export default function AgentComposer({
   }
 
   const anyUploading = chips.some((c) => c.status === "uploading");
-  // 发送禁用：空文本且无就绪附件（参考 UI 规范）；busy/上传中始终禁用
-  const readyCount = chips.filter((c) => c.status === "ready").length;
-  const sendDisabled = busy || anyUploading || (!text.trim() && readyCount === 0);
+  // 发送禁用：prompt（extractPromptText 提取的纯文本，药丸/胶囊不计入）trim 后为空即禁用——
+  // 只有明确的提示词文本才可发送；技能胶囊、@附件药丸、附件芯片都不算文本
+  const sendDisabled = busy || anyUploading || !text.trim();
+  /** 编辑区是否有技能胶囊（仅开场态显示；会话态技能跟随会话不显示胶囊） */
+  const hasSkillCapsule = !!skill && !hasSession;
+  // 清空禁用：编辑区无文本且无技能胶囊（附件芯片不算可清空内容，与普通模式一致）
+  const clearDisabled = !text.trim() && !hasSkillCapsule;
+
+  /** 清空编辑区全部内容（文本 + 技能胶囊 + @ 药丸），并清除技能选择（等同删除技能胶囊）；
+   *  附件芯片保留（对齐普通模式 clearPrompt：素材芯片与参数不动） */
+  function clearEditor() {
+    if (editorRef.current) editorRef.current.innerHTML = "";
+    setText("");
+    savedRangeRef.current = null;
+    onSkillChange(null); // 等同删除技能胶囊（开场态选中态清除）
+    setSkillOverride(null); // 会话态待同步覆盖项一并重置（不回显在按钮上）
+    editorRef.current?.focus();
+  }
 
   async function handleSend() {
-    // 文本为空但有附件时发占位文案（后端 content 非空约束；模型结合图片理解意图）
-    const trimmed = text.trim() || "（见附件图片）";
-    if (busy || anyUploading || (!text.trim() && readyCount === 0)) return;
+    const trimmed = text.trim();
+    if (!trimmed || busy || anyUploading) return;
     setBusy(true);
     setError("");
     const ok = await onSend({
@@ -1011,6 +1025,14 @@ export default function AgentComposer({
           @
         </button>
         <div className="ml-auto flex items-center gap-1.5">
+          {/* 清空编辑区（文本 + 技能胶囊 + @ 药丸；附件芯片保留，对齐普通模式清空按钮） */}
+          <button
+            onClick={clearEditor}
+            disabled={clearDisabled}
+            className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-surface px-3 py-1.5 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent text-xs disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            清空
+          </button>
           <button
             onClick={() => void handleSend()}
             disabled={sendDisabled}
