@@ -13,14 +13,151 @@ if (process.platform === "win32") {
   spawnSync("chcp.com", ["65001"], { stdio: "ignore" });
 }
 
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 const MAX_RESTARTS = 5;
 const STABLE_MS = 60_000;
 const PORTS = [3000, 3001, 3002];
+
+/** 仓库根绝对路径（匹配进程命令行时锚定用，防误杀其他项目进程） */
+const REPO_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  ".."
+);
+/** 命令行里可能出现的仓库路径形态（反斜杠/正斜杠，统一小写比较） */
+const ROOT_KEYS = [
+  REPO_ROOT.toLowerCase(),
+  REPO_ROOT.toLowerCase().replace(/\\/g, "/"),
+];
 
 // 同步 sleep（主线程 Atomics.wait，避免引入额外依赖）
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
+
+/** 命令行是否含本仓库路径（大小写/斜杠形态不敏感） */
+function hasRepoRoot(cmdline) {
+  const s = (cmdline || "").toLowerCase();
+  return ROOT_KEYS.some((k) => s.includes(k));
+}
+
+/**
+ * 枚举本机进程（PowerShell CIM + JSON 输出，一次调用供接管/清扫共用）。
+ * 全量枚举而非只取 node.exe：dev.mjs 的子孙链中间隔着 cmd.exe 壳
+ * （spawn shell:true 产生），爬祖先链确认归属时不能被 cmd.exe 断掉。
+ * 杀进程时才按进程名收窄（node.exe），不会误伤枚举进程自身。
+ */
+function listAllProcesses() {
+  if (process.platform !== "win32") return [];
+  const ps =
+    "Get-CimInstance Win32_Process " +
+    "| Select-Object ProcessId, ParentProcessId, Name, CommandLine | ConvertTo-Json -Compress";
+  const out = spawnSync("powershell", ["-NoProfile", "-Command", ps], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  }).stdout;
+  try {
+    const data = JSON.parse(out || "[]");
+    return Array.isArray(data) ? data : [data];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 单实例接管：发现其他「本仓库的 dev.mjs」在运行 → 整树 taskkill 后再启动，
+ * 绝不让两套栈并存（真实事故：主代理测试栈没杀干净，用户双击 .bat 起第二套，
+ * 两套互相按端口清理对方进程，web 连续崩溃 5 次全栈停摆）。
+ * dev.mjs 常以相对路径启动（node scripts/dev.mjs，命令行不含仓库路径），
+ * 此时用其后代进程佐证：后代 node 命令行含仓库路径即判定为本仓库的栈；
+ * 其他项目同名的 dev.mjs 一律不碰。
+ */
+function takeoverExistingDevStack(procs) {
+  const parentOf = new Map(procs.map((p) => [p.ProcessId, p.ParentProcessId]));
+  const isOurs = (pid) => {
+    const own = procs.find((p) => p.ProcessId === pid);
+    if (own && hasRepoRoot(own.CommandLine)) return true; // 命令行直接含仓库路径
+    // 后代 node 进程命令行含仓库路径，且祖先链能回到该 dev.mjs → 本仓库的栈
+    for (const p of procs) {
+      if (!hasRepoRoot(p.CommandLine)) continue;
+      const seen = new Set(); // 防御：pid 复用导致祖先链成环时死循环
+      let cur = p.ProcessId;
+      while (cur && !seen.has(cur)) {
+        if (cur === pid) return true;
+        seen.add(cur);
+        cur = parentOf.get(cur);
+      }
+    }
+    return false;
+  };
+  let killed = 0;
+  for (const p of procs) {
+    const cmd = p.CommandLine || "";
+    if (p.ProcessId === process.pid || !/dev\.mjs/i.test(cmd)) continue;
+    if (!isOurs(p.ProcessId)) {
+      // 无法确认归属的相对路径 dev.mjs：跳过但留痕（其他项目可能也叫 dev.mjs）
+      if (!/dev\.mjs/i.test(REPO_ROOT) && !hasRepoRoot(cmd)) {
+        console.log(`[dev] 发现疑似 dev.mjs 进程（PID ${p.ProcessId}），归属无法确认，跳过`);
+      }
+      continue;
+    }
+    console.log(`[dev] 检测到已在运行的 dev 栈（PID ${p.ProcessId}），自动接管`);
+    spawnSync("taskkill", ["/PID", String(p.ProcessId), "/T", "/F"], {
+      stdio: "ignore",
+    });
+    killed++;
+  }
+  if (killed) sleepSync(2000); // 等进程树真正退出
+}
+
+/**
+ * 孤儿栈进程清扫：老栈被 //F 强杀（无清理机会）后，api/worker 的 tsx watch、
+ * web 的 next dev 等孙子进程会残留——它们不都监听端口（worker 无端口），
+ * freePorts 按端口抓不到，必须按命令行特征抓：
+ * 命令行含本仓库绝对路径 + 栈特征（apps\api|worker|web / @luminaflow / next / tsx）。
+ * 锚定仓库绝对路径，用户的 IDE、其他项目的 next dev 不会被误伤；
+ * 自身与自身已 spawn 的子进程排除在外。
+ */
+function sweepOrphanStackProcesses(procs) {
+  const MARKERS = [
+    "apps\\api",
+    "apps/api",
+    "apps\\worker",
+    "apps/worker",
+    "apps\\web",
+    "apps/web",
+    "@luminaflow",
+    "next\\dist",
+    "next/dist",
+    "tsx\\dist",
+    "tsx/dist",
+    "src\\main.ts",
+    "src/main.ts",
+  ];
+  let killed = 0;
+  for (const p of procs) {
+    if (p.ProcessId === process.pid) continue;
+    if ((p.Name || "").toLowerCase() !== "node.exe") continue; // 只杀 node 进程
+    const cmd = (p.CommandLine || "").toLowerCase();
+    if (!hasRepoRoot(cmd)) continue;
+    if (!MARKERS.some((m) => cmd.includes(m))) continue;
+    console.log(`[dev] 清理孤儿栈进程 PID ${p.ProcessId}`);
+    spawnSync("taskkill", ["/PID", String(p.ProcessId), "/T", "/F"], {
+      stdio: "ignore",
+    });
+    killed++;
+  }
+  if (killed) {
+    console.log(`[dev] 孤儿栈进程清扫完成（${killed} 个）`);
+    sleepSync(2000); // 等进程真正退出、端口释放
+  }
+}
+
+// 启动前两道保险：先接管在跑的旧 dev 栈，再清扫强杀残留的孤儿栈进程
+const procs = listAllProcesses();
+takeoverExistingDevStack(procs);
+sweepOrphanStackProcesses(procs);
 
 // 启动前清理占用我方端口的残留进程：上次异常退出（强杀/控制台直接关）会留下
 // 孤儿 node 占着 3000/3001/3002，next dev 端口被占会静默改用 3001——那正是
