@@ -570,6 +570,9 @@ test("系统提示词分区：默认角色 + 跳步规则（用户指令优先�
   assert.match(systemText, /【工作流阶段与跳步规则】/);
   assert.match(systemText, /真实指令优先/); // 跳步规则关键句
   assert.match(systemText, /直接出视频.*直达视频计划/);
+  assert.match(systemText, /流程结束双轨制/); // 需求 1：范围限定收尾规则
+  assert.match(systemText, /只做到 XX，如需继续/); // 范围限定收尾话术要求
+  assert.match(systemText, /最长支持 30 秒/); // 需求 2：Wan3.0 单段时长能力
   assert.match(systemText, /不再追问/);
   assert.match(systemText, /【用户生成偏好】/);
   assert.match(systemText, /wan3\.0-video-prime/); // 偏好注入

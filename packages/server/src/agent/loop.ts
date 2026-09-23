@@ -13,15 +13,19 @@
 import {
   ToolMessage,
   type AIMessage,
+  type AIMessageChunk,
   type BaseMessage,
 } from "@langchain/core/messages";
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { messageContentToText } from "./llm";
 
-/** 可绑工具的 chat model 窄接口（ChatOpenAI 结构上满足；测试注入脚本化 fake） */
+/** 可绑工具的 chat model 窄接口（ChatOpenAI 结构上满足；测试注入脚本化 fake）。
+ *  stream 可选：有则用流式逐 chunk 产出文本增量（配合 onDelta 做 SSE 转发），
+ *  没有则降级为 invoke 整段（行为与旧版一致） */
 export interface ToolCallingChatModel {
   bindTools(tools: StructuredToolInterface[]): {
     invoke(messages: BaseMessage[]): Promise<AIMessage>;
+    stream?(messages: BaseMessage[]): Promise<AsyncIterable<AIMessageChunk>>;
   };
 }
 
@@ -56,6 +60,38 @@ function accumulateUsage(
 }
 
 /**
+ * 单次模型调用：有 stream 能力且给了 onDelta 就走流式（逐 chunk 累计 + 增量回调），
+ * 否则 invoke 整段。流式的 chunk 经 concat 合并后与普通 AIMessage 同构
+ * （tool_calls 在 chunk 构造时由 tool_call_chunks collapse 合并，语义与 invoke 一致）。
+ */
+async function callModel(
+  bound: {
+    invoke(messages: BaseMessage[]): Promise<AIMessage>;
+    stream?(messages: BaseMessage[]): Promise<AsyncIterable<AIMessageChunk>>;
+  },
+  messages: BaseMessage[],
+  onDelta?: (delta: string) => void
+): Promise<AIMessage> {
+  if (onDelta && typeof bound.stream === "function") {
+    const stream = await bound.stream(messages);
+    let acc: AIMessageChunk | null = null;
+    for await (const chunk of stream) {
+      // content 可能是 string 或内容块数组；文本增量原样透传给订阅方
+      const text = messageContentToText(chunk.content);
+      if (text) onDelta(text);
+      acc = acc === null ? chunk : (acc.concat(chunk) as AIMessageChunk);
+    }
+    if (!acc) {
+      // 空流（异常但容错）：降级整段调用
+      return bound.invoke(messages);
+    }
+    // 累计 chunk 与 AIMessage 结构兼容（同字段：content/tool_calls/usage_metadata）
+    return acc as unknown as AIMessage;
+  }
+  return bound.invoke(messages);
+}
+
+/**
  * 跑工具调用循环：直到模型输出纯文本（无 tool_calls）或迭代用尽。
  * 工具异常不向上抛：以 {error} JSON 回给模型让其自行纠正（与 tools.ts 的 run 包装同语义，
  * 这里兜的是 zod 入参解析失败等 tool.invoke 层级异常）。
@@ -67,6 +103,8 @@ export async function runAgentToolLoop(
     tools: StructuredToolInterface[];
     /** 最大迭代轮数（默认 8；一轮 = 一次模型调用 + 其 tool_calls 执行） */
     maxIterations?: number;
+    /** 文本增量回调（流式输出用；模型无 stream 能力时静默不生效，不影响结果） */
+    onDelta?: (delta: string) => void;
   }
 ): Promise<AgentLoopResult> {
   const bound = model.bindTools(input.tools);
@@ -76,7 +114,7 @@ export async function runAgentToolLoop(
   const maxIterations = input.maxIterations ?? 8;
 
   for (let i = 0; i < maxIterations; i++) {
-    const res = await bound.invoke(messages);
+    const res = await callModel(bound, messages, input.onDelta);
     accumulateUsage(usage, res);
     messages.push(res);
 

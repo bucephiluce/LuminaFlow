@@ -21,6 +21,7 @@ import {
 } from "@luminaflow/contracts";
 import {
   createAgentSession,
+  createRedis,
   getOwnAgentSession,
   isAssetKey,
   isOwnAssetKey,
@@ -436,6 +437,83 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           [id, user.id]
         );
         return reply.send({ ok: true as const });
+      }
+    );
+
+    /**
+     * GET /api/agent/sessions/:id/stream — Agent 回复流式输出（SSE）。
+     * worker 把 LLM 文本增量发布到 Redis 频道 agent:stream:<id>，本端点订阅转发。
+     * 仅增强通道：最终内容以 DB 落库为准（轮询兜底）；订阅失败/Redis 不可用时
+     * 返回 error 事件并关闭，前端静默降级轮询。
+     */
+    app.get(
+      "/api/agent/sessions/:id/stream",
+      {
+        schema: {
+          params: IdParamsSchema,
+          response: { "4xx": ErrorResponseSchema, "5xx": ErrorResponseSchema },
+        },
+      },
+      async (request, reply) => {
+        const user = request.currentUser!;
+        const id = Number(request.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          return reply.code(400).send({ error: "非法的会话 id" });
+        }
+        const session = await getOwnAgentSession(db, id, user.id);
+        if (!session) {
+          return reply.code(404).send({ error: "会话不存在" });
+        }
+
+        // hijack 后完全接管 raw socket（SSE 不走 Fastify 序列化）
+        reply.hijack();
+        reply.raw.writeHead(200, {
+          "content-type": "text/event-stream; charset=utf-8",
+          // no-transform：禁止 Next rewrites 代理对 SSE 做 gzip（实测代理 gzip 缓冲
+          // 会攒住小 chunk 不吐，浏览器 fetch/EventSource 读不到中间增量）
+          "cache-control": "no-store, no-transform",
+          connection: "keep-alive",
+          // 经 Next rewrites 代理时禁用缓冲（流式实时性的关键）
+          "x-accel-buffering": "no",
+        });
+        reply.raw.write("retry: 3000\n\n");
+
+        // 订阅连接必须独立（ioredis subscriber 模式下不能跑其他命令；
+        // 与登录限流共用的 redis 连接不能拿来订阅）
+        const sub = deps.createRedisSubscriber
+          ? deps.createRedisSubscriber()
+          : createRedis(deps.config);
+        const channel = `${deps.config.redis.keyPrefix}:agent:stream:${id}`;
+        const heartbeat = setInterval(() => {
+          reply.raw.write(": ping\n\n");
+        }, 15000);
+        const cleanup = () => {
+          clearInterval(heartbeat);
+          sub.removeAllListeners();
+          sub.disconnect();
+        };
+        request.raw.on("close", cleanup);
+
+        sub.subscribe(channel, (err) => {
+          if (err) {
+            request.log.warn({ err }, "[agent-stream] Redis 订阅失败，降级轮询");
+            reply.raw.write(`event: error\ndata: {"reason":"subscribe_failed"}\n\n`);
+            reply.raw.end();
+            cleanup();
+            return;
+          }
+          // 订阅就绪后再发一条注释，避免前端误判连接失败
+          reply.raw.write(": subscribed\n\n");
+        });
+        sub.on("message", (_ch: string, message: string) => {
+          reply.raw.write(`data: ${message}\n\n`);
+        });
+        sub.on("error", (err: unknown) => {
+          request.log.warn({ err }, "[agent-stream] Redis 订阅连接错误");
+          reply.raw.end();
+          cleanup();
+        });
+        return reply;
       }
     );
   };

@@ -962,6 +962,9 @@ export default function Home() {
   );
   // 当前会话落库的 skillSlug（AgentPanel 加载后回显；会话态「技能」按钮显示它）
   const [agentSessionSkill, setAgentSessionSkill] = useState<string | null>(null);
+  // 当前会话 running 状态（AgentPanel 轮询上报；会话态运行时锁定 composer）
+  const [agentRunning, setAgentRunning] = useState(false);
+
   /** 会话详情首次加载后回显：skill/prefs 以会话落库值为准（覆盖 composer 草稿态） */
   const handleAgentSessionLoaded = useCallback((s: AgentSession) => {
     setAgentSessionSkill(s.skillSlug);
@@ -1043,6 +1046,11 @@ export default function Home() {
       // 静默
     }
   }, []);
+
+  // 会话列表有变化（新建/删除/标题自动命名落库）时刷新左侧栏
+  const handleAgentSessionsChanged = useCallback(() => {
+    void refreshAgentSessions();
+  }, [refreshAgentSessions]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -1139,6 +1147,7 @@ export default function Home() {
     if (isAgent) {
       setCurrentAgentSessionId(null); // 干净的开场态（技能/偏好芯片保留在 composer 上）
       setAgentSessionSkill(null); // 清掉会话技能回显
+      setAgentRunning(false); // 回开场态同时解锁 composer
       return;
     }
     try {
@@ -1183,6 +1192,7 @@ export default function Home() {
     if (currentAgentSessionId === id) {
       setCurrentAgentSessionId(null);
       setAgentSessionSkill(null);
+      setAgentRunning(false);
     }
     await refreshAgentSessions();
   }
@@ -2048,6 +2058,7 @@ export default function Home() {
       // 历史会话）：显示开场态；只有用户主动点左侧某个 Agent 会话才加载它
       setCurrentAgentSessionId(null);
       setAgentSessionSkill(null);
+      setAgentRunning(false); // 开场态不锁输入
     } else if (next === "image") {
       setModel("gpt-image-2-vip");
       setMode("reference");
@@ -2370,6 +2381,7 @@ export default function Home() {
                 onToast={showToast}
                 onSwitchCreationType={switchCreationType}
                 hasSession={currentAgentSessionId !== null}
+                locked={currentAgentSessionId !== null && agentRunning}
                 sessionSkillSlug={agentSessionSkill}
                 onSessionSkillSynced={setAgentSessionSkill}
               />
@@ -3162,13 +3174,15 @@ export default function Home() {
           skill={agentSkill}
           onToast={showToast}
           onSessionCreated={(id) => setCurrentAgentSessionId(id)}
-          onSessionsChanged={() => void refreshAgentSessions()}
+          onSessionsChanged={handleAgentSessionsChanged}
           onNewSession={() => {
             setCurrentAgentSessionId(null);
             setAgentSessionSkill(null);
+            setAgentRunning(false);
           }}
           registerSend={registerAgentSend}
           onSessionLoaded={handleAgentSessionLoaded}
+          onRunningChange={setAgentRunning}
         />
       ) : (
       /* 生成历史（底部留白约 340px，避免被固定 composer 遮挡） */

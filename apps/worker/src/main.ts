@@ -362,6 +362,26 @@ async function main(): Promise<void> {
     // 每轮新建 chat model 实例（工厂无副作用；单次 run 内 bindTools 复用）
     runLoop: (input) => runAgentToolLoop(createAgentChatModel(config), input),
     summarize: (input) => summarizeMessages(createAgentChatModel(config), input),
+    // 流式输出：文本增量发布到 Redis 频道（API SSE 端点订阅转发给浏览器；
+    // 发布失败只记日志——流式是增强通道，DB 轮询是兜底，不能拖垮 run）
+    publishDelta: (sessionId, delta) => {
+      redis
+        .publish(
+          `${config.redis.keyPrefix}:agent:stream:${sessionId}`,
+          JSON.stringify({ d: delta })
+        )
+        .catch((err) =>
+          logger.warn({ err: errMsg(err) }, "[agent] 流式增量发布失败（忽略，轮询兜底）")
+        );
+    },
+    publishDone: (sessionId) => {
+      redis
+        .publish(
+          `${config.redis.keyPrefix}:agent:stream:${sessionId}`,
+          JSON.stringify({ done: true })
+        )
+        .catch(() => {});
+    },
     contextMaxTokens: config.agent.contextMaxTokens,
     defaultImageModel: "gpt-image-2-vip",
     defaultVideoModel: "wan3.0-video",

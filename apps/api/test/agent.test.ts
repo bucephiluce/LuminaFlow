@@ -823,3 +823,103 @@ test("POST messages 热更新：skillSlug 与落库相同 → 不写库", async 
   );
   await app.close();
 });
+
+/* ==================== GET /api/agent/sessions/:id/stream（SSE 流式输出） ==================== */
+
+/** 可编程的 fake Redis 订阅连接（对齐 ioredis subscriber 的最小接口） */
+class FakeSub {
+  channel: string | null = null;
+  handlers = new Map<string, (...args: never[]) => void>();
+  disconnected = false;
+  subscribe(ch: string, cb?: (err: Error | null) => void) {
+    this.channel = ch;
+    cb?.(null);
+  }
+  on(event: string, fn: (...args: never[]) => void) {
+    this.handlers.set(event, fn);
+  }
+  removeAllListeners() {
+    this.handlers.clear();
+  }
+  disconnect() {
+    this.disconnected = true;
+  }
+  emitMessage(msg: string) {
+    (this.handlers.get("message") as ((c: string, m: string) => void) | undefined)?.(
+      this.channel ?? "",
+      msg
+    );
+  }
+  emitError(err: Error) {
+    (this.handlers.get("error") as ((e: Error) => void) | undefined)?.(err);
+  }
+}
+
+function streamDeps(sub: FakeSub) {
+  const { db } = makeDb(defaultOnQuery());
+  return makeDeps({
+    db,
+    createRedisSubscriber: () => sub as never,
+  });
+}
+
+test("SSE stream：非本人会话 → 404", async () => {
+  const { db } = makeDb(() => []); // 归属查询返回空
+  const app = await buildApp(
+    makeDeps({ db, createRedisSubscriber: () => new FakeSub() as never })
+  );
+  const res = await app.inject({
+    method: "GET",
+    url: "/api/agent/sessions/11/stream",
+    headers: { cookie: `${SESSION_COOKIE.name}=${validSessionCookie()}` },
+  });
+  assert.equal(res.statusCode, 404);
+  assert.deepEqual(res.json(), { error: "会话不存在" });
+  await app.close();
+});
+
+test("SSE stream：订阅频道按 sessionId 隔离，消息原样转发，断开后清理", async () => {
+  const sub = new FakeSub();
+  const app = await buildApp(streamDeps(sub));
+  const p = app.inject({
+    method: "GET",
+    url: "/api/agent/sessions/11/stream",
+    headers: { cookie: `${SESSION_COOKIE.name}=${validSessionCookie()}` },
+  });
+  // 等路由完成订阅注册（inject 在连接结束前不 resolve）
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  // worker → Redis → SSE 的消息原样转发
+  sub.emitMessage(JSON.stringify({ d: "你好" }));
+  sub.emitMessage(JSON.stringify({ done: true }));
+  // 用 error 事件结束连接（真实链路里客户端主动断开；测试用它收尾）
+  sub.emitError(new Error("test-end"));
+  const res = await p;
+
+  assert.equal(res.statusCode, 200);
+  assert.match(res.headers["content-type"] ?? "", /text\/event-stream/);
+  assert.equal(sub.channel, "luminaflow:agent:stream:11"); // 频道含 keyPrefix 且按会话隔离
+  assert.ok(res.body.includes(": subscribed"));
+  assert.ok(res.body.includes(`data: {"d":"你好"}`));
+  assert.ok(res.body.includes(`data: {"done":true}`));
+  assert.equal(sub.disconnected, true); // error 后断开订阅连接
+  await app.close();
+});
+
+test("SSE stream：Redis 订阅失败 → error 事件并结束（前端降级轮询）", async () => {
+  const sub = new FakeSub();
+  sub.subscribe = (_ch: string, cb?: (err: Error | null) => void) => {
+    cb?.(new Error("redis down"));
+  };
+  const app = await buildApp(streamDeps(sub));
+  const res = await app.inject({
+    method: "GET",
+    url: "/api/agent/sessions/11/stream",
+    headers: { cookie: `${SESSION_COOKIE.name}=${validSessionCookie()}` },
+  });
+  assert.equal(res.statusCode, 200); // SSE 连接建立过（200 头已发），用事件告知失败
+  assert.ok(res.body.includes("event: error"));
+  assert.ok(res.body.includes("subscribe_failed"));
+  assert.equal(sub.disconnected, true);
+  await app.close();
+});

@@ -84,12 +84,22 @@ export interface AgentRunDeps {
   runLoop(input: {
     messages: BaseMessage[];
     tools: StructuredToolInterface[];
+    /** 文本增量回调（流式输出；模型无 stream 能力时静默不生效） */
+    onDelta?: (delta: string) => void;
   }): Promise<AgentLoopResult>;
   /** 记忆压缩（main.ts 里桥接 summarizeMessages） */
   summarize(input: {
     summary: string | null;
     messages: { role: string; content: string }[];
   }): Promise<string>;
+  /**
+   * 流式输出（可选）：模型文本增量 → 发布到 Redis 频道（main.ts 桥接 redis.publish，
+   * 频道 agent:stream:<sessionId>，API 的 SSE 端点订阅转发给浏览器）。
+   * 未注入时静默不生效（轮询整段显示兜底）。
+   */
+  publishDelta?(sessionId: number, delta: string): void;
+  /** 本轮 run 收尾（最终可见回复已落库）→ 通知订阅方流结束 */
+  publishDone?(sessionId: number): void;
   contextMaxTokens: number;
   /** 系统默认模型（会话 model_prefs 缺省时用；取自 generations 路由白名单默认值） */
   defaultImageModel: GenerationParams["model"];
@@ -259,6 +269,7 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
             content: `已交付 ${keys.length} 张图片，本次制作流程到此完成。`,
             payload: { assetKeys: keys },
           });
+          deps.publishDone?.(sessionId);
           log.info({ assets: keys.length }, "[agent.run] 只要图片，直接交付完成");
           return; // finally 放锁
         }
@@ -290,6 +301,7 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
                 kind: "error",
                 content: "会话数据不一致（缺少待确认的提案），已挂起，请新建会话重试",
               });
+              deps.publishDone?.(sessionId);
               await deps.failSession(sessionId, "确认动作缺少对应的待确认提案");
               log.warn({ action, draft: draft?.type ?? null }, "[agent.run] 确认时 draft 缺失/类型不符，会话挂起");
               return;
@@ -355,7 +367,14 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
           videoResolution: session.modelPrefs?.videoResolution ?? null,
         },
       });
-      const result0 = await deps.runLoop({ messages: llmMessages, tools });
+      const result0 = await deps.runLoop({
+        messages: llmMessages,
+        tools,
+        // 流式输出：文本增量实时发布到 Redis（API SSE 转发给浏览器；未注入 publishDelta 则静默）
+        onDelta: deps.publishDelta
+          ? (d) => deps.publishDelta!(sessionId, d)
+          : undefined,
+      });
 
       // ── 确认轮纠偏重试（说而不做的翻车模式：模型只用文字描述却没调工具） ──
       // 仅确认轮（action 非空且前置迁移成功，confirmHint 非空）启用；普通消息轮不重试。
@@ -389,7 +408,13 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
             )
           );
           log.warn({ action }, "[agent.run] 确认轮未调用期望工具，纠偏重试一次");
-          const second = await deps.runLoop({ messages: retryMessages, tools });
+          const second = await deps.runLoop({
+            messages: retryMessages,
+            tools,
+            onDelta: deps.publishDelta
+              ? (d) => deps.publishDelta!(sessionId, d)
+              : undefined,
+          });
           // 合并两次循环：toolCalls 拼接（收尾判断对合并结果做）、usage 累加
           result = {
             finalText: second.finalText,
@@ -440,6 +465,7 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
           payload: { recordIds },
           tokenUsage: usage,
         });
+        deps.publishDone?.(sessionId);
         log.info({ recordIds }, "[agent.run] 生图任务已创建");
         return;
       }
@@ -454,6 +480,7 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
           payload: { recordIds },
           tokenUsage: usage,
         });
+        deps.publishDone?.(sessionId);
         log.info({ recordIds }, "[agent.run] 视频任务已创建");
         return;
       }
@@ -475,6 +502,7 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
           payload: { type: newDraft.type, ...(newDraft.data ?? {}) },
           tokenUsage: usage,
         });
+        deps.publishDone?.(sessionId);
         log.info({ stage }, "[agent.run] 提案已生成，待用户确认");
         return;
       }
@@ -492,6 +520,7 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
           : fallback,
         tokenUsage: usage,
       });
+      deps.publishDone?.(sessionId);
     } catch (err) {
       const message = errMsg(err);
       if (job.attemptsMade + 1 >= AGENT_RUN_MAX_ATTEMPTS) {
@@ -505,6 +534,7 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
           })
           .catch(() => {});
         await deps.failSession(sessionId, "Agent 执行失败，请新建会话重试").catch(() => {});
+        deps.publishDone?.(sessionId);
         log.error({ err: message }, "[agent.run] 重试用尽，会话挂起");
         return;
       }

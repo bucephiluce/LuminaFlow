@@ -238,6 +238,7 @@ export default function AgentPanel({
   onNewSession,
   registerSend,
   onSessionLoaded,
+  onRunningChange,
 }: {
   sessionId: number | null;
   /** 当前 composer 选中的技能（开场态提示与首条消息创建会话用） */
@@ -253,6 +254,8 @@ export default function AgentPanel({
   registerSend(fn: ((input: AgentSendInput) => Promise<boolean>) | null): void;
   /** 会话详情首次加载后回传 session（page.tsx 据此回显落库的 skillSlug/modelPrefs 到 composer） */
   onSessionLoaded(session: AgentSession): void;
+  /** 会话 running 状态变化上报（composer 锁定/解锁；轮询 3s 内生效） */
+  onRunningChange(running: boolean): void;
 }) {
   const [detail, setDetail] = useState<AgentSessionDetail | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -261,10 +264,21 @@ export default function AgentPanel({
   const [confirmBusy, setConfirmBusy] = useState(false);
   // 等待 assistant 回复（刚发送完满频轮询；出现新 assistant 消息后解除）
   const [pendingReply, setPendingReply] = useState(false);
+  // 流式回复文本（EventSource 增量累积；DB 落库回复到达后清空，以 DB 为准）
+  const [streamText, setStreamText] = useState("");
+  const streamRef = useRef<EventSource | null>(null);
   const sentMaxId = useRef(0);
   const pendingSince = useRef(0); // 等回复看门狗的起始时间（防 run 崩溃无回复时永久满频轮询）
   const loadedNotifiedRef = useRef(false); // onSessionLoaded 只回传一次（重挂载重置）
+  const lastTitleRef = useRef<string | null>(null); // 上次见到的会话标题（变化才刷新列表）
+  const lastRunningRef = useRef<boolean | null>(null); // 上次上报的 running（变化才上报）
   const seq = useRef(0);
+
+  /** 关闭流式订阅（切会话/运行结束/出错都走这里；轮询兜底不受影响） */
+  const closeStream = useCallback(() => {
+    streamRef.current?.close();
+    streamRef.current = null;
+  }, []);
 
   const load = useCallback(async () => {
     if (!sessionId) return;
@@ -282,10 +296,21 @@ export default function AgentPanel({
       const next = data as AgentSessionDetail;
       setDetail(next);
       setLoadError("");
+      // running 状态变化上报（composer 锁定/解锁用；开场态不锁，仅会话态生效）
+      if (lastRunningRef.current !== next.session.running) {
+        lastRunningRef.current = next.session.running;
+        onRunningChange(next.session.running);
+      }
       // 首次加载回传 session（page.tsx 回显落库的 skillSlug/modelPrefs 到 composer）
       if (!loadedNotifiedRef.current) {
         loadedNotifiedRef.current = true;
         onSessionLoaded(next.session);
+      }
+      // 标题变化（首条消息后的自动命名落库）→ 刷新左侧会话列表（命名 bug 修复：
+      // 列表此前只在挂载时拉取，运行中命名的标题拿不到）
+      if (lastTitleRef.current !== next.session.title) {
+        lastTitleRef.current = next.session.title;
+        onSessionsChanged();
       }
       if (
         next.messages.some(
@@ -293,11 +318,12 @@ export default function AgentPanel({
         )
       ) {
         setPendingReply(false);
+        setStreamText(""); // 落库回复到达 → 清空流式缓冲（以 DB 为准）
       }
     } catch {
       // 网络异常静默，下一轮再试
     }
-  }, [sessionId, onSessionLoaded]);
+  }, [sessionId, onSessionLoaded, onRunningChange, onSessionsChanged]);
 
   // 切换会话由 page.tsx 传 key={sessionId} 重挂载（全部本地状态自然重置）；
   // 首次加载走 setTimeout（对齐 page.tsx 首屏模式，避免 effect 体内同步 setState 级联渲染）
@@ -305,6 +331,37 @@ export default function AgentPanel({
     const t = setTimeout(() => void load(), 0);
     return () => clearTimeout(t);
   }, [load]);
+
+  // 流式输出：会话 run 进行中（running 或刚发送等回复）时订阅 SSE 增量；
+  // done/error 关闭后由轮询兜底（Redis/代理任一环节不可用都静默降级，不报错）
+  useEffect(() => {
+    const active =
+      !!sessionId && (pendingReply || detail?.session.running === true);
+    if (!active) {
+      closeStream();
+      return;
+    }
+    if (streamRef.current) return; // 已连接，不重复订阅
+    const es = new EventSource(`/api/agent/sessions/${sessionId}/stream`);
+    streamRef.current = es;
+    es.onmessage = (ev) => {
+      try {
+        const data = JSON.parse(ev.data) as { d?: string; done?: boolean };
+        if (data.done) {
+          closeStream();
+          return;
+        }
+        if (typeof data.d === "string" && data.d) {
+          setStreamText((t) => t + data.d);
+        }
+      } catch {
+        // 非 JSON 心跳/注释帧，忽略
+      }
+    };
+    es.addEventListener("error", () => closeStream()); // 服务端显式 error 事件（订阅失败降级）
+    es.onerror = () => closeStream(); // 连接级错误（Redis 不可用/代理断开 → 轮询兜底）
+    return () => closeStream();
+  }, [sessionId, pendingReply, detail?.session.running, closeStream]);
 
   // 轮询：活跃（run 进行中 / 有进行中任务 / 等回复 / 挂载宽限期）每 3s；稳定后降频 8 拍（≈24s）。
   // 「思考中」不盲信 session.running（库中 running 标志可能因 worker 异常滞留为 1，
@@ -708,7 +765,18 @@ export default function AgentPanel({
             </div>
           );
         })}
-        {showThinking && (
+        {/* 流式回复气泡：增量文本实时渲染（打字光标 accent；落库回复到达后由正式消息替换） */}
+        {streamText && !hasFreshReply && (
+          <div className="flex">
+            <div className="max-w-[85%] rounded-2xl rounded-bl-md border border-hairline bg-surface px-4 py-2.5 text-sm leading-6 text-ink">
+              <p className="whitespace-pre-wrap break-words">
+                {streamText}
+                <span className="ml-0.5 inline-block h-4 w-[2px] animate-pulse bg-accent align-[-0.2em]" />
+              </p>
+            </div>
+          </div>
+        )}
+        {showThinking && !streamText && (
           <div className="flex">
             <div className="flex items-center gap-2 rounded-2xl rounded-bl-md border border-hairline bg-surface px-4 py-2.5 text-sm text-muted">
               <span className="h-4 w-4 animate-spin rounded-full border-2 border-faint border-t-accent" />

@@ -83,6 +83,7 @@ export default function AgentComposer({
   hasSession,
   sessionSkillSlug,
   onSessionSkillSynced,
+  locked,
 }: {
   skill: AgentSkill | null;
   onSkillChange(skill: AgentSkill | null): void;
@@ -99,6 +100,8 @@ export default function AgentComposer({
   sessionSkillSlug: string | null;
   /** 技能热更新成功发送后回写（page.tsx 更新 sessionSkillSlug 显示） */
   onSessionSkillSynced(slug: string | null): void;
+  /** 会话运行中锁定输入（AgentPanel 上报 running；开场态恒 false 不锁） */
+  locked: boolean;
 }) {
   // 草稿与附件从模块级快照恢复（就地切换创作类型/切页不丢）
   const snap = composerStore.snapshot;
@@ -628,8 +631,9 @@ export default function AgentComposer({
 
   const anyUploading = chips.some((c) => c.status === "uploading");
   // 发送禁用：prompt（extractPromptText 提取的纯文本，药丸/胶囊不计入）trim 后为空即禁用——
-  // 只有明确的提示词文本才可发送；技能胶囊、@附件药丸、附件芯片都不算文本
-  const sendDisabled = busy || anyUploading || !text.trim();
+  // 只有明确的提示词文本才可发送；技能胶囊、@附件药丸、附件芯片都不算文本。
+  // locked（会话 running）期间一并禁用（问题 4：运行中锁定输入）
+  const sendDisabled = locked || busy || anyUploading || !text.trim();
   /** 编辑区是否有技能胶囊（仅开场态显示；会话态技能跟随会话不显示胶囊） */
   const hasSkillCapsule = !!skill && !hasSession;
   // 清空禁用：编辑区无文本且无技能胶囊（附件芯片不算可清空内容，与普通模式一致）
@@ -756,14 +760,18 @@ export default function AgentComposer({
 
       {/* 文本输入区。编辑器是 contentEditable 非受控富文本：@ 引用药丸与技能胶囊
           都是编辑区内的真实内嵌节点（技能胶囊由 syncSkillCapsule 用 DOM API 维护在行首，
-          带 data-no-extract 不进 prompt 文本；普通 React 子节点会被非受控 DOM 覆盖故不写在 JSX 里） */}
+          带 data-no-extract 不进 prompt 文本；普通 React 子节点会被非受控 DOM 覆盖故不写在 JSX 里）。
+          locked（会话 running）时编辑器只读并给轻提示（问题 4） */}
       <div className="relative flex items-start gap-2 px-1 py-1" data-agent-ref-pop>
         <div
           ref={editorRef}
-          contentEditable
+          contentEditable={!locked}
           suppressContentEditableWarning
           data-placeholder="和 Agent 一起创作：描述你的短剧想法，@ 引用附件图片，或敲「/」选择技能"
-          className="h-[11.5rem] max-h-[11.5rem] min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words py-0.5 text-[15px] leading-6 text-ink focus:outline-none"
+          aria-readonly={locked}
+          className={`h-[11.5rem] max-h-[11.5rem] min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words py-0.5 text-[15px] leading-6 text-ink focus:outline-none ${
+            locked ? "cursor-not-allowed select-none opacity-60" : ""
+          }`}
           onInput={() => {
             // 键入 @ 后的首个 input：记录 @ 字符位置（供确认时替换）
             if (atPendingRef.current) {
@@ -953,6 +961,13 @@ export default function AgentComposer({
 
       {/* 底部工具行：创作类型切换 → 自动（偏好）→ 技能 → @ 资产库 → 最右圆形发送 */}
       <div className="mt-1 flex flex-wrap items-center gap-1.5">
+        {locked && (
+          // 运行中锁定轻提示（问题 4；解锁由轮询拿到 running=false 后自动消失）
+          <span className="inline-flex items-center gap-1.5 text-xs text-faint">
+            <span className="h-1.5 w-1.5 animate-ping rounded-full bg-accent" />
+            Agent 正在处理，完成后可继续输入
+          </span>
+        )}
         <div className="relative" data-agent-ctype-pop>
           <button
             onClick={() => setCtypePop((v) => !v)}

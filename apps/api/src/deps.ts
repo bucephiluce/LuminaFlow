@@ -34,4 +34,10 @@ export interface AppDeps {
   verifySession: (token: string) => { userId: number } | null;
   /** 按 id 取用户；不存在返回 null */
   getUserById: (userId: number) => Promise<SessionUser | null>;
+  /**
+   * Agent SSE 专用 Redis 订阅连接工厂（可选；不注入时生产端用 createRedis(config) 现场建）。
+   * 订阅连接必须独立——ioredis 进入 subscriber 模式后不能跑其他命令，
+   * 与登录限流共用的 redis 连接不能拿来订阅。测试注入 fake 避免真连。
+   */
+  createRedisSubscriber?: () => RedisClient;
 }

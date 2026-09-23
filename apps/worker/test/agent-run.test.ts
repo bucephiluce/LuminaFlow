@@ -705,3 +705,77 @@ test("finish_with_images 与 stage 不符（重复/乱序投递）：按普通�
   assert.equal(runLoopCalls, 1); // 走普通消息路径
   assert.equal(h.store.session.stage, "delivered"); // stage 不变
 });
+
+test("流式输出：publishDelta 逐增量发布到本会话频道，publishDone 在终态发出", async () => {
+  const published: { ch: number; payload: string }[] = [];
+  const h = makeHarness({
+    runLoop: async (input) => {
+      // 模拟真实链路：processor 把 deps.publishDelta 经 onDelta 传进 runLoop
+      input.onDelta?.("你好");
+      input.onDelta?.("，世界");
+      return {
+        finalText: "你好，世界",
+        toolCalls: [],
+        usage: { promptTokens: 1, completionTokens: 1 },
+        iterations: 1,
+      };
+    },
+  });
+  // 注入 main.ts 同款 publish 实现语义（频道按 sessionId 隔离）
+  h.deps.publishDelta = (sessionId, delta) => {
+    published.push({ ch: sessionId, payload: JSON.stringify({ d: delta }) });
+  };
+  h.deps.publishDone = (sessionId) => {
+    published.push({ ch: sessionId, payload: JSON.stringify({ done: true }) });
+  };
+  const { job } = fakeJob({
+    sessionId: SESSION_ID,
+    triggerMessageId: h.store.messages.at(-1)!.id,
+  });
+  await createAgentRunProcessor(h.deps)(job);
+
+  const deltas = published.filter((p) => p.ch === SESSION_ID && p.payload.includes('"d"'));
+  assert.deepEqual(
+    deltas.map((p) => JSON.parse(p.payload).d),
+    ["你好", "，世界"]
+  );
+  const dones = published.filter(
+    (p) => p.ch === SESSION_ID && JSON.parse(p.payload).done === true
+  );
+  assert.equal(dones.length, 1); // 文本终态恰好一次 done
+});
+
+test("流式输出：未注入 publishDelta 时 onDelta 为 undefined（静默降级）", async () => {
+  let gotOnDelta: unknown = "unset";
+  const h = makeHarness({
+    runLoop: async (input) => {
+      gotOnDelta = input.onDelta;
+      return defaultLoopResult;
+    },
+  });
+  // 不注入 publishDelta/publishDone（harness 默认无）
+  const { job } = fakeJob({
+    sessionId: SESSION_ID,
+    triggerMessageId: h.store.messages.at(-1)!.id,
+  });
+  await createAgentRunProcessor(h.deps)(job);
+  assert.equal(gotOnDelta, undefined);
+});
+
+test("流式输出：重试用尽挂起时也发 publishDone（订阅方及时收尾）", async () => {
+  const dones: number[] = [];
+  const h = makeHarness({
+    runLoop: async () => {
+      throw new Error("LLM 超时");
+    },
+  });
+  h.deps.publishDone = (sessionId) => {
+    dones.push(sessionId);
+  };
+  const { job } = fakeJob(
+    { sessionId: SESSION_ID, triggerMessageId: h.store.messages.at(-1)!.id },
+    2 // 第 3 次（重试用尽）
+  );
+  await createAgentRunProcessor(h.deps)(job);
+  assert.deepEqual(dones, [SESSION_ID]);
+});
