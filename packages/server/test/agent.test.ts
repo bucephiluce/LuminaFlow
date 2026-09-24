@@ -572,7 +572,13 @@ test("系统提示词分区：默认角色 + 跳步规则（用户指令优先�
   assert.match(systemText, /真实指令优先/); // 跳步规则关键句
   assert.match(systemText, /直接出视频.*直达视频计划/);
   assert.match(systemText, /流程结束双轨制/); // 需求 1：范围限定收尾规则
-  assert.match(systemText, /只做到 XX，如需继续/); // 范围限定收尾话术要求
+  assert.match(systemText, /语义表达到即可，不要套固定句式/); // 收尾只要求语义，不锁话术
+  assert.match(systemText, /多步骤依赖/); // 串联指令拆解原则
+  assert.match(systemText, /下游步骤的参考资产必须引用上游步骤的产物/); // 下游引用上游产物
+  assert.match(systemText, /禁止拿原始附件顶替/); // 新图≠原图
+  assert.match(systemText, /只能规划不能创建任务/); // 上游未完成下游不建任务
+  assert.match(systemText, /禁止无视用户的明确意图/); // 明确指令直接执行
+  assert.match(systemText, /不从固定清单里出选项/); // 提问不出预设选项
   assert.match(systemText, /上限 30 秒/); // 需求 2：Wan3.0 时长上限
   assert.match(systemText, /多个镜头\/分镜/); // 单视频内可多镜头（本轮措辞澄清）
   assert.match(systemText, /≤30 秒一律只建 1 个视频任务/); // ≤30s 不分段
