@@ -203,6 +203,14 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
           const prompt = item.prompt.trim();
           if (!prompt) throw new Error("prompt 不能为空");
           if (prompt.length > 20000) throw new Error("prompt 不能超过 20000 字符");
+          // 参考图逐个过归属校验（同 create_video_tasks / generations 路由规则）；
+          // 缺 media 会走文生图端点——改图/图生图需求必须传 referenceAssetKeys
+          const media: MediaRef[] = (item.referenceAssetKeys ?? []).map((key) => {
+            if (!isOwnAssetKey(key, userId)) {
+              throw new Error(`非法的素材 key：${key}`);
+            }
+            return { type: "reference_image" as const, key };
+          });
           // 默认值链：item 指定 > 会话 prefs（比例+清晰度档换算 imageSize）> 系统默认
           const prefsSize = imageSizeOf(
             deps.modelPrefs.imageRatio,
@@ -217,7 +225,7 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
           const params: GenerationParams = {
             mode: "reference",
             prompt,
-            media: [],
+            media,
             model: deps.modelPrefs.imageModel,
             resolution: "720P", // 图片任务占位（列复用存 imageQuality）
             ratio: "adaptive", // 图片任务占位（列复用存 imageSize）
@@ -244,12 +252,17 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
     {
       name: "create_image_tasks",
       description:
-        "批量创建图片生成任务（1-8 个）。仅在用户已确认资产提示词后调用（会产生真实计费）。返回任务 id 列表。",
+        "批量创建图片生成任务（1-8 个）。仅在用户已确认资产提示词后调用（会产生真实计费）。改图/图生图需求必须在 referenceAssetKeys 里带上参考图的 OSS key（来自附件编号映射或已有资产），否则按文生图处理。返回任务 id 列表。",
       schema: z.object({
         items: z
           .array(
             z.object({
               prompt: z.string().min(1).describe("图片生成提示词"),
+              referenceAssetKeys: z
+                .array(z.string())
+                .max(5)
+                .optional()
+                .describe("参考图片的 OSS key 列表（须属当前用户，最多 5 张；改图/图生图必传）"),
               imageSize: z
                 .string()
                 .optional()
@@ -414,13 +427,21 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
 
   const proposeAssetPromptsTool = tool(
     async ({ items }) =>
-      run("propose_asset_prompts", { items }, () =>
-        saveDraft("asset_prompts", { items })
-      ),
+      run("propose_asset_prompts", { items }, async () => {
+        // 参考资产逐个过归属校验（同 create_image_tasks 的规则，提案与执行同口径）
+        for (const item of items) {
+          for (const key of item.referenceAssetKeys ?? []) {
+            if (!isOwnAssetKey(key, userId)) {
+              throw new Error(`非法的素材 key：${key}`);
+            }
+          }
+        }
+        return saveDraft("asset_prompts", { items });
+      }),
     {
       name: "propose_asset_prompts",
       description:
-        "提交资产提示词提案（剧本确认后调用）。每个资产一条生图提示词，展示给用户确认后才可创建生图任务。",
+        "提交资产提示词提案（剧本确认后调用）。每个资产一条生图提示词，展示给用户确认后才可创建生图任务。改图/图生图资产在 referenceAssetKeys 里带上参考图 key，确认后 create_image_tasks 原样透传。",
       schema: z.object({
         items: z
           .array(
@@ -428,6 +449,11 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
               key: z.string().min(1).describe("资产编号，如 asset-1（后续选定/引用用）"),
               purpose: z.string().min(1).describe("用途说明，如「主图-角色正面」"),
               prompt: z.string().min(1).describe("图片生成提示词"),
+              referenceAssetKeys: z
+                .array(z.string())
+                .max(5)
+                .optional()
+                .describe("参考图片的 OSS key 列表（须属当前用户，最多 5 张；改图/图生图必传）"),
               imageSize: z.string().optional().describe("尺寸，如 1536x1024 或 auto"),
             })
           )

@@ -70,7 +70,7 @@ export default function LoginPage() {
             <button
               type="submit"
               disabled={loading || !username.trim() || !password}
-              className="mt-1 rounded-xl bg-ink py-2.5 text-sm font-semibold text-surface transition hover:bg-ink/85 disabled:cursor-not-allowed disabled:opacity-40"
+              className="mt-1 rounded-xl bg-accent py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-accent/90 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-accent-soft disabled:text-accent/50 disabled:shadow-none"
             >
               {loading ? "登录中…" : "登录"}
             </button>

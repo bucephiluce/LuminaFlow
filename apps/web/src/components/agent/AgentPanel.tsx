@@ -137,6 +137,29 @@ function ProposalCard({
             <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-muted">
               {it.prompt}
             </p>
+            {it.referenceAssetKeys && it.referenceAssetKeys.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {it.referenceAssetKeys.map((key) =>
+                  signMap[key] ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      key={key}
+                      src={signMap[key]}
+                      alt=""
+                      loading="lazy"
+                      className="h-12 w-12 rounded-md border border-hairline object-cover"
+                    />
+                  ) : (
+                    <span
+                      key={key}
+                      className="flex h-12 w-12 items-center justify-center rounded-md border border-hairline text-faint"
+                    >
+                      <ImageIcon width={16} height={16} />
+                    </span>
+                  )
+                )}
+              </div>
+            )}
           </div>
         ))}
       </div>

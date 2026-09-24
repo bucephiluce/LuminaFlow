@@ -10,7 +10,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AssetObject } from "@/lib/types";
 import type { AgentModelPrefs, AgentSkill } from "@/lib/agentTypes";
-import { composerStore, type ComposerChip } from "@/lib/composerStore";
+import { composerStore, draftStore, type ComposerChip } from "@/lib/composerStore";
 import { extractPromptText } from "@/lib/promptText";
 import { labelOfChips, makePill, rebuildEditor, updatePillContent } from "@/lib/promptPills";
 import { PillPreview } from "@/components/PillPreview";
@@ -84,6 +84,7 @@ export default function AgentComposer({
   sessionSkillSlug,
   onSessionSkillSynced,
   locked,
+  draftKey,
 }: {
   skill: AgentSkill | null;
   onSkillChange(skill: AgentSkill | null): void;
@@ -102,11 +103,24 @@ export default function AgentComposer({
   onSessionSkillSynced(slug: string | null): void;
   /** 会话运行中锁定输入（AgentPanel 上报 running；开场态恒 false 不锁） */
   locked: boolean;
+  /** 草稿键（a<sessionId> / a-new）：切会话/切模式时按它分存草稿，回串丢失都靠它隔离 */
+  draftKey: string;
 }) {
-  // 草稿与附件从模块级快照恢复（就地切换创作类型/切页不丢）
+  // 草稿与附件恢复：draftStore 本键存稿优先（merge effect 对当前键实时写，永远最新）；
+  // 无存稿时全局快照属于本键（首次进入）用快照，否则空白开场
   const snap = composerStore.snapshot;
-  const [text, setText] = useState(snap?.agentDraftText ?? "");
-  const [chips, setChips] = useState<AttachChip[]>(snap?.agentChips ?? []);
+  const sessionIdOfKey = draftKey === "a-new" ? null : Number(draftKey.slice(1));
+  const snapBelongs =
+    (snap?.currentAgentSessionId ?? null) === sessionIdOfKey;
+  const storedDraft = draftStore.drafts.get(draftKey);
+  const initText =
+    storedDraft?.agentDraftText ??
+    (snapBelongs ? snap?.agentDraftText : "") ??
+    "";
+  const initChips =
+    storedDraft?.agentChips ?? (snapBelongs ? snap?.agentChips : []) ?? [];
+  const [text, setText] = useState(initText);
+  const [chips, setChips] = useState<AttachChip[]>(initChips);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [mediaPop, setMediaPop] = useState(false);
@@ -155,6 +169,18 @@ export default function AgentComposer({
   const slashTypedRef = useRef(false); // 面板由键入「/」触发（关闭/选中时删掉该字符）
   // 选中技能后聚焦编辑器并把光标落到胶囊右侧（在 skill effect 插入胶囊后执行）
   const focusAfterCapsuleRef = useRef(false);
+  // 会话/模式切换（draftKey 变化）：保存旧键草稿、恢复目标键草稿（无则空白），
+  // 编辑器内容在下方 effect 重建（渲染期派生状态模式，同 prevSessionSkill；
+  // rebuild 用 state 计数触发——lint 禁止渲染期写 ref）
+  const [prevDraftKey, setPrevDraftKey] = useState(draftKey);
+  const [rebuildTick, setRebuildTick] = useState(0);
+  if (prevDraftKey !== draftKey) {
+    setPrevDraftKey(draftKey);
+    const d = draftStore.drafts.get(draftKey);
+    setText(d?.agentDraftText ?? "");
+    setChips(d?.agentChips ?? []);
+    setRebuildTick((t) => t + 1);
+  }
   // 药丸悬停大预览（与普通模式 PillPreview 一致）
   const [pillPreview, setPillPreview] = useState<{
     chip: AttachChip;
@@ -176,14 +202,17 @@ export default function AgentComposer({
     setText(extractPromptText(editor));
   }
 
-  // 草稿/附件合并写快照（仅 ready 附件入快照；Home 的聚合写会透传保留这两个字段）
+  // 草稿/附件合并写快照 + draftStore 本键（仅 ready 附件入快照；Home 的聚合写会透传保留这两个字段）。
+  // draftStore[draftKey] 随每次输入保持最新——切资产页来回、切会话/切模式回来都以它为准恢复。
   useEffect(() => {
-    composerStore.snapshot = {
+    const merged = {
       ...(composerStore.snapshot ?? {}),
       agentDraftText: text,
       agentChips: chips.filter((c) => c.status === "ready"),
     } as NonNullable<typeof composerStore.snapshot>;
-  }, [text, chips]);
+    composerStore.snapshot = merged;
+    draftStore.drafts.set(draftKey, merged);
+  }, [text, chips, draftKey]);
 
   // 卸载时中止全部在途上传
   useEffect(() => {
@@ -194,22 +223,33 @@ export default function AgentComposer({
     };
   }, []);
 
-  // 挂载时：从快照重建编辑器内容（「图N」标记重新变回药丸）；chipSeq 推到已用最大编号之后
+  // 挂载时：从草稿重建编辑器内容（「图N」标记重新变回药丸）；chipSeq 推到已用最大编号之后
   const restoredRef = useRef(false);
   useEffect(() => {
     if (restoredRef.current) return;
     restoredRef.current = true;
-    if (editorRef.current && snap?.agentDraftText) {
-      rebuildEditor(editorRef.current, snap.agentDraftText, chips);
+    if (editorRef.current && initText) {
+      rebuildEditor(editorRef.current, initText, initChips);
     }
     let max = 0;
-    for (const c of chips) {
+    for (const c of initChips) {
       const m = c.key.match(/^a(\d+)$/);
       if (m) max = Math.max(max, Number(m[1]));
     }
     chipSeq = Math.max(chipSeq, max);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // draftKey 切换后重建编辑器内容（药丸按目标草稿的 chips 还原；
+  // 技能胶囊由下方 syncSkillCapsule effect 补插——本 effect 声明在前先执行）
+  useEffect(() => {
+    if (rebuildTick === 0) return;
+    const editor = editorRef.current;
+    if (!editor) return;
+    const d = draftStore.drafts.get(draftKey);
+    rebuildEditor(editor, d?.agentDraftText ?? "", d?.agentChips ?? []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rebuildTick]);
 
   // 附件变化时同步药丸（与普通模式一致）：存在的刷新内容（上传完成等），已删除的退化为纯文本标记
   useEffect(() => {

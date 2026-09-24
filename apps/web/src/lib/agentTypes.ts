@@ -51,7 +51,13 @@ export interface ScriptProposal {
 /** 资产提示词提案 */
 export interface AssetPromptsProposal {
   type: "asset_prompts";
-  items: { key: string; purpose: string; prompt: string; imageSize?: string }[];
+  items: {
+    key: string;
+    purpose: string;
+    prompt: string;
+    referenceAssetKeys?: string[]; // 改图/图生图的参考图 OSS key
+    imageSize?: string;
+  }[];
 }
 
 /** 视频计划提案：提示词 + 参考资产 + 生成参数 */

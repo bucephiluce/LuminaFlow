@@ -130,7 +130,7 @@ const CONFIRM_FLOW: Record<
     stage: "asset_prompts_review",
     draftType: "asset_prompts",
     target: "assetPrompts",
-    hint: "用户已确认资产提示词。请按原样调用 create_image_tasks 批量创建生图任务（不要修改提示词内容）。",
+    hint: "用户已确认资产提示词。请按原样调用 create_image_tasks 批量创建生图任务（不要修改提示词内容；提案里的 referenceAssetKeys 参考图原样透传）。",
   },
   select_assets: {
     stage: "asset_select",

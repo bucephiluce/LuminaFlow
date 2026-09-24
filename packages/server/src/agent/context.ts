@@ -47,12 +47,13 @@ const WORKFLOW_RULES = [
 
 /** 附件编号映射说明（无论有无 skill 都注入） */
 const ATTACHMENT_MAP_NOTE =
-  "用户消息里「（附件图片：图N = key）」给出引用编号与 OSS key 的映射——prompt 文本中的「图N」标记与 propose_video_plan 的 referenceAssetKeys 引用均以此映射为准，不要反问用户索要 key。";
+  "用户消息里「（附件图片：图N = key）」给出引用编号与 OSS key 的映射——prompt 文本中的「图N」标记、propose_asset_prompts / create_image_tasks / propose_video_plan / create_video_tasks 的 referenceAssetKeys 引用均以此映射为准，不要反问用户索要 key。";
 
 /** 工具使用约定（含计费边界与「说而不做」禁令） */
 const TOOL_RULES = [
   "propose_script / propose_asset_prompts / propose_video_plan 产出的提案会展示给用户确认；确认前不要调用 create_image_tasks / create_video_tasks（会产生真实计费）。",
   "用户确认后：create_image_tasks / create_video_tasks 按确认内容原样调用，不要改写提示词与参数。",
+  "改图/图生图需求（用户让基于某张图修改或重绘）：propose_asset_prompts 与 create_image_tasks 都必须在 referenceAssetKeys 带上参考图 key；不传参考图就是文生图，结果不会基于原图。",
   "产出提案/计划必须调用对应 propose_* 工具——不要只用文字描述却自称已提交（否则用户看不到内容，系统会纠偏）。",
   "get_task_status 查生成进度；read_asset 读资产内容；list_skills / read_skill 列出/读取技能。",
 ].join("\n");

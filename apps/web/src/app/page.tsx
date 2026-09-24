@@ -25,8 +25,11 @@ import type { AgentPrefs } from "@/components/agent/PreferencePanel";
 import LazyVideo from "@/components/LazyVideo";
 import {
   composerStore,
+  draftStore,
+  projectDraft,
   type ChipKind,
   type ComposerChip,
+  type ComposerSnapshot,
 } from "@/lib/composerStore";
 import {
   labelOfChips,
@@ -950,6 +953,13 @@ export default function Home() {
     videoRatio: snap?.agentVideoRatio ?? null,
     videoResolution: snap?.agentVideoResolution ?? null,
   });
+  // 草稿键：普通模式按「对话+创作类型」分（视频/图片草稿独立，切模式不丢素材）；
+  // Agent 按会话分（a-new=开场态）。切走时保存、切来时恢复（见下方 draftKey effect）
+  const draftKey = isAgent
+    ? currentAgentSessionId
+      ? `a${currentAgentSessionId}`
+      : "a-new"
+    : `c${currentConvId ?? 0}-${isImage ? "image" : "video"}`;
   // AgentComposer → AgentPanel 的发送桥（Panel mount 时注册 send 方法）
   const agentSendRef = useRef<
     ((input: AgentSendInput) => Promise<boolean>) | null
@@ -1694,6 +1704,61 @@ export default function Home() {
     currentAgentSessionId,
   ]);
 
+  /** 应用一份草稿到普通模式创作区（null = 回空白默认）；编辑器 DOM 同步重建 */
+  function applyDraft(d: ComposerSnapshot | null) {
+    setMode(d?.mode ?? "reference");
+    setPrompt(d?.prompt ?? "");
+    setModel(
+      d?.model ?? (creationType === "image" ? "gpt-image-2-vip" : "wan3.0-video")
+    );
+    setResolution(d?.resolution ?? "720P");
+    setRatio(d?.ratio ?? "adaptive");
+    setDuration(d?.duration ?? 5);
+    setSmartDuration(d?.smartDuration ?? false);
+    setCount(d?.count ?? 1);
+    setAudio(d?.audio ?? true);
+    setSeed(d?.seed ?? "");
+    setPromptExtend(d?.promptExtend ?? false);
+    setWatermark(d?.watermark ?? false);
+    setImageSize(d?.imageSize ?? "1536x1024");
+    setImageQuality(d?.imageQuality ?? "high");
+    setRefChips(d?.refChips ?? []);
+    setFirstFrame(d?.firstFrame ?? null);
+    setLastFrame(d?.lastFrame ?? null);
+    const editor = editorRef.current;
+    if (editor) rebuildEditor(editor, d?.prompt ?? "", d?.refChips ?? []);
+  }
+
+  // 草稿随切换目标分存（声明在聚合快照 effect 之后，保证存的是最新内容）：
+  // 切走把当前快照存到旧键；切来恢复目标草稿——无草稿时同会话视频↔图片继承兼容投影
+  // （文本与图片类素材带过去），跨会话/会话⇄Agent 回空白默认，杜绝草稿串会话。
+  // Agent 键（a*）的 text/chips 由 AgentComposer 自己按 draftKey 存取，这里不碰。
+  const prevDraftKeyRef = useRef(draftKey);
+  useEffect(() => {
+    const prevKey = prevDraftKeyRef.current;
+    if (prevKey === draftKey) return;
+    prevDraftKeyRef.current = draftKey;
+    const snapNow = composerStore.snapshot;
+    // Agent 键（a*）不在此保存：AgentComposer 的 merge effect 已对本键实时写 draftStore，
+    // 这里若用全局快照覆盖，拿到的可能已是目标会话的草稿（子组件 effect 先跑），反而串稿
+    if (snapNow && !prevKey.startsWith("a")) {
+      draftStore.drafts.set(prevKey, { ...snapNow });
+    }
+    if (draftKey.startsWith("a")) return;
+    const entry = draftStore.drafts.get(draftKey);
+    if (entry) {
+      applyDraft(entry);
+      return;
+    }
+    const src = draftStore.drafts.get(prevKey);
+    const sameConv =
+      prevKey.startsWith("c") &&
+      src !== undefined &&
+      prevKey.split("-")[0] === draftKey.split("-")[0];
+    applyDraft(sameConv && src ? projectDraft(draftKey, src) : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftKey]);
+
   /** 把引用药丸插入编辑器；若由键入 @ 触发则替换掉该 @，光标落在药丸右侧 */
   function insertRef(label: string) {
     const editor = editorRef.current;
@@ -1766,7 +1831,9 @@ export default function Home() {
     };
     el.addEventListener("beforeinput", onBeforeInput);
     return () => el.removeEventListener("beforeinput", onBeforeInput);
-  }, [mode]);
+    // 依赖 isAgent：切到 Agent 模式普通编辑器整棵卸载、切回重新挂载是新 DOM 节点，
+    // 不重新绑定的话监听器留在已分离的旧节点上，@ 永久失灵
+  }, [mode, isAgent]);
 
   // 记录编辑器内最后选区（点击弹层失焦后恢复插入位置）
   useEffect(() => {
@@ -2044,8 +2111,8 @@ export default function Home() {
   const currentModel = modelOptions.find((m) => m.value === model) ?? modelOptions[0];
   const currentMode = MODES.find((m) => m.value === mode)!;
 
-  /** 切换创作类型：联动默认模型；图片类型素材走参考图（reference 芯片区）；
-   *  Agent 模式不动视频/图片参数（切回时原样恢复） */
+  /** 切换创作类型：普通模式视频/图片草稿按 draftKey 分存（切走保存、切来恢复/继承，
+   *  不再破坏性丢弃非图素材与首尾帧）；Agent 模式不动视频/图片参数（切回时原样恢复） */
   function switchCreationType(next: string) {
     if (next === creationType) {
       setOpenPop(null);
@@ -2053,21 +2120,11 @@ export default function Home() {
     }
     setCreationType(next);
     if (next === "agent") {
-      // 参数区在 Agent 模式整体隐藏，无需联动。
       // 切入 Agent 模式不回选快照/列表里的历史会话（否则「新对话→切 Agent」会跳到
       // 历史会话）：显示开场态；只有用户主动点左侧某个 Agent 会话才加载它
       setCurrentAgentSessionId(null);
       setAgentSessionSkill(null);
       setAgentRunning(false); // 开场态不锁输入
-    } else if (next === "image") {
-      setModel("gpt-image-2-vip");
-      setMode("reference");
-      setFirstFrame(null);
-      setLastFrame(null);
-      // 图片生成只支持参考图：丢弃其余类型素材（编辑器里的药丸会自动退化为文本标记）
-      setRefChips((list) => list.filter((c) => c.kind === "image"));
-    } else {
-      setModel("wan3.0-video");
     }
     setOpenPop(null);
   }
@@ -2375,6 +2432,7 @@ export default function Home() {
                 onSkillChange={setAgentSkill}
                 prefs={agentPrefs}
                 onPrefsChange={setAgentPrefs}
+                draftKey={draftKey}
                 onSend={(input) =>
                   agentSendRef.current?.(input) ?? Promise.resolve(false)
                 }

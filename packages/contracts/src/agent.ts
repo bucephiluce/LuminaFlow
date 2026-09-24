@@ -145,6 +145,7 @@ export const AssetPromptsProposalSchema = Type.Object({
       key: Type.String(), // 资产编号，如 asset-1（后续选定/引用用）
       purpose: Type.String(), // 用途说明，如「主图-童装整体展示」
       prompt: Type.String(),
+      referenceAssetKeys: Type.Optional(Type.Array(Type.String())), // 改图/图生图的参考图 OSS key
       imageSize: Type.Optional(Type.String()),
     })
   ),

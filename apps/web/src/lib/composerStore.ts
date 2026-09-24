@@ -56,3 +56,37 @@ export interface ComposerSnapshot {
 export const composerStore: { snapshot: ComposerSnapshot | null } = {
   snapshot: null,
 };
+
+/**
+ * 草稿按「切换目标」分存（仅内存，F5 丢失与快照一致）：
+ * - 普通模式：`c<convId>-video` / `c<convId>-image`（视频与图片分草稿——图片只留参考图，
+ *   切来切去不再丢视频/音频芯片与首尾帧；提交任务后该草稿即被清空态覆盖）
+ * - Agent 模式：`a<sessionId>` / `a-new`（开场态；text/chips 存在 AgentComposer 内部 state，
+ *   由它自己按 key 存取，page 层只负责普通模式字段）
+ * 切走时保存旧 key（page 聚合快照 / AgentComposer 各自写），切来时有草稿恢复、无草稿回默认，
+ * 不再出现「草稿串到另一个会话」。
+ */
+export const draftStore: { drafts: Map<string, ComposerSnapshot> } = {
+  drafts: new Map(),
+};
+
+/**
+ * 同会话视频↔图片切换且目标无草稿时的继承投影（创作中的文本/兼容素材带过去）：
+ * 图片目标只保留图片类芯片（参考图语义）、清首尾帧；视频目标原样继承。
+ */
+export function projectDraft(
+  targetKey: string,
+  src: ComposerSnapshot
+): ComposerSnapshot {
+  const toImage = targetKey.endsWith("-image");
+  return {
+    ...src,
+    mode: "reference",
+    model: toImage ? "gpt-image-2-vip" : "wan3.0-video",
+    refChips: toImage
+      ? src.refChips.filter((c) => c.kind === "image")
+      : src.refChips,
+    firstFrame: toImage ? null : src.firstFrame,
+    lastFrame: toImage ? null : src.lastFrame,
+  };
+}

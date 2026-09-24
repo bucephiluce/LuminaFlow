@@ -155,6 +155,36 @@ test("create_image_tasks：非法尺寸/质量容错回落默认", async () => {
   assert.equal(args[10], "high"); // 非法质量回落默认
 });
 
+test("create_image_tasks：参考图转 MediaRef 落 media（改图/图生图链路）", async () => {
+  const { db, connCalls } = makeFakeDb();
+  const tools = buildAgentTools(makeDeps({ db }));
+  const out = JSON.parse(
+    (await findTool(tools, "create_image_tasks").invoke({
+      items: [{ prompt: "基于图1重绘", referenceAssetKeys: ["assets/images/7/a.png"] }],
+    })) as string
+  );
+  assert.deepEqual(out.recordIds, [100]);
+  const args = connCalls.find((c) => c.sql.includes("INSERT INTO generation_records"))!
+    .args as unknown[];
+  assert.equal(
+    args[7],
+    JSON.stringify([{ type: "reference_image", key: "assets/images/7/a.png" }])
+  );
+});
+
+test("create_image_tasks：越权参考图被拒（error + failed 留痕，不落任务）", async () => {
+  const { db, poolCalls, connCalls } = makeFakeDb();
+  const tools = buildAgentTools(makeDeps({ db }));
+  const out = JSON.parse(
+    (await findTool(tools, "create_image_tasks").invoke({
+      items: [{ prompt: "猫", referenceAssetKeys: ["assets/images/8/other.png"] }],
+    })) as string
+  );
+  assert.match(out.error, /非法的素材 key/);
+  assert.equal(connCalls.length, 0); // 未落任何任务
+  assert.equal(lastToolCallRecord(poolCalls)[5], "failed");
+});
+
 test("create_video_tasks：越权参考资产被拒（error + failed 留痕）", async () => {
   const { db, poolCalls, connCalls } = makeFakeDb();
   const tools = buildAgentTools(makeDeps({ db }));
