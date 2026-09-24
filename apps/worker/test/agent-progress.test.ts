@@ -185,6 +185,46 @@ test("video 全失败 → 会话挂起（原因带供应商原文）", async () 
   assert.equal(markDone.calls.length, 0);
 });
 
+test("asset_select 阶段：再生任务终态写 task_status 消息（不迁移 stage，Agent 上下文可见）", async () => {
+  const { deps, appended, transitionStage } = makeDeps({
+    getSession: async () => makeSession({ stage: "asset_select" }),
+    listTasks: async () => [
+      sessionTask({ id: "5", status: "succeeded", videoPath: "assets/generated/images/7/regen.png" }),
+    ],
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 5 });
+  await createAgentProgressProcessor(deps)(job);
+
+  assert.equal(transitionStage.calls.length, 0); // 不做 stage 迁移
+  assert.equal(appended.length, 1);
+  assert.equal(appended[0].kind, "task_status");
+  assert.match(appended[0].content, /重新生成的图片已完成/);
+  assert.deepEqual(appended[0].payload, {
+    recordIds: [5],
+    assetKeys: ["assets/generated/images/7/regen.png"],
+  });
+});
+
+test("asset_select 阶段：再生失败写消息带失败原因（不迁移 stage）", async () => {
+  const { deps, appended, transitionStage } = makeDeps({
+    getSession: async () => makeSession({ stage: "asset_select" }),
+    listTasks: async () => [
+      sessionTask({
+        id: "5",
+        status: "failed",
+        videoPath: undefined,
+        error: "图片生成失败（gpt-image-2-vip）：上游负载已饱和",
+      }),
+    ],
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 5 });
+  await createAgentProgressProcessor(deps)(job);
+
+  assert.equal(transitionStage.calls.length, 0);
+  assert.match(appended.at(-1)!.content, /重新生成失败：图片生成失败（gpt-image-2-vip）：上游负载已饱和/);
+  assert.deepEqual(appended.at(-1)!.payload, { recordIds: [5] }); // 失败无 assetKeys
+});
+
 test("批次未全部终态 → 不动作（等下一个终态事件）", async () => {
   const { deps, appended, transitionStage } = makeDeps({
     listTasks: async () => [

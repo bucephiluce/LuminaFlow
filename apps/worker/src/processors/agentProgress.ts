@@ -216,7 +216,33 @@ export function createAgentProgressProcessor(deps: AgentProgressDeps) {
     }
 
     if (session.stage !== expected.generating) {
-      // 其他 stage（asset_select/delivered 等）：幂等忽略
+      // 选资产环节的再生任务（regenerate-image API 确定性直达创建）终态：
+      // 不做 stage 迁移，只写一条 task_status 消息——用户面板可见（MiniTaskCard 联动），
+      // Agent 后续轮次的上下文（消息流）也能看到再生结果，不出现「用户再生过图 Agent 不知道」的错位
+      if (session.stage === "asset_select" && isImage) {
+        const t = (await deps.listTasks(sessionId)).find(
+          (x) => Number(x.id) === recordId
+        );
+        if (!t) return;
+        await deps.appendMessage({
+          sessionId,
+          role: "assistant",
+          kind: "task_status",
+          content:
+            t.status === "succeeded"
+              ? "重新生成的图片已完成，已加入候选网格，可勾选后继续。"
+              : `重新生成失败${t.error ? `：${t.error}` : ""}。可在任务卡片重试，或调整提示词再次重新生成。`,
+          payload: {
+            recordIds: [recordId],
+            ...(t.status === "succeeded" && t.videoPath
+              ? { assetKeys: [t.videoPath] }
+              : {}),
+          },
+        });
+        log.info({ status: t.status }, "[agent.progress] 选资产环节再生任务终态，已写消息");
+        return;
+      }
+      // 其他 stage（delivered 等）：幂等忽略
       log.info({ stage: session.stage }, "[agent.progress] 非生成中阶段，忽略");
       return;
     }

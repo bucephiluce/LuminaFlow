@@ -266,6 +266,18 @@ export const AgentMessageAcceptedResponseSchema = Type.Object({
   messageId: Type.Number(),
 });
 
+/** POST /api/agent/sessions/:id/regenerate-image 请求体：选资产环节按原任务参数换提示词再生 */
+export const RegenerateImageBodySchema = Type.Object({
+  recordId: Type.Number(), // 原图片任务 id（须属本会话且终态）
+  prompt: Type.String(), // 新提示词（非空，≤20000 字符）
+});
+export type RegenerateImageBody = Static<typeof RegenerateImageBodySchema>;
+
+/** regenerate-image 响应（201：新任务已落库并派发） */
+export const RegenerateImageResponseSchema = Type.Object({
+  recordId: Type.Number(),
+});
+
 /* ---------- Skill ---------- */
 
 export const AgentSkillSchema = Type.Object({

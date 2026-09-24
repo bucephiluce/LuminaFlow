@@ -49,7 +49,10 @@ function makeDb(onQuery?: (sql: string, args: unknown[]) => unknown) {
       release: () => {},
       query: async (sql: string, args: unknown[]) => {
         connCalls.push({ sql, args });
-        if (sql.includes("INSERT INTO agent_messages")) {
+        if (
+          sql.includes("INSERT INTO agent_messages") ||
+          sql.includes("INSERT INTO generation_records")
+        ) {
           return [{ insertId: insertSeq++ }, []];
         }
         return [{}, []];
@@ -866,6 +869,163 @@ test("POST messages 热更新：skillSlug 与落库相同 → 不写库", async 
     0
   );
   await app.close();
+});
+
+/* ==================== POST /api/agent/sessions/:id/regenerate-image（选资产环节再生） ==================== */
+
+/** 图片任务假行（snake_case；ratio/resolution 列复用存 imageSize/imageQuality） */
+function imageTaskRow(over: Record<string, unknown> = {}) {
+  return {
+    id: 77,
+    conversation_id: null,
+    agent_session_id: 11,
+    user_id: TEST_USER.id,
+    creation_type: "image",
+    provider: "gptImage2",
+    provider_task_id: "gptimg2-x",
+    status: "succeeded",
+    mode: "reference",
+    prompt: "原提示词",
+    media: JSON.stringify([
+      { type: "reference_image", key: "assets/images/7/ref.png" },
+    ]),
+    model: "gpt-image-2.5-web",
+    ratio: "1024x1536",
+    resolution: "low",
+    duration: -1,
+    audio: 0,
+    prompt_extend: 0,
+    watermark: 0,
+    seed: null,
+    video_path: "assets/generated/images/7/x.png",
+    error: null,
+    created_at: new Date(0),
+    updated_at: new Date(0),
+    ...over,
+  };
+}
+
+/** onQuery：asset_select 会话 + 指定任务行 */
+function regenOnQuery(taskRow: Record<string, unknown> | null) {
+  const base = defaultOnQuery(sessionRow({ stage: "asset_select" }));
+  return (sql: string): unknown => {
+    if (sql.startsWith("SELECT * FROM generation_records WHERE id = ?")) {
+      return taskRow ? [taskRow] : [];
+    }
+    return base(sql);
+  };
+}
+
+test("regenerate-image：成功（模型/尺寸/质量/参考图沿用原任务，只换提示词）", async () => {
+  const { db, connCalls } = makeDb(regenOnQuery(imageTaskRow()));
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/regenerate-image", {
+      recordId: 77,
+      prompt: "新提示词：换成雪景",
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.json().recordId, 500); // fake conn 的 insertSeq 起始
+  const insert = connCalls.find((c) =>
+    c.sql.includes("INSERT INTO generation_records")
+  )!;
+  const a = insert.args as unknown[];
+  assert.equal(a[0], null); // conversation_id（Agent 任务恒 null）
+  assert.equal(a[1], 11); // agent_session_id（同会话）
+  assert.equal(a[3], "image");
+  assert.equal(a[4], "gptImage2");
+  assert.equal(a[6], "新提示词：换成雪景"); // 只换提示词
+  assert.equal(a[7], JSON.stringify([
+    { type: "reference_image", key: "assets/images/7/ref.png" },
+  ])); // 参考图沿用
+  assert.equal(a[8], "gpt-image-2.5-web"); // 模型沿用
+  assert.equal(a[9], "1024x1536"); // imageSize 沿用（ratio 列）
+  assert.equal(a[10], "low"); // imageQuality 沿用（resolution 列）
+  // 同事务写发件箱事件（worker 派发 image.run）
+  assert.ok(
+    connCalls.some((c) => c.sql.includes("INSERT INTO outbox_events"))
+  );
+  await app.close();
+});
+
+test("regenerate-image：非 asset_select 阶段 → 400", async () => {
+  const { db } = makeDb(defaultOnQuery(sessionRow({ stage: "image_generating" })));
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/regenerate-image", {
+      recordId: 77,
+      prompt: "x",
+    })
+  );
+  assert.equal(res.statusCode, 400);
+  assert.match(res.json().error, /仅选定资产环节/);
+  await app.close();
+});
+
+test("regenerate-image：空提示词 → 400", async () => {
+  const { db } = makeDb(regenOnQuery(imageTaskRow()));
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/regenerate-image", {
+      recordId: 77,
+      prompt: "   ",
+    })
+  );
+  assert.equal(res.statusCode, 400);
+  assert.match(res.json().error, /提示词不能为空/);
+  await app.close();
+});
+
+test("regenerate-image：任务不存在/不属本会话 → 404", async () => {
+  const { db } = makeDb(regenOnQuery(null));
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/regenerate-image", {
+      recordId: 999,
+      prompt: "x",
+    })
+  );
+  assert.equal(res.statusCode, 404);
+  // 属其他会话的任务同样 404
+  const { db: db2 } = makeDb(regenOnQuery(imageTaskRow({ agent_session_id: 99 })));
+  const app2 = await buildApp(makeDeps({ db: db2 }));
+  const res2 = await app2.inject(
+    authedPost("/api/agent/sessions/11/regenerate-image", {
+      recordId: 77,
+      prompt: "x",
+    })
+  );
+  assert.equal(res2.statusCode, 404);
+  await app.close();
+  await app2.close();
+});
+
+test("regenerate-image：进行中任务 / 视频任务 → 400", async () => {
+  const { db } = makeDb(regenOnQuery(imageTaskRow({ status: "running" })));
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/regenerate-image", {
+      recordId: 77,
+      prompt: "x",
+    })
+  );
+  assert.equal(res.statusCode, 400);
+  assert.match(res.json().error, /还在生成中/);
+  const { db: db2 } = makeDb(
+    regenOnQuery(imageTaskRow({ creation_type: "video" }))
+  );
+  const app2 = await buildApp(makeDeps({ db: db2 }));
+  const res2 = await app2.inject(
+    authedPost("/api/agent/sessions/11/regenerate-image", {
+      recordId: 77,
+      prompt: "x",
+    })
+  );
+  assert.equal(res2.statusCode, 400);
+  assert.match(res2.json().error, /只能重新生成图片任务/);
+  await app.close();
+  await app2.close();
 });
 
 /* ==================== GET /api/agent/sessions/:id/stream（SSE 流式输出） ==================== */

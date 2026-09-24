@@ -20,6 +20,9 @@ import type { AgentSendInput } from "./AgentComposer";
 import LazyVideo from "@/components/LazyVideo";
 import {
   BotIcon,
+  CloseIcon,
+  DownloadIcon,
+  ExpandIcon,
   ImageIcon,
   VideoIcon,
   WarningIcon,
@@ -329,6 +332,17 @@ export default function AgentPanel({
   const [signMap, setSignMap] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirmBusy, setConfirmBusy] = useState(false);
+  // 图片放大预览（lightbox：asset_select 网格与交付图共用）
+  const [preview, setPreview] = useState<{
+    url: string;
+    downloadKey?: string;
+    name: string;
+  } | null>(null);
+  // 选资产环节「重新生成」的内联编辑区（taskId + 预填的原提示词）
+  const [regen, setRegen] = useState<{ taskId: string; prompt: string } | null>(
+    null
+  );
+  const [regenBusy, setRegenBusy] = useState(false);
   // 等待 assistant 回复（刚发送完满频轮询；出现新 assistant 消息后解除）
   const [pendingReply, setPendingReply] = useState(false);
   // 流式回复文本（EventSource 增量累积；DB 落库回复到达后清空，以 DB 为准）
@@ -648,6 +662,35 @@ export default function AgentPanel({
     await load();
   }
 
+  /** 选资产环节「重新生成」提交：确定性直达 API（不经 LLM 轮），
+   *  模型/尺寸/质量/参考图由后端沿用原任务参数，这里只发新提示词 */
+  async function submitRegenerate() {
+    if (!regen || !sessionId || regenBusy) return;
+    const prompt = regen.prompt.trim();
+    if (!prompt) return; // 空提示词禁提交（按钮已 disable，双保险）
+    setRegenBusy(true);
+    try {
+      const res = await fetch(
+        `/api/agent/sessions/${sessionId}/regenerate-image`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ recordId: Number(regen.taskId), prompt }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onToast(data.error ?? "重新生成提交失败");
+        return;
+      }
+      onToast("已提交重新生成，新图完成后会出现在网格里");
+      setRegen(null);
+      await load();
+    } finally {
+      setRegenBusy(false);
+    }
+  }
+
   /* ==================== 渲染 ==================== */
 
   // 开场态：无会话
@@ -905,46 +948,149 @@ export default function AgentPanel({
                     const key = t.videoKey!;
                     const isSel = selected.has(key);
                     return (
-                      <button
+                      <div
                         key={t.id}
-                        onClick={() =>
-                          setSelected((prev) => {
-                            const next = new Set(prev);
-                            if (next.has(key)) next.delete(key);
-                            else next.add(key);
-                            return next;
-                          })
-                        }
-                        className={`relative aspect-square overflow-hidden rounded-xl border-2 transition ${
+                        className={`group relative aspect-square overflow-hidden rounded-xl border-2 transition ${
                           isSel
                             ? "border-accent"
                             : "border-transparent hover:border-faint"
                         }`}
                       >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={t.videoPath}
-                          alt=""
-                          loading="lazy"
-                          className="h-full w-full object-cover"
-                        />
+                        {/* 点图 = 勾选/取消（选择语义保持不变） */}
+                        <button
+                          onClick={() =>
+                            setSelected((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(key)) next.delete(key);
+                              else next.add(key);
+                              return next;
+                            })
+                          }
+                          className="h-full w-full"
+                          title={t.params.prompt}
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={t.videoPath}
+                            alt=""
+                            loading="lazy"
+                            className="h-full w-full object-cover"
+                          />
+                        </button>
                         {isSel && (
                           <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-xs text-white">
                             ✓
                           </span>
                         )}
-                      </button>
+                        {/* 放大预览（hover 出现，不触发勾选） */}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPreview({
+                              url: t.videoPath!,
+                              downloadKey: t.videoKey,
+                              name: `${t.id}.png`,
+                            });
+                          }}
+                          title="放大预览"
+                          className="absolute left-1 top-1 hidden rounded-md bg-ink/60 p-1 text-white transition hover:bg-ink/80 group-hover:block"
+                        >
+                          <ExpandIcon width={12} height={12} />
+                        </button>
+                        {/* 重新生成：展开内联编辑区（预填该图当时的提示词） */}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRegen({
+                              taskId: t.id,
+                              prompt: t.params.prompt ?? "",
+                            });
+                          }}
+                          title="调整提示词重新生成"
+                          className="absolute bottom-1 right-1 hidden rounded-md bg-ink/60 px-1.5 py-0.5 text-[10px] text-white transition hover:bg-ink/80 group-hover:block"
+                        >
+                          重新生成
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
               )}
+              {/* 重新生成内联编辑区：只改提示词，模型/尺寸/质量/参考图沿用原任务（后端保证） */}
+              {regen && (
+                <div className="mb-3 rounded-xl border border-accent/40 bg-paper p-3">
+                  <p className="mb-2 text-xs font-medium text-muted">
+                    调整提示词重新生成（模型/尺寸/质量/参考图沿用原图参数，会真实计费）
+                  </p>
+                  <textarea
+                    value={regen.prompt}
+                    onChange={(e) =>
+                      setRegen((r) =>
+                        r ? { ...r, prompt: e.target.value } : r
+                      )
+                    }
+                    rows={4}
+                    maxLength={20000}
+                    className="w-full resize-y rounded-xl border border-hairline bg-surface px-2.5 py-2 text-sm leading-6 text-ink focus:border-accent focus:outline-none"
+                  />
+                  <div className="mt-2 flex items-center justify-between">
+                    <span className="font-mono text-[11px] text-faint">
+                      {regen.prompt.length}/20000
+                    </span>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => setRegen(null)}
+                        className="rounded-full px-3 py-1.5 text-xs text-muted transition hover:bg-surface"
+                      >
+                        取消
+                      </button>
+                      <button
+                        onClick={() => void submitRegenerate()}
+                        disabled={!regen.prompt.trim() || regenBusy}
+                        className="rounded-full bg-accent px-4 py-1.5 text-xs font-medium text-white transition hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        {regenBusy ? "提交中…" : "提交重新生成"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+              {/* 未成功的图片任务（含再生任务的生成中/失败）：复用任务卡与失败原因展示 */}
+              {imageTasks.some((t) => t.status !== "succeeded") && (
+                <div className="mb-3 flex flex-col gap-2">
+                  {imageTasks
+                    .filter((t) => t.status !== "succeeded")
+                    .map((t) => (
+                      <MiniTaskCard
+                        key={t.id}
+                        task={t}
+                        onRetry={(id) => void retryTask(id)}
+                      />
+                    ))}
+                </div>
+              )}
               <button
                 onClick={() => void confirm("select_assets", [...selected])}
-                disabled={selected.size === 0 || confirmBusy || showThinking}
+                disabled={
+                  selected.size === 0 ||
+                  confirmBusy ||
+                  showThinking ||
+                  imageTasks.some(
+                    (t) => t.status === "queued" || t.status === "running"
+                  )
+                }
                 className="w-full rounded-2xl bg-ink py-3 text-sm text-surface transition hover:bg-ink/85 disabled:opacity-40"
               >
                 选定资产并继续
               </button>
+              {/* 有图片在跑时不让推进（再生任务不会被漏掉） */}
+              {imageTasks.some(
+                (t) => t.status === "queued" || t.status === "running"
+              ) && (
+                <p className="mt-1.5 text-center text-xs text-faint">
+                  有图片正在生成，全部完成后才能继续
+                </p>
+              )}
               {/* 只要图片的收尾路径（次要按钮，样式弱于主按钮）：worker 侧确定性交付，不跑 LLM */}
               <button
                 onClick={() => void confirm("finish_with_images")}
@@ -1060,6 +1206,46 @@ export default function AgentPanel({
             </div>
           </div>
         )}
+
+      {/* 图片放大预览（lightbox：大图 + 下载 + 关闭；点遮罩或 × 关闭） */}
+      {preview && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6"
+          onClick={() => setPreview(null)}
+        >
+          <div
+            className="relative flex max-h-full items-center justify-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={preview.url}
+              alt=""
+              className="max-h-[82vh] max-w-full rounded-2xl bg-black object-contain shadow-2xl"
+            />
+            <div className="absolute right-2 top-2 flex gap-1.5">
+              {preview.downloadKey && (
+                <button
+                  onClick={() =>
+                    downloadAsset(preview.downloadKey!, preview.name)
+                  }
+                  title="下载"
+                  className="rounded-full bg-surface/90 p-2 text-ink transition hover:bg-surface"
+                >
+                  <DownloadIcon width={14} height={14} />
+                </button>
+              )}
+              <button
+                onClick={() => setPreview(null)}
+                title="关闭"
+                className="rounded-full bg-surface/90 p-2 text-ink transition hover:bg-surface"
+              >
+                <CloseIcon width={14} height={14} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       </div>
     </main>
   );

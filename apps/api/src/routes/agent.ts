@@ -15,14 +15,20 @@ import {
   ErrorResponseSchema,
   OkResponseSchema,
   PostAgentMessageBodySchema,
+  RegenerateImageBodySchema,
+  RegenerateImageResponseSchema,
   type AgentConfirmBody,
   type AgentSession,
   type AgentStage,
+  type GenerationParams,
 } from "@luminaflow/contracts";
 import {
   createAgentSession,
   createRedis,
+  dispatchGenerationTx,
   getOwnAgentSession,
+  getTaskById,
+  IMAGE_PROVIDER,
   isAssetKey,
   isOwnAssetKey,
   isValidSkillSlug,
@@ -375,6 +381,88 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           },
         });
         return reply.code(201).send({ messageId });
+      }
+    );
+
+    /**
+     * POST /api/agent/sessions/:id/regenerate-image — 选资产环节「不满意重新生成」。
+     * 确定性直达（不经 LLM 轮，省 token 且行为可预期）：沿用原任务的模型/尺寸/质量/参考图，
+     * 只换提示词，在同会话创建新图片任务；worker 终态钩子投 agent.progress，
+     * asset_select 阶段的 progress 会落 task_status 消息（Agent 后续轮次上下文可见，不错位）。
+     */
+    app.post(
+      "/api/agent/sessions/:id/regenerate-image",
+      {
+        schema: {
+          params: IdParamsSchema,
+          body: RegenerateImageBodySchema,
+          response: {
+            201: RegenerateImageResponseSchema,
+            "4xx": ErrorResponseSchema,
+            "5xx": ErrorResponseSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        const user = request.currentUser!;
+        const id = Number(request.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          return reply.code(400).send({ error: "非法的会话 id" });
+        }
+        const session = await getOwnAgentSession(db, id, user.id);
+        if (!session) {
+          return reply.code(404).send({ error: "会话不存在" });
+        }
+        // 仅选资产环节开放再生（其他阶段任务的调整走对话让 Agent 处理）
+        if (session.status !== "active" || session.stage !== "asset_select") {
+          return reply
+            .code(400)
+            .send({ error: "仅选定资产环节可以重新生成图片" });
+        }
+        const prompt = request.body.prompt.trim();
+        if (!prompt) {
+          return reply.code(400).send({ error: "提示词不能为空" });
+        }
+        if (prompt.length > 20000) {
+          return reply.code(400).send({ error: "提示词不能超过 20000 字符" });
+        }
+        const recordId = Number(request.body.recordId);
+        if (!Number.isInteger(recordId) || recordId <= 0) {
+          return reply.code(400).send({ error: "非法的任务 id" });
+        }
+        const origin = await getTaskById(db, recordId);
+        if (!origin || origin.agentSessionId !== id || origin.userId !== user.id) {
+          return reply.code(404).send({ error: "任务不存在" });
+        }
+        if (origin.creationType !== "image") {
+          return reply.code(400).send({ error: "只能重新生成图片任务" });
+        }
+        // 仅终态任务可作再生底本（进行中的任务提示词未定论，避免与在途生成混淆）
+        if (
+          origin.status !== "succeeded" &&
+          origin.status !== "failed" &&
+          origin.status !== "submit_unknown"
+        ) {
+          return reply
+            .code(400)
+            .send({ error: "任务还在生成中，完成后再重新生成" });
+        }
+        // 参数沿用原任务（模型/尺寸/质量/参考图/seed），只换提示词
+        const params: GenerationParams = {
+          ...origin.params,
+          prompt,
+          media: origin.params.media.map((m) => ({ ...m })),
+        };
+        const recordIds = await dispatchGenerationTx(db, {
+          userId: user.id,
+          conversationId: null,
+          agentSessionId: id,
+          creationType: "image",
+          provider: IMAGE_PROVIDER,
+          params,
+          count: 1,
+        });
+        return reply.code(201).send({ recordId: recordIds[0] });
       }
     );
 
