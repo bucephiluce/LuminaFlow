@@ -582,6 +582,12 @@ test("系统提示词分区：默认角色 + 跳步规则（用户指令优先�
   assert.match(systemText, /16:9/);
   assert.match(systemText, /720P/);
   assert.match(systemText, /【附件编号映射】/);
+  assert.match(systemText, /【生成能力边界】/); // 生图双能力声明
+  assert.match(systemText, /文生图/);
+  assert.match(systemText, /图生图\/改图/);
+  assert.match(systemText, /当前生图只有 GPT Image 系列/); // 「5 张」写成当前限制而非永恒规则
+  assert.match(systemText, /以工具参数校验报错为准/);
+  assert.match(systemText, /暂不支持首尾帧模式/); // 视频侧能力边界（按工具实际能力）
   assert.match(systemText, /【工具使用约定】/);
   assert.match(systemText, /【当前阶段】/);
 });
@@ -617,7 +623,7 @@ test("buildAgentContext：skill 正文超 8k 字符截断并注明", () => {
   });
   const systemText = messages[0].content as string;
   assert.match(systemText, /技能正文过长，已截断/);
-  assert.ok(systemText.length < 9000 + 1000);
+  assert.ok(systemText.length < 9000 + 2000); // 截断后正文 8k + 各分区固定开销（能力边界等）
 });
 
 test("recoverAgentSession：条件 UPDATE（仅 failed 才恢复）", async () => {

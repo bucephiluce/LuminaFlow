@@ -264,6 +264,50 @@ test("GET sessions/:id：返回消息与任务，videoPath 响应层签名", asy
   await app.close();
 });
 
+test("GET /api/agent/sessions/:id：失败任务的 error（供应商原文）随 tasks 透传给前端展示", async () => {
+  const failedTaskRow = {
+    id: 9,
+    conversation_id: null,
+    agent_session_id: 11,
+    user_id: 7,
+    creation_type: "image",
+    provider: "gptImage2",
+    provider_task_id: "gptimg2-x",
+    status: "failed",
+    mode: "reference",
+    prompt: "猫",
+    media: "[]",
+    model: "gpt-image-2-vip",
+    ratio: "1024x1024",
+    resolution: "high",
+    duration: -1,
+    audio: 0,
+    prompt_extend: 0,
+    watermark: 0,
+    seed: null,
+    video_path: null,
+    error: "图片生成失败（gpt-image-2-vip）：当前分组上游负载已饱和，请稍后再试",
+    created_at: new Date(0),
+    updated_at: new Date(0),
+  };
+  const base = defaultOnQuery();
+  const { db } = makeDb((sql, _args) => {
+    if (sql.includes("FROM agent_messages")) return [];
+    if (sql.includes("FROM generation_records WHERE agent_session_id")) {
+      return [failedTaskRow];
+    }
+    return base(sql);
+  });
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(authed("/api/agent/sessions/11"));
+  assert.equal(res.statusCode, 200);
+  const body = res.json();
+  assert.equal(body.tasks.length, 1);
+  assert.equal(body.tasks[0].status, "failed");
+  assert.match(body.tasks[0].error, /上游负载已饱和/);
+  await app.close();
+});
+
 /* ==================== POST messages ==================== */
 
 test("POST messages：failed 会话 → 400", async () => {

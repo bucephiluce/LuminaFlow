@@ -17,7 +17,7 @@ import type { AgentMessageRecord, AgentSessionInternal } from "./sessions";
 /**
  * 系统提示词为结构化分区拼装（分区标题固定、顺序稳定，便于维护）：
  *   【角色与目标】→【工作流阶段与跳步规则】→【用户生成偏好】→【附件编号映射】
- *   →【工具使用约定】→【当前阶段】→（可选）【已确认的流程产物】
+ *   →【生成能力边界】→【工具使用约定】→【当前阶段】→（可选）【已确认的流程产物】
  * 坑 20：不用 LangChain 的 prompt/checkpointer 体系，这里是纯字符串拼装。
  */
 
@@ -49,11 +49,21 @@ const WORKFLOW_RULES = [
 const ATTACHMENT_MAP_NOTE =
   "用户消息里「（附件图片：图N = key）」给出引用编号与 OSS key 的映射——prompt 文本中的「图N」标记、propose_asset_prompts / create_image_tasks / propose_video_plan / create_video_tasks 的 referenceAssetKeys 引用均以此映射为准，不要反问用户索要 key。";
 
+/** 生成能力边界（文生图/图生图双能力与视频参考能力；无 skill 也注入，行为可预期） */
+const CAPABILITY_RULES = [
+  "生图有两路能力：",
+  "- 文生图：不传参考图（referenceAssetKeys 留空），纯文字描述从零创作；",
+  "- 图生图/改图：referenceAssetKeys 传入参考图 key，基于原图修改/重绘/参考创作。",
+  "选择依据（按用户语义与素材判断）：用户上传或引用了图片素材、且意图是改图/参考/基于它创作（「编辑图N」「基于图N」「参考这张图」「保持主体不变换个背景」等）→ 走图生图，referenceAssetKeys 必传对应「图N」的 key；纯文字描述从零创作 → 走文生图，不传参考图。",
+  "拿不准时看动作动词：改/换/修/保留/基于 → 图生图；画/生成/创作一张（无素材指向）→ 文生图。",
+  "当前生图只有 GPT Image 系列模型，参考图数量上限为 5 张（这是当前模型的限制，不是所有模型的永恒规则；未来接入更多模型时限制可能不同，以工具参数校验报错为准）。",
+  "视频侧（Wan3.0，当前唯一视频模型）：支持图片类参考素材（referenceAssetKeys，当前上限 10 张，仅图片 key）；Agent 工具暂不支持首尾帧模式——用户明确要求首尾帧时，说明现状并改用参考图方案或引导其到普通生成页操作。",
+].join("\n");
+
 /** 工具使用约定（含计费边界与「说而不做」禁令） */
 const TOOL_RULES = [
   "propose_script / propose_asset_prompts / propose_video_plan 产出的提案会展示给用户确认；确认前不要调用 create_image_tasks / create_video_tasks（会产生真实计费）。",
-  "用户确认后：create_image_tasks / create_video_tasks 按确认内容原样调用，不要改写提示词与参数。",
-  "改图/图生图需求（用户让基于某张图修改或重绘）：propose_asset_prompts 与 create_image_tasks 都必须在 referenceAssetKeys 带上参考图 key；不传参考图就是文生图，结果不会基于原图。",
+  "用户确认后：create_image_tasks / create_video_tasks 按确认内容原样调用，不要改写提示词与参数（提案里的 referenceAssetKeys 参考图一并原样透传）。",
   "产出提案/计划必须调用对应 propose_* 工具——不要只用文字描述却自称已提交（否则用户看不到内容，系统会纠偏）。",
   "get_task_status 查生成进度；read_asset 读资产内容；list_skills / read_skill 列出/读取技能。",
 ].join("\n");
@@ -166,7 +176,7 @@ export function buildAgentContext(
   // system 结构化分区拼装（分区标题固定、顺序稳定）：
   // 角色与目标（skill 正文确定性注入——选了技能的会话每轮上下文都带 SKILL.md 正文，
   // 不靠模型自觉调 read_skill；超长截断保护）→ 工作流与跳步规则 → 用户生成偏好
-  //（每轮注入，已确认的参数不再追问）→ 附件编号映射 → 工具约定 → 当前阶段 → 已确认产物
+  //（每轮注入，已确认的参数不再追问）→ 附件编号映射 → 生成能力边界 → 工具约定 → 当前阶段 → 已确认产物
   let roleText = skillBody?.trim() || DEFAULT_AGENT_ROLE;
   if (skillBody && roleText.length > SKILL_BODY_MAX_CHARS) {
     roleText =
@@ -181,6 +191,8 @@ ${WORKFLOW_RULES}`,
 ${prefsTextOf(session.modelPrefs)}`,
     `【附件编号映射】
 ${ATTACHMENT_MAP_NOTE}`,
+    `【生成能力边界】
+${CAPABILITY_RULES}`,
     `【工具使用约定】
 ${TOOL_RULES}`,
     `【当前阶段】

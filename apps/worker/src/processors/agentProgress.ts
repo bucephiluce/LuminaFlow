@@ -55,6 +55,22 @@ const PROGRESS_REDELIVER_MAX = 12;
 /** 终态集合（与 generation_records.status 一致） */
 const TERMINAL = new Set(["succeeded", "failed", "submit_unknown"]);
 
+/** 批次失败原因摘要（去重拼接、截断）。generation_records.error 落库时已是供应商/业务原文
+ * （上游饱和/参数非法/内容审核等，无堆栈无密钥），这里只做聚合不再加工——
+ * 坑 10 的基础设施脱敏边界不变（API catch 层仍通用文案）。 */
+function summarizeFailReasons(batch: GenerationTask[]): string {
+  const reasons = [
+    ...new Set(
+      batch
+        .filter((t) => t.status !== "succeeded" && t.error)
+        .map((t) => t.error!.trim())
+    ),
+  ];
+  if (reasons.length === 0) return "";
+  const joined = reasons.join("；");
+  return joined.length > 500 ? `${joined.slice(0, 500)}…` : joined;
+}
+
 type ProgressJobData = AgentProgressJob & { rc?: number };
 
 export function createAgentProgressProcessor(deps: AgentProgressDeps) {
@@ -216,18 +232,27 @@ export function createAgentProgressProcessor(deps: AgentProgressDeps) {
 
     const succeeded = batch.filter((t) => t.status === "succeeded");
     const failedCount = batch.length - succeeded.length;
+    const failReason = summarizeFailReasons(batch);
 
     try {
       if (isImage) {
         if (succeeded.length === 0) {
-          // 图片全失败：挂起（用户可新建会话重来；单个失败任务仍可在资产页重试）
+          // 图片全失败：挂起（用户可新建会话重来；单个失败任务仍可在资产页重试）。
+          // 挂起原因与消息都带供应商原文要点（用户可见、Agent 恢复轮可据此决策）；
+          // error 保留「生成全部失败」字样（上方 isRecoverableFail 依它判定恢复路径）
           await deps.appendMessage({
             sessionId,
             role: "assistant",
             kind: "error",
-            content: `图片全部生成失败（${failedCount} 个）。可点任务卡片「重试」恢复会话，或新建会话重试`,
+            content:
+              `图片全部生成失败（${failedCount} 个）` +
+              (failReason ? `：${failReason}` : "") +
+              "。可点任务卡片「重试」恢复会话，或新建会话重试",
           });
-          await deps.failSession(sessionId, "图片生成全部失败");
+          await deps.failSession(
+            sessionId,
+            `图片生成全部失败${failReason ? `：${failReason}` : ""}`
+          );
           log.warn("[agent.progress] 图片全部失败，会话挂起");
           return;
         }
@@ -244,7 +269,9 @@ export function createAgentProgressProcessor(deps: AgentProgressDeps) {
           kind: "task_status",
           content:
             `图片生成完成：成功 ${succeeded.length} 项` +
-            (failedCount > 0 ? `，失败 ${failedCount} 项（可在任务卡片重试）` : "") +
+            (failedCount > 0
+              ? `，失败 ${failedCount} 项${failReason ? `（${failReason}）` : ""}，可在任务卡片重试`
+              : "") +
             "。请选定用于视频生成的资产；如果只需要这批图片，点下方「只要图片，到此交付」即可。",
           payload: {
             assetKeys,
@@ -261,9 +288,15 @@ export function createAgentProgressProcessor(deps: AgentProgressDeps) {
           sessionId,
           role: "assistant",
           kind: "error",
-          content: `视频全部生成失败（${failedCount} 个）。可点任务卡片「重试」恢复会话，或新建会话重试`,
+          content:
+            `视频全部生成失败（${failedCount} 个）` +
+            (failReason ? `：${failReason}` : "") +
+            "。可点任务卡片「重试」恢复会话，或新建会话重试",
         });
-        await deps.failSession(sessionId, "视频生成全部失败");
+        await deps.failSession(
+          sessionId,
+          `视频生成全部失败${failReason ? `：${failReason}` : ""}`
+        );
         log.warn("[agent.progress] 视频全部失败，会话挂起");
         return;
       }
@@ -280,7 +313,9 @@ export function createAgentProgressProcessor(deps: AgentProgressDeps) {
         kind: "task_status",
         content:
           `视频生成完成，交付 ${succeeded.length} 个视频` +
-          (failedCount > 0 ? `（${failedCount} 个失败，可在任务卡片重试）` : "") +
+          (failedCount > 0
+            ? `（${failedCount} 个失败${failReason ? `：${failReason}` : ""}，可在任务卡片重试）`
+            : "") +
           "。本次短剧制作流程已完成。",
         payload: { videoKeys },
       });

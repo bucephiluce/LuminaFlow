@@ -270,6 +270,22 @@ function MiniTaskCard({
             </button>
           )}
         </span>
+        {/* 失败原因：任务 error 是供应商/业务原文（上游饱和/审核/参数等），对用户决策有用 */}
+        {(task.status === "failed" || task.status === "submit_unknown") &&
+          task.error && (
+            <span
+              className="mt-0.5 block text-xs leading-4 text-danger"
+              title={task.error}
+              style={{
+                display: "-webkit-box",
+                WebkitLineClamp: 2,
+                WebkitBoxOrient: "vertical",
+                overflow: "hidden",
+              }}
+            >
+              {task.error}
+            </span>
+          )}
       </span>
       {isImage ? (
         <ImageIcon width={14} height={14} className="shrink-0 text-faint" />

@@ -30,6 +30,14 @@ export const MOCK_VIDEO_DATA_URL = `data:video/mp4;base64,${MOCK_MP4_BASE64}`;
 export const MOCK_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
+/**
+ * 指定失败触发标记（仅验收用）：prompt 含 `[mock-fail]` 或 `[mock-fail:具体原因]` 时，
+ * poll 判死并把该原因作为供应商错误原文返回（验证失败原因全链路展示）。
+ * 视频 mock 为此引入进程内 Map（破坏无状态设计仅限失败注入场景：重启丢失即退化为成功）。
+ */
+const FAIL_MARK = /\[mock-fail(?::([^\]]+))?\]/;
+const DEFAULT_FAIL_REASON = "mock 指定失败";
+
 /** 从 taskId 解析提交时间戳；非法 taskId 返回 null */
 function parseSubmittedAt(taskId: string, prefix: string): number | null {
   const m = new RegExp(`^${prefix}-(\\d+)-[0-9a-f]+$`).exec(taskId);
@@ -37,14 +45,18 @@ function parseSubmittedAt(taskId: string, prefix: string): number | null {
 }
 
 export function createMockVideoProvider(): GenerationProvider {
+  // 指定失败注入（taskId → 原因；见 FAIL_MARK 注释）
+  const failures = new Map<string, string>();
+
   return {
     name: "wan30", // 与真实实现同名，registry 整体替换
     label: "Mock 视频（验收用）",
 
-    async submit(_input: SubmitInput): Promise<SubmitResult> {
-      return {
-        taskId: `mock-v-${Date.now()}-${randomBytes(6).toString("hex")}`,
-      };
+    async submit(input: SubmitInput): Promise<SubmitResult> {
+      const taskId = `mock-v-${Date.now()}-${randomBytes(6).toString("hex")}`;
+      const fail = FAIL_MARK.exec(input.prompt ?? "");
+      if (fail) failures.set(taskId, fail[1] ?? DEFAULT_FAIL_REASON);
+      return { taskId };
     },
 
     async poll(taskId: string): Promise<PollResult> {
@@ -53,6 +65,11 @@ export function createMockVideoProvider(): GenerationProvider {
         return { status: "failed", error: `非法的 mock taskId：${taskId}` };
       }
       if (Date.now() - at < VIDEO_RUNNING_MS) return { status: "running" };
+      const failReason = failures.get(taskId);
+      if (failReason) {
+        failures.delete(taskId); // 结局只取一次
+        return { status: "failed", error: failReason, errorKind: "http" };
+      }
       return { status: "succeeded", videoUrl: MOCK_VIDEO_DATA_URL };
     },
   };
@@ -61,6 +78,8 @@ export function createMockVideoProvider(): GenerationProvider {
 export function createMockImageProvider(): GenerationProvider {
   // submit 时注入的 onImageReady 回调（进程内；重启丢失后 poll 退化返回 imageBase64）
   const callbacks = new Map<string, (b64: string) => Promise<string>>();
+  // 指定失败注入（taskId → 原因；见 FAIL_MARK 注释）
+  const failures = new Map<string, string>();
 
   return {
     name: "gptImage2", // 与真实实现同名，registry 整体替换
@@ -69,6 +88,8 @@ export function createMockImageProvider(): GenerationProvider {
     async submit(input: SubmitInput): Promise<SubmitResult> {
       const taskId = `mock-i-${Date.now()}-${randomBytes(6).toString("hex")}`;
       if (input.onImageReady) callbacks.set(taskId, input.onImageReady);
+      const fail = FAIL_MARK.exec(input.prompt ?? "");
+      if (fail) failures.set(taskId, fail[1] ?? DEFAULT_FAIL_REASON);
       return { taskId };
     },
 
@@ -78,6 +99,12 @@ export function createMockImageProvider(): GenerationProvider {
         return { status: "failed", error: `非法的 mock taskId：${taskId}` };
       }
       if (Date.now() - at < IMAGE_RUNNING_MS) return { status: "running" };
+      const failReason = failures.get(taskId);
+      if (failReason) {
+        failures.delete(taskId); // 结局只取一次
+        callbacks.delete(taskId);
+        return { status: "failed", error: failReason, errorKind: "http" };
+      }
       const onImageReady = callbacks.get(taskId);
       callbacks.delete(taskId); // 结局只取一次
       if (onImageReady) {
@@ -96,6 +123,7 @@ export function createMockImageProvider(): GenerationProvider {
 
     cancel(taskId: string): void {
       callbacks.delete(taskId);
+      failures.delete(taskId);
     },
   };
 }

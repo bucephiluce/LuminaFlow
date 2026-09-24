@@ -252,7 +252,7 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
     {
       name: "create_image_tasks",
       description:
-        "批量创建图片生成任务（1-8 个）。仅在用户已确认资产提示词后调用（会产生真实计费）。改图/图生图需求必须在 referenceAssetKeys 里带上参考图的 OSS key（来自附件编号映射或已有资产），否则按文生图处理。返回任务 id 列表。",
+        "批量创建图片生成任务（1-8 个）。仅在用户已确认资产提示词后调用（会产生真实计费）。两路能力：文生图（不传 referenceAssetKeys，纯文字从零创作）与图生图/改图（referenceAssetKeys 传参考图 OSS key，来自附件编号映射或已有资产，当前模型上限 5 张；超限等参数问题以校验报错为准）。返回任务 id 列表。",
       schema: z.object({
         items: z
           .array(

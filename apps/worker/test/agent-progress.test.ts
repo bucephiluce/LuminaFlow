@@ -91,11 +91,29 @@ test("image 部分成功 → asset_select + task_status 消息（assetKeys/faile
   });
 });
 
-test("image 全失败 → 会话挂起 + error 消息", async () => {
+test("image 部分失败 → task_status 消息带失败任务的供应商错误原文", async () => {
+  const { deps, appended } = makeDeps({
+    listTasks: async () => [
+      sessionTask({ id: "1", status: "succeeded", videoPath: "assets/generated/images/7/a.png" }),
+      sessionTask({
+        id: "2",
+        status: "failed",
+        videoPath: undefined,
+        error: "图片生成失败（gpt-image-2-vip）：当前分组上游负载已饱和，请稍后再试",
+      }),
+    ],
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 2 });
+  await createAgentProgressProcessor(deps)(job);
+
+  assert.match(appended[0].content, /失败 1 项（图片生成失败（gpt-image-2-vip）：当前分组上游负载已饱和/);
+});
+
+test("image 全失败 → 会话挂起 + error 消息（含供应商失败原文；挂起原因保留「生成全部失败」字样供恢复判定）", async () => {
   const { deps, appended, transitionStage, failSession } = makeDeps({
     listTasks: async () => [
-      sessionTask({ id: "1", status: "failed" }),
-      sessionTask({ id: "2", status: "submit_unknown" }),
+      sessionTask({ id: "1", status: "failed", error: "图片生成失败（gpt-image-2-vip）：上游负载已饱和" }),
+      sessionTask({ id: "2", status: "submit_unknown", error: "提交结果未知：fetch failed" }),
     ],
   });
   const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 2 });
@@ -103,8 +121,22 @@ test("image 全失败 → 会话挂起 + error 消息", async () => {
 
   assert.equal(transitionStage.calls.length, 0); // 不做 stage 迁移
   assert.equal(failSession.calls.length, 1);
+  const [, reason] = failSession.calls[0];
+  assert.match(reason, /图片生成全部失败：/); // 恢复路径靠「生成全部失败」子串判定，须保留
+  assert.match(reason, /上游负载已饱和/); // 供应商原文透传
+  assert.match(reason, /提交结果未知：fetch failed/); // 多种失败原因去重拼接
   assert.equal(appended.at(-1)!.kind, "error");
   assert.match(appended.at(-1)!.content, /全部生成失败/);
+  assert.match(appended.at(-1)!.content, /上游负载已饱和/); // 用户可见消息同样带原因
+});
+
+test("image 全失败且任务无 error → 挂起原因不含多余后缀", async () => {
+  const { deps, failSession } = makeDeps({
+    listTasks: async () => [sessionTask({ id: "1", status: "failed" })],
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 1 });
+  await createAgentProgressProcessor(deps)(job);
+  assert.equal(failSession.calls[0][1], "图片生成全部失败");
 });
 
 test("video 有成功 → delivered + markDone + 交付消息（videoKeys）", async () => {
@@ -131,17 +163,25 @@ test("video 有成功 → delivered + markDone + 交付消息（videoKeys）", a
   });
 });
 
-test("video 全失败 → 会话挂起", async () => {
-  const { deps, failSession, markDone } = makeDeps({
+test("video 全失败 → 会话挂起（原因带供应商原文）", async () => {
+  const { deps, failSession, markDone, appended } = makeDeps({
     getSession: async () => makeSession({ stage: "video_generating" }),
     getRecord: async () => ({ creationType: "video" }),
     listTasks: async () => [
-      sessionTask({ id: "1", creationType: "video", status: "failed" }),
+      sessionTask({
+        id: "1",
+        creationType: "video",
+        status: "failed",
+        error: "提交失败：InvalidParameter: ratio 不支持 21:9",
+      }),
     ],
   });
   const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 1 });
   await createAgentProgressProcessor(deps)(job);
   assert.equal(failSession.calls.length, 1);
+  assert.match(failSession.calls[0][1], /视频生成全部失败：/);
+  assert.match(failSession.calls[0][1], /InvalidParameter/);
+  assert.match(appended.at(-1)!.content, /InvalidParameter/);
   assert.equal(markDone.calls.length, 0);
 });
 

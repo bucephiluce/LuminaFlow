@@ -87,3 +87,30 @@ test("mock image：未注入 onImageReady 时返回 imageBase64 兜底", async (
   assert.ok(r.imageBase64);
   assert.equal(Buffer.from(r.imageBase64!, "base64").subarray(1, 4).toString(), "PNG");
 });
+
+test("mock image：prompt 带 [mock-fail:原因] → poll 判死并透传该原因", async () => {
+  const p = createMockImageProvider();
+  const { taskId } = await p.submit({
+    ...BASE_INPUT,
+    prompt: "一只猫 [mock-fail:当前分组上游负载已饱和，请稍后再试]",
+  });
+  assert.deepEqual(await p.poll(taskId), { status: "running" });
+  // 用篡改时间戳的旧 id 不行（失败注入在进程内 Map），直接等 2s+
+  await new Promise((r) => setTimeout(r, 2_100));
+  const r = await p.poll(taskId);
+  assert.equal(r.status, "failed");
+  assert.equal(r.error, "当前分组上游负载已饱和，请稍后再试");
+  assert.equal(r.errorKind, "http");
+  // 结局只取一次：再次 poll 走成功兜底（Map 已删）
+  const r2 = await p.poll(taskId);
+  assert.equal(r2.status, "succeeded");
+});
+
+test("mock video：prompt 带 [mock-fail]（无原因）→ 判死带默认原因", async () => {
+  const p = createMockVideoProvider();
+  const { taskId } = await p.submit({ ...BASE_INPUT, prompt: "猫 [mock-fail]" });
+  await new Promise((r) => setTimeout(r, 5_100));
+  const r = await p.poll(taskId);
+  assert.equal(r.status, "failed");
+  assert.equal(r.error, "mock 指定失败");
+});
