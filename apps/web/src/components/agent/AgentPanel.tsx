@@ -338,10 +338,12 @@ export default function AgentPanel({
     downloadKey?: string;
     name: string;
   } | null>(null);
-  // 选资产环节「重新生成」的内联编辑区（taskId + 预填的原提示词）
-  const [regen, setRegen] = useState<{ taskId: string; prompt: string } | null>(
-    null
-  );
+  // 选资产环节「重新生成」的内联编辑区（taskId + 预填的原提示词 + 任务类型决定端点）
+  const [regen, setRegen] = useState<{
+    taskId: string;
+    prompt: string;
+    kind: "image" | "video";
+  } | null>(null);
   const [regenBusy, setRegenBusy] = useState(false);
   // 等待 assistant 回复（刚发送完满频轮询；出现新 assistant 消息后解除）
   const [pendingReply, setPendingReply] = useState(false);
@@ -662,8 +664,8 @@ export default function AgentPanel({
     await load();
   }
 
-  /** 选资产环节「重新生成」提交：确定性直达 API（不经 LLM 轮），
-   *  模型/尺寸/质量/参考图由后端沿用原任务参数，这里只发新提示词 */
+  /** 「重新生成」提交（图片=选资产环节 / 视频=交付成果区）：确定性直达 API（不经 LLM 轮），
+   *  模型/尺寸（时长/比例/清晰度）/质量/参考图由后端沿用原任务参数，这里只发新提示词 */
   async function submitRegenerate() {
     if (!regen || !sessionId || regenBusy) return;
     const prompt = regen.prompt.trim();
@@ -671,7 +673,7 @@ export default function AgentPanel({
     setRegenBusy(true);
     try {
       const res = await fetch(
-        `/api/agent/sessions/${sessionId}/regenerate-image`,
+        `/api/agent/sessions/${sessionId}/regenerate-${regen.kind}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -683,7 +685,11 @@ export default function AgentPanel({
         onToast(data.error ?? "重新生成提交失败");
         return;
       }
-      onToast("已提交重新生成，新图完成后会出现在网格里");
+      onToast(
+        regen.kind === "image"
+          ? "已提交重新生成，新图完成后会出现在网格里"
+          : "已提交重新生成，新视频完成后会更新交付成果"
+      );
       setRegen(null);
       await load();
     } finally {
@@ -692,6 +698,49 @@ export default function AgentPanel({
   }
 
   /* ==================== 渲染 ==================== */
+
+  /** 「重新生成」内联编辑区（图片/视频共用）：只改提示词，其余参数由后端沿用原任务 */
+  function renderRegenEditor() {
+    if (!regen) return null;
+    return (
+      <div className="mb-3 rounded-xl border border-accent/40 bg-paper p-3">
+        <p className="mb-2 text-xs font-medium text-muted">
+          {regen.kind === "image"
+            ? "调整提示词重新生成（模型/尺寸/质量/参考图沿用原图参数，会真实计费）"
+            : "调整提示词重新生成（模型/时长/比例/清晰度/参考图沿用原视频参数，会真实计费）"}
+        </p>
+        <textarea
+          value={regen.prompt}
+          onChange={(e) =>
+            setRegen((r) => (r ? { ...r, prompt: e.target.value } : r))
+          }
+          rows={4}
+          maxLength={20000}
+          className="w-full resize-y rounded-xl border border-hairline bg-surface px-2.5 py-2 text-sm leading-6 text-ink focus:border-accent focus:outline-none"
+        />
+        <div className="mt-2 flex items-center justify-between">
+          <span className="font-mono text-[11px] text-faint">
+            {regen.prompt.length}/20000
+          </span>
+          <div className="flex gap-2">
+            <button
+              onClick={() => setRegen(null)}
+              className="rounded-full px-3 py-1.5 text-xs text-muted transition hover:bg-surface"
+            >
+              取消
+            </button>
+            <button
+              onClick={() => void submitRegenerate()}
+              disabled={!regen.prompt.trim() || regenBusy}
+              className="rounded-full bg-accent px-4 py-1.5 text-xs font-medium text-white transition hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {regenBusy ? "提交中…" : "提交重新生成"}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // 开场态：无会话
   if (!sessionId) {
@@ -1004,6 +1053,7 @@ export default function AgentPanel({
                             setRegen({
                               taskId: t.id,
                               prompt: t.params.prompt ?? "",
+                              kind: "image",
                             });
                           }}
                           title="调整提示词重新生成"
@@ -1016,45 +1066,8 @@ export default function AgentPanel({
                   })}
                 </div>
               )}
-              {/* 重新生成内联编辑区：只改提示词，模型/尺寸/质量/参考图沿用原任务（后端保证） */}
-              {regen && (
-                <div className="mb-3 rounded-xl border border-accent/40 bg-paper p-3">
-                  <p className="mb-2 text-xs font-medium text-muted">
-                    调整提示词重新生成（模型/尺寸/质量/参考图沿用原图参数，会真实计费）
-                  </p>
-                  <textarea
-                    value={regen.prompt}
-                    onChange={(e) =>
-                      setRegen((r) =>
-                        r ? { ...r, prompt: e.target.value } : r
-                      )
-                    }
-                    rows={4}
-                    maxLength={20000}
-                    className="w-full resize-y rounded-xl border border-hairline bg-surface px-2.5 py-2 text-sm leading-6 text-ink focus:border-accent focus:outline-none"
-                  />
-                  <div className="mt-2 flex items-center justify-between">
-                    <span className="font-mono text-[11px] text-faint">
-                      {regen.prompt.length}/20000
-                    </span>
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => setRegen(null)}
-                        className="rounded-full px-3 py-1.5 text-xs text-muted transition hover:bg-surface"
-                      >
-                        取消
-                      </button>
-                      <button
-                        onClick={() => void submitRegenerate()}
-                        disabled={!regen.prompt.trim() || regenBusy}
-                        className="rounded-full bg-accent px-4 py-1.5 text-xs font-medium text-white transition hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        {regenBusy ? "提交中…" : "提交重新生成"}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
+              {/* 重新生成内联编辑区（图片/视频共享渲染） */}
+              {renderRegenEditor()}
               {/* 未成功的图片任务（含再生任务的生成中/失败）：复用任务卡与失败原因展示 */}
               {imageTasks.some((t) => t.status !== "succeeded") && (
                 <div className="mb-3 flex flex-col gap-2">
@@ -1190,20 +1203,37 @@ export default function AgentPanel({
                       >
                         {t.params.prompt ?? "视频"}
                       </span>
-                      {t.videoKey && (
+                      <span className="flex shrink-0 items-center gap-3">
+                        {/* 重新生成：预填该视频当时的提示词，提交后会话回到视频生成中 */}
                         <button
                           onClick={() =>
-                            downloadAsset(t.videoKey!, `${t.id}.mp4`)
+                            setRegen({
+                              taskId: t.id,
+                              prompt: t.params.prompt ?? "",
+                              kind: "video",
+                            })
                           }
-                          className="shrink-0 text-xs text-accent hover:underline"
+                          className="text-xs text-accent hover:underline"
                         >
-                          下载
+                          重新生成
                         </button>
-                      )}
+                        {t.videoKey && (
+                          <button
+                            onClick={() =>
+                              downloadAsset(t.videoKey!, `${t.id}.mp4`)
+                            }
+                            className="text-xs text-accent hover:underline"
+                          >
+                            下载
+                          </button>
+                        )}
+                      </span>
                     </div>
                   </div>
                 ))}
             </div>
+            {/* 视频重新生成的内联编辑区（与图片共享渲染） */}
+            <div className="mt-3">{renderRegenEditor()}</div>
           </div>
         )}
 

@@ -333,6 +333,9 @@ export function createAgentProgressProcessor(deps: AgentProgressDeps) {
       }
       const videoKeys = succeeded.map((t) => t.videoPath).filter(Boolean) as string[];
       await deps.markDone(sessionId);
+      const failedIds = batch
+        .filter((t) => t.status !== "succeeded")
+        .map((t) => Number(t.id));
       await deps.appendMessage({
         sessionId,
         role: "assistant",
@@ -343,7 +346,8 @@ export function createAgentProgressProcessor(deps: AgentProgressDeps) {
             ? `（${failedCount} 个失败${failReason ? `：${failReason}` : ""}，可在任务卡片重试）`
             : "") +
           "。本次短剧制作流程已完成。",
-        payload: { videoKeys },
+        // recordIds 联动失败任务的 MiniTaskCard（含原因与重试入口）；videoKeys 供交付区展示
+        payload: { videoKeys, ...(failedIds.length > 0 ? { recordIds: failedIds, failedIds } : {}) },
       });
       log.info({ succeeded: succeeded.length, failed: failedCount }, "[agent.progress] 会话已交付");
     } catch (err) {

@@ -278,6 +278,18 @@ export const RegenerateImageResponseSchema = Type.Object({
   recordId: Type.Number(),
 });
 
+/** POST /api/agent/sessions/:id/regenerate-video 请求体：交付区按原视频任务参数换提示词再生 */
+export const RegenerateVideoBodySchema = Type.Object({
+  recordId: Type.Number(), // 原视频任务 id（须属本会话且终态）
+  prompt: Type.String(), // 新提示词（非空，≤20000 字符）
+});
+export type RegenerateVideoBody = Static<typeof RegenerateVideoBodySchema>;
+
+/** regenerate-video 响应（201：新任务已落库并派发，会话已恢复 active 回到视频生成中） */
+export const RegenerateVideoResponseSchema = Type.Object({
+  recordId: Type.Number(),
+});
+
 /* ---------- Skill ---------- */
 
 export const AgentSkillSchema = Type.Object({

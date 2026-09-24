@@ -420,6 +420,22 @@ export async function markSessionDone(
 }
 
 /**
+ * 视频再生（regenerate-video）：done/delivered → active + 回到 video_generating（条件 UPDATE，
+ * 仅 stage 仍为 delivered 才生效——提交后重复请求/并发阶段变化自然拒绝）。
+ * 之后 agent.progress 按既有 video_generating → delivered 路径重新交付（markDone）。
+ */
+export async function reopenSessionForVideoRegen(
+  db: DbPool,
+  sessionId: number
+): Promise<boolean> {
+  const [r] = await db.query(
+    "UPDATE agent_sessions SET status = 'active', stage = 'video_generating', error = NULL WHERE id = ? AND stage = 'delivered'",
+    [sessionId]
+  );
+  return (r as { affectedRows: number }).affectedRows > 0;
+}
+
+/**
  * 会话级互斥抢锁：同一会话同时只有一个 agent.run 在执行。
  * 条件 UPDATE 判赢（running=0 且 active 才抢得到），多实例/重复投递安全。
  */

@@ -225,6 +225,70 @@ test("asset_select 阶段：再生失败写消息带失败原因（不迁移 sta
   assert.deepEqual(appended.at(-1)!.payload, { recordIds: [5] }); // 失败无 assetKeys
 });
 
+test("video 再生轮回：旧片+新片全部成功 → 重新 delivered + markDone（交付 2 个）", async () => {
+  const { deps, appended, transitionStage, markDone } = makeDeps({
+    getSession: async () => makeSession({ stage: "video_generating" }),
+    getRecord: async () => ({ creationType: "video" }),
+    listTasks: async () => [
+      sessionTask({
+        id: "1",
+        creationType: "video",
+        status: "succeeded",
+        videoPath: "assets/generated/videos/7/old.mp4",
+      }),
+      sessionTask({
+        id: "2",
+        creationType: "video",
+        status: "succeeded",
+        videoPath: "assets/generated/videos/7/regen.mp4",
+      }),
+    ],
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 2 });
+  await createAgentProgressProcessor(deps)(job);
+
+  assert.deepEqual(transitionStage.calls, [[SESSION_ID, "video_generating", "delivered"]]);
+  assert.equal(markDone.calls.length, 1); // 重新交付
+  assert.match(appended.at(-1)!.content, /交付 2 个视频/);
+  assert.deepEqual(appended.at(-1)!.payload, {
+    videoKeys: ["assets/generated/videos/7/old.mp4", "assets/generated/videos/7/regen.mp4"],
+  });
+});
+
+test("video 再生失败：旧片成功+新片失败 → 仍交付旧片，消息带失败原因并联动失败任务卡", async () => {
+  const { deps, appended, transitionStage, markDone } = makeDeps({
+    getSession: async () => makeSession({ stage: "video_generating" }),
+    getRecord: async () => ({ creationType: "video" }),
+    listTasks: async () => [
+      sessionTask({
+        id: "1",
+        creationType: "video",
+        status: "succeeded",
+        videoPath: "assets/generated/videos/7/old.mp4",
+      }),
+      sessionTask({
+        id: "2",
+        creationType: "video",
+        status: "failed",
+        error: "提交失败：当前分组上游负载已饱和",
+      }),
+    ],
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, recordId: 2 });
+  await createAgentProgressProcessor(deps)(job);
+
+  assert.deepEqual(transitionStage.calls, [[SESSION_ID, "video_generating", "delivered"]]);
+  assert.equal(markDone.calls.length, 1);
+  const msg = appended.at(-1)!;
+  assert.match(msg.content, /交付 1 个视频/);
+  assert.match(msg.content, /1 个失败：提交失败：当前分组上游负载已饱和/); // 失败原因原文
+  assert.deepEqual(msg.payload, {
+    videoKeys: ["assets/generated/videos/7/old.mp4"],
+    recordIds: [2], // 联动 MiniTaskCard（含重试入口）
+    failedIds: [2],
+  });
+});
+
 test("批次未全部终态 → 不动作（等下一个终态事件）", async () => {
   const { deps, appended, transitionStage } = makeDeps({
     listTasks: async () => [

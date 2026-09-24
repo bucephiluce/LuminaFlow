@@ -1028,6 +1028,153 @@ test("regenerate-image：进行中任务 / 视频任务 → 400", async () => {
   await app2.close();
 });
 
+/* ==================== POST /api/agent/sessions/:id/regenerate-video（交付区再生） ==================== */
+
+/** 视频任务假行（snake_case） */
+function videoTaskRow(over: Record<string, unknown> = {}) {
+  return {
+    id: 88,
+    conversation_id: null,
+    agent_session_id: 11,
+    user_id: TEST_USER.id,
+    creation_type: "video",
+    provider: "wan30",
+    provider_task_id: "wan-x",
+    status: "succeeded",
+    mode: "reference",
+    prompt: "原视频提示词",
+    media: JSON.stringify([
+      { type: "reference_image", key: "assets/images/7/ref.png" },
+    ]),
+    model: "wan3.0-video-prime",
+    ratio: "9:16",
+    resolution: "1080P",
+    duration: 25,
+    audio: 1,
+    prompt_extend: 0,
+    watermark: 0,
+    seed: 42,
+    video_path: "assets/generated/videos/7/x.mp4",
+    error: null,
+    created_at: new Date(0),
+    updated_at: new Date(0),
+    ...over,
+  };
+}
+
+/** onQuery：delivered 会话 + 指定任务行 */
+function regenVideoOnQuery(
+  taskRow: Record<string, unknown> | null,
+  sessionOver: Record<string, unknown> = {}
+) {
+  const base = defaultOnQuery(
+    sessionRow({ stage: "delivered", status: "done", ...sessionOver })
+  );
+  return (sql: string): unknown => {
+    if (sql.startsWith("SELECT * FROM generation_records WHERE id = ?")) {
+      return taskRow ? [taskRow] : [];
+    }
+    return base(sql);
+  };
+}
+
+test("regenerate-video：成功（参数沿用 + 会话 done→active 回 video_generating）", async () => {
+  const { db, poolCalls, connCalls } = makeDb(
+    regenVideoOnQuery(videoTaskRow())
+  );
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/regenerate-video", {
+      recordId: 88,
+      prompt: "新提示词：改成白天海边",
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.json().recordId, 500);
+  const insert = connCalls.find((c) =>
+    c.sql.includes("INSERT INTO generation_records")
+  )!;
+  const a = insert.args as unknown[];
+  assert.equal(a[0], null);
+  assert.equal(a[1], 11);
+  assert.equal(a[3], "video");
+  assert.equal(a[4], "wan30");
+  assert.equal(a[6], "新提示词：改成白天海边"); // 只换提示词
+  assert.equal(a[7], JSON.stringify([
+    { type: "reference_image", key: "assets/images/7/ref.png" },
+  ])); // 参考图沿用
+  assert.equal(a[8], "wan3.0-video-prime"); // 模型沿用
+  assert.equal(a[9], "9:16"); // 比例沿用
+  assert.equal(a[10], "1080P"); // 清晰度沿用
+  assert.equal(a[11], 25); // 时长沿用（≤30s 原任务已保证）
+  assert.equal(a[15], 42); // seed 沿用
+  // 会话重开：done/delivered → active + video_generating（条件 UPDATE 限 stage=delivered）
+  const reopen = poolCalls.find((c) =>
+    c.sql.includes("stage = 'video_generating'")
+  );
+  assert.ok(reopen, "应执行会话重开 UPDATE");
+  assert.match(reopen.sql, /status = 'active'/);
+  assert.match(reopen.sql, /stage = 'delivered'/);
+  await app.close();
+});
+
+test("regenerate-video：非 delivered 阶段 / failed 会话 → 400", async () => {
+  const { db } = makeDb(regenVideoOnQuery(videoTaskRow(), { stage: "video_review" }));
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/regenerate-video", { recordId: 88, prompt: "x" })
+  );
+  assert.equal(res.statusCode, 400);
+  assert.match(res.json().error, /仅交付完成后/);
+  const { db: db2 } = makeDb(
+    regenVideoOnQuery(videoTaskRow(), { status: "failed" })
+  );
+  const app2 = await buildApp(makeDeps({ db: db2 }));
+  const res2 = await app2.inject(
+    authedPost("/api/agent/sessions/11/regenerate-video", { recordId: 88, prompt: "x" })
+  );
+  assert.equal(res2.statusCode, 400);
+  await app.close();
+  await app2.close();
+});
+
+test("regenerate-video：空提示词 → 400", async () => {
+  const { db } = makeDb(regenVideoOnQuery(videoTaskRow()));
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/regenerate-video", { recordId: 88, prompt: "  " })
+  );
+  assert.equal(res.statusCode, 400);
+  assert.match(res.json().error, /提示词不能为空/);
+  await app.close();
+});
+
+test("regenerate-video：任务不属会话 / 图片任务 / 进行中 → 404/400", async () => {
+  const { db } = makeDb(regenVideoOnQuery(videoTaskRow({ agent_session_id: 99 })));
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/regenerate-video", { recordId: 88, prompt: "x" })
+  );
+  assert.equal(res.statusCode, 404);
+  const { db: db2 } = makeDb(regenVideoOnQuery(videoTaskRow({ creation_type: "image" })));
+  const app2 = await buildApp(makeDeps({ db: db2 }));
+  const res2 = await app2.inject(
+    authedPost("/api/agent/sessions/11/regenerate-video", { recordId: 88, prompt: "x" })
+  );
+  assert.equal(res2.statusCode, 400);
+  assert.match(res2.json().error, /只能重新生成视频任务/);
+  const { db: db3 } = makeDb(regenVideoOnQuery(videoTaskRow({ status: "running" })));
+  const app3 = await buildApp(makeDeps({ db: db3 }));
+  const res3 = await app3.inject(
+    authedPost("/api/agent/sessions/11/regenerate-video", { recordId: 88, prompt: "x" })
+  );
+  assert.equal(res3.statusCode, 400);
+  assert.match(res3.json().error, /还在生成中/);
+  await app.close();
+  await app2.close();
+  await app3.close();
+});
+
 /* ==================== GET /api/agent/sessions/:id/stream（SSE 流式输出） ==================== */
 
 /** 可编程的 fake Redis 订阅连接（对齐 ioredis subscriber 的最小接口） */

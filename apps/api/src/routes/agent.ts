@@ -17,6 +17,8 @@ import {
   PostAgentMessageBodySchema,
   RegenerateImageBodySchema,
   RegenerateImageResponseSchema,
+  RegenerateVideoBodySchema,
+  RegenerateVideoResponseSchema,
   type AgentConfirmBody,
   type AgentSession,
   type AgentStage,
@@ -25,6 +27,7 @@ import {
 import {
   createAgentSession,
   createRedis,
+  DEFAULT_PROVIDER,
   dispatchGenerationTx,
   getOwnAgentSession,
   getTaskById,
@@ -37,6 +40,7 @@ import {
   listSessionTasks,
   postAgentMessageTx,
   readSkill,
+  reopenSessionForVideoRegen,
   type AgentSessionInternal,
 } from "@luminaflow/server";
 import type { AppDeps } from "../deps";
@@ -462,6 +466,109 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           params,
           count: 1,
         });
+        return reply.code(201).send({ recordId: recordIds[0] });
+      }
+    );
+
+    /**
+     * POST /api/agent/sessions/:id/regenerate-video — 交付成果区「不满意重新生成」（视频）。
+     * 确定性直达（不经 LLM 轮）：沿用原任务的模型/时长/比例/清晰度/参考图/seed，只换提示词。
+     * 与图片再生的关键差异：会话此时通常 done/delivered——提交后 reopen 为 active + video_generating，
+     * 新任务终态后 agent.progress 按既有 video_generating → delivered 路径重新交付（markDone + 消息）。
+     */
+    app.post(
+      "/api/agent/sessions/:id/regenerate-video",
+      {
+        schema: {
+          params: IdParamsSchema,
+          body: RegenerateVideoBodySchema,
+          response: {
+            201: RegenerateVideoResponseSchema,
+            "4xx": ErrorResponseSchema,
+            "5xx": ErrorResponseSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        const user = request.currentUser!;
+        const id = Number(request.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          return reply.code(400).send({ error: "非法的会话 id" });
+        }
+        const session = await getOwnAgentSession(db, id, user.id);
+        if (!session) {
+          return reply.code(404).send({ error: "会话不存在" });
+        }
+        // 仅交付阶段开放视频再生（其他阶段的视频调整走对话让 Agent 处理）；
+        // failed 会话走「重试任务恢复」既有路径，不在此重开
+        if (session.stage !== "delivered" || session.status === "failed") {
+          return reply
+            .code(400)
+            .send({ error: "仅交付完成后可以重新生成视频" });
+        }
+        const prompt = request.body.prompt.trim();
+        if (!prompt) {
+          return reply.code(400).send({ error: "提示词不能为空" });
+        }
+        if (prompt.length > 20000) {
+          return reply.code(400).send({ error: "提示词不能超过 20000 字符" });
+        }
+        const recordId = Number(request.body.recordId);
+        if (!Number.isInteger(recordId) || recordId <= 0) {
+          return reply.code(400).send({ error: "非法的任务 id" });
+        }
+        const origin = await getTaskById(db, recordId);
+        if (!origin || origin.agentSessionId !== id || origin.userId !== user.id) {
+          return reply.code(404).send({ error: "任务不存在" });
+        }
+        if (origin.creationType !== "video") {
+          return reply.code(400).send({ error: "只能重新生成视频任务" });
+        }
+        if (
+          origin.status !== "succeeded" &&
+          origin.status !== "failed" &&
+          origin.status !== "submit_unknown"
+        ) {
+          return reply
+            .code(400)
+            .send({ error: "任务还在生成中，完成后再重新生成" });
+        }
+        // 参数沿用原任务（模型/参考图/seed 等），只换提示词；
+        // 时长/比例/清晰度按 generations 路由口径兜底校验（数据来自本库，正常必合法）
+        const p = origin.params;
+        const duration = p.duration;
+        if (
+          !Number.isInteger(duration) ||
+          duration === 0 ||
+          duration < -1 ||
+          duration > 30 ||
+          duration === 1
+        ) {
+          return reply
+            .code(400)
+            .send({ error: "原任务的时长参数非法，无法沿用再生" });
+        }
+        const RATIOS = ["adaptive", "16:9", "21:9", "9:16", "1:1", "4:3", "3:4"];
+        const RESOLUTIONS = ["480P", "720P", "1080P"];
+        const params: GenerationParams = {
+          ...p,
+          prompt,
+          media: p.media.map((m) => ({ ...m })),
+          ratio: RATIOS.includes(p.ratio) ? p.ratio : "adaptive",
+          resolution: RESOLUTIONS.includes(p.resolution) ? p.resolution : "720P",
+        };
+        const recordIds = await dispatchGenerationTx(db, {
+          userId: user.id,
+          conversationId: null,
+          agentSessionId: id,
+          creationType: "video",
+          provider: DEFAULT_PROVIDER,
+          params,
+          count: 1,
+        });
+        // done/delivered → active + video_generating（条件 UPDATE，stage 已变则任务已建但会话不重开——
+        // 极端竞态，任务仍可在历史里跟进）
+        await reopenSessionForVideoRegen(db, id);
         return reply.code(201).send({ recordId: recordIds[0] });
       }
     );
