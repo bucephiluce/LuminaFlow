@@ -130,7 +130,7 @@ const CONFIRM_FLOW: Record<
     stage: "asset_prompts_review",
     draftType: "asset_prompts",
     target: "assetPrompts",
-    hint: "用户已确认资产提示词。请按原样调用 create_image_tasks 批量创建生图任务（不要修改提示词内容；提案里的 referenceAssetKeys 参考图原样透传）。",
+    hint: "用户已确认资产提示词。请按原样创建生图任务（不要修改提示词内容）：提案条目带 referenceAssetKeys 的调用 edit_image_tasks（参考图原样透传），不带的调用 create_image_tasks；两类条目都有时分别调用两个工具。",
   },
   select_assets: {
     stage: "asset_select",
@@ -156,19 +156,20 @@ const DRAFT_REVIEW_STAGE: Record<string, AgentStage> = {
 /**
  * 确认轮的「期望结果」（function-calling 模型常见翻车：只用 markdown 描述却说"已提交"，
  * 没发起 tool call——确认轮必须按此校验并纠偏，否则 stage 永久卡住）。
- * draftType：应产生的新 draft 类型；taskTool：应成功执行的建任务工具；toolName：纠偏提示里的工具名。
+ * draftType：应产生的新 draft 类型；taskTools：应成功执行的建任务工具（生图两工具任一即满足）；
+ * toolName：纠偏提示里的工具名。
  */
 const CONFIRM_EXPECT: Record<
   Exclude<AgentConfirmBody["action"], "finish_with_images">,
-  { draftType?: string; taskTool?: string; toolName: string }
+  { draftType?: string; taskTools?: string[]; toolName: string }
 > = {
   confirm_script: { draftType: "asset_prompts", toolName: "propose_asset_prompts" },
   select_assets: { draftType: "video_plan", toolName: "propose_video_plan" },
   confirm_asset_prompts: {
-    taskTool: "create_image_tasks",
-    toolName: "create_image_tasks",
+    taskTools: ["create_image_tasks", "edit_image_tasks"],
+    toolName: "create_image_tasks（文生图条目）/ edit_image_tasks（图生图条目）",
   },
-  confirm_video: { taskTool: "create_video_tasks", toolName: "create_video_tasks" },
+  confirm_video: { taskTools: ["create_video_tasks"], toolName: "create_video_tasks" },
 };
 
 /** 从 trigger 消息 payload 提取确认动作（无则 null；finish_with_images 走终态特判不在 CONFIRM_FLOW 里） */
@@ -385,9 +386,9 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
         expect: (typeof CONFIRM_EXPECT)[keyof typeof CONFIRM_EXPECT],
         r: AgentLoopResult
       ): Promise<boolean> => {
-        if (expect.taskTool) {
+        if (expect.taskTools) {
           return r.toolCalls.some(
-            (c) => c.name === expect.taskTool && parseRecordIds(c.output)
+            (c) => expect.taskTools!.includes(c.name) && parseRecordIds(c.output)
           );
         }
         const cur = await deps.getSession(sessionId);
@@ -448,8 +449,11 @@ export function createAgentRunProcessor(deps: AgentRunDeps) {
       // 收尾优先级：任务创建 > 新提案 > 普通文本。
       // 同一轮既有 draft 又有 create_*_tasks 成功时必须先按任务创建推进（否则
       // 「任务已建但 stage 停在 review、progress 事件被忽略」的撕裂——生产实测）。
+      // 生图两工具（文生图 create_image_tasks / 图生图 edit_image_tasks）都按生图任务收尾
       const imageCall = result.toolCalls.find(
-        (c) => c.name === "create_image_tasks" && parseRecordIds(c.output)
+        (c) =>
+          (c.name === "create_image_tasks" || c.name === "edit_image_tasks") &&
+          parseRecordIds(c.output)
       );
       const videoCall = result.toolCalls.find(
         (c) => c.name === "create_video_tasks" && parseRecordIds(c.output)

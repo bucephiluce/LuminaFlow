@@ -155,11 +155,26 @@ test("create_image_tasks：非法尺寸/质量容错回落默认", async () => {
   assert.equal(args[10], "high"); // 非法质量回落默认
 });
 
-test("create_image_tasks：参考图转 MediaRef 落 media（改图/图生图链路）", async () => {
+test("create_image_tasks：无参考图参数（文生图），media 恒为空", async () => {
   const { db, connCalls } = makeFakeDb();
   const tools = buildAgentTools(makeDeps({ db }));
+  // 即使误传 referenceAssetKeys，zod schema 也会剥掉（文生图工具不接收参考图）
   const out = JSON.parse(
     (await findTool(tools, "create_image_tasks").invoke({
+      items: [{ prompt: "一只猫", referenceAssetKeys: ["assets/images/7/a.png"] }],
+    })) as string
+  );
+  assert.deepEqual(out.recordIds, [100]);
+  const args = connCalls.find((c) => c.sql.includes("INSERT INTO generation_records"))!
+    .args as unknown[];
+  assert.equal(args[7], "[]"); // media 恒为空（文生图端点）
+});
+
+test("edit_image_tasks：参考图转 MediaRef 落 media（图生图/改图链路）", async () => {
+  const { db, poolCalls, connCalls } = makeFakeDb();
+  const tools = buildAgentTools(makeDeps({ db }));
+  const out = JSON.parse(
+    (await findTool(tools, "edit_image_tasks").invoke({
       items: [{ prompt: "基于图1重绘", referenceAssetKeys: ["assets/images/7/a.png"] }],
     })) as string
   );
@@ -170,13 +185,36 @@ test("create_image_tasks：参考图转 MediaRef 落 media（改图/图生图链
     args[7],
     JSON.stringify([{ type: "reference_image", key: "assets/images/7/a.png" }])
   );
+  assert.equal(lastToolCallRecord(poolCalls)[2], "edit_image_tasks"); // 留痕工具名
 });
 
-test("create_image_tasks：越权参考图被拒（error + failed 留痕，不落任务）", async () => {
+test("edit_image_tasks：缺 referenceAssetKeys 被 schema 拒绝（图生图必传参考图）", async () => {
+  const tools = buildAgentTools(makeDeps());
+  await assert.rejects(() =>
+    findTool(tools, "edit_image_tasks").invoke({ items: [{ prompt: "猫" }] })
+  );
+  await assert.rejects(() =>
+    findTool(tools, "edit_image_tasks").invoke({
+      items: [{ prompt: "猫", referenceAssetKeys: [] }],
+    })
+  );
+});
+
+test("edit_image_tasks：参考图超 5 张被 schema 拒绝", async () => {
+  const tools = buildAgentTools(makeDeps());
+  const keys = Array.from({ length: 6 }, (_, i) => `assets/images/7/${i}.png`);
+  await assert.rejects(() =>
+    findTool(tools, "edit_image_tasks").invoke({
+      items: [{ prompt: "猫", referenceAssetKeys: keys }],
+    })
+  );
+});
+
+test("edit_image_tasks：越权参考图被拒（error + failed 留痕，不落任务）", async () => {
   const { db, poolCalls, connCalls } = makeFakeDb();
   const tools = buildAgentTools(makeDeps({ db }));
   const out = JSON.parse(
-    (await findTool(tools, "create_image_tasks").invoke({
+    (await findTool(tools, "edit_image_tasks").invoke({
       items: [{ prompt: "猫", referenceAssetKeys: ["assets/images/8/other.png"] }],
     })) as string
   );

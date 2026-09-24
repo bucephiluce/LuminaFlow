@@ -338,6 +338,54 @@ test("confirm_asset_prompts 全链路：draft 确认迁移 → create_image_task
   assert.deepEqual(msg.payload, { recordIds: [100] });
 });
 
+test("confirm_asset_prompts：LLM 选 edit_image_tasks（图生图条目）同样满足期望并推进 image_generating", async () => {
+  const draft = {
+    type: "asset_prompts",
+    data: {
+      items: [
+        {
+          key: "asset-1",
+          purpose: "改图",
+          prompt: "基于图1换背景",
+          referenceAssetKeys: ["assets/images/7/a.png"],
+        },
+      ],
+    },
+  };
+  const trigger = makeMsg({
+    id: 88,
+    content: "确认资产提示词",
+    payload: { action: "confirm_asset_prompts" },
+  });
+  const h = makeHarness({
+    session: makeSession({ stage: "asset_prompts_review", context: { draft } }),
+    messages: [makeMsg({ id: 1 }), trigger],
+    runLoop: async ({ tools }) => {
+      const t = tools.find((x) => x.name === "edit_image_tasks")!;
+      const output = (await t.invoke({
+        items: [
+          { prompt: "基于图1换背景", referenceAssetKeys: ["assets/images/7/a.png"] },
+        ],
+      })) as string;
+      return {
+        ...defaultLoopResult,
+        toolCalls: [{ name: "edit_image_tasks", input: {}, output }],
+      };
+    },
+  });
+  const { job } = fakeJob({ sessionId: SESSION_ID, triggerMessageId: 88 });
+  await createAgentRunProcessor(h.deps)(job);
+
+  // edit_image_tasks 建的同样落 generation_records（media 带参考图）+ stage 推进
+  const insert = h.connCalls.find((c) => c.sql.includes("INSERT INTO generation_records"))!;
+  assert.equal(
+    insert.args![7],
+    JSON.stringify([{ type: "reference_image", key: "assets/images/7/a.png" }])
+  );
+  assert.equal(h.store.session.stage, "image_generating");
+  assert.equal(h.store.appended.at(-1)!.kind, "task_status");
+});
+
 test("confirm 时 draft 缺失：会话挂起 + error 消息（数据不一致不硬猜）", async () => {
   const trigger = makeMsg({
     id: 88,

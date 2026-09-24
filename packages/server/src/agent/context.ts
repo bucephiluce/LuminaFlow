@@ -47,23 +47,24 @@ const WORKFLOW_RULES = [
 
 /** 附件编号映射说明（无论有无 skill 都注入） */
 const ATTACHMENT_MAP_NOTE =
-  "用户消息里「（附件图片：图N = key）」给出引用编号与 OSS key 的映射——prompt 文本中的「图N」标记、propose_asset_prompts / create_image_tasks / propose_video_plan / create_video_tasks 的 referenceAssetKeys 引用均以此映射为准，不要反问用户索要 key。";
+  "用户消息里「（附件图片：图N = key）」给出引用编号与 OSS key 的映射——prompt 文本中的「图N」标记、propose_asset_prompts / edit_image_tasks / propose_video_plan / create_video_tasks 的 referenceAssetKeys 引用均以此映射为准，不要反问用户索要 key。";
 
-/** 生成能力边界（文生图/图生图双能力与视频参考能力；无 skill 也注入，行为可预期） */
+/** 生成能力边界（文生图/图生图两工具分工与视频参考能力；无 skill 也注入，行为可预期） */
 const CAPABILITY_RULES = [
-  "生图有两路能力：",
-  "- 文生图：不传参考图（referenceAssetKeys 留空），纯文字描述从零创作；",
-  "- 图生图/改图：referenceAssetKeys 传入参考图 key，基于原图修改/重绘/参考创作。",
-  "选择依据（按用户语义与素材判断）：用户上传或引用了图片素材、且意图是改图/参考/基于它创作（「编辑图N」「基于图N」「参考这张图」「保持主体不变换个背景」等）→ 走图生图，referenceAssetKeys 必传对应「图N」的 key；纯文字描述从零创作 → 走文生图，不传参考图。",
-  "拿不准时看动作动词：改/换/修/保留/基于 → 图生图；画/生成/创作一张（无素材指向）→ 文生图。",
-  "当前生图只有 GPT Image 系列模型，参考图数量上限为 5 张（这是当前模型的限制，不是所有模型的永恒规则；未来接入更多模型时限制可能不同，以工具参数校验报错为准）。",
-  "视频侧（Wan3.0，当前唯一视频模型）：支持图片类参考素材（referenceAssetKeys，当前上限 10 张，仅图片 key）；Agent 工具暂不支持首尾帧模式——用户明确要求首尾帧时，说明现状并改用参考图方案或引导其到普通生成页操作。",
+  "生图有两个工具，选择工具时即完成语义判断：",
+  "- create_image_tasks（文生图）：纯文字描述从零创作，没有参考图参数；",
+  "- edit_image_tasks（图生图/改图）：基于参考图修改/重绘/参考创作，每项必传 referenceAssetKeys（1-5 张，key 来自附件编号映射或已有资产）。",
+  "选择依据（按用户语义与素材判断）：用户上传或引用了图片素材、且意图是改图/参考/基于它创作（「编辑图N」「基于图N」「参考这张图」「保持主体不变换个背景」等）→ 用 edit_image_tasks，referenceAssetKeys 必传对应「图N」的 key；纯文字描述从零创作 → 用 create_image_tasks。",
+  "拿不准时看动作动词：改/换/修/保留/基于 → edit_image_tasks；画/生成/创作一张（无素材指向）→ create_image_tasks。",
+  "改图语义但用户没提供任何图片素材时：先向用户索要参考图（说明需要上传哪张图），或在用户明确允许从零创作时改用 create_image_tasks——不要拿 edit_image_tasks 空跑，也不要默默把改图需求降级成文生图。",
+  "参考图数量上限 5 张是当前 GPT Image 系列模型的限制（不是所有模型的永恒规则；未来接入更多模型时限制可能不同，以工具参数校验报错为准）。",
+  "视频侧（Wan3.0，当前唯一视频模型）：支持图片类参考素材（create_video_tasks / propose_video_plan 的 referenceAssetKeys，当前上限 10 张，仅图片 key）；Agent 工具暂不支持首尾帧模式——用户明确要求首尾帧时，说明现状并改用参考图方案或引导其到普通生成页操作。",
 ].join("\n");
 
 /** 工具使用约定（含计费边界与「说而不做」禁令） */
 const TOOL_RULES = [
-  "propose_script / propose_asset_prompts / propose_video_plan 产出的提案会展示给用户确认；确认前不要调用 create_image_tasks / create_video_tasks（会产生真实计费）。",
-  "用户确认后：create_image_tasks / create_video_tasks 按确认内容原样调用，不要改写提示词与参数（提案里的 referenceAssetKeys 参考图一并原样透传）。",
+  "propose_script / propose_asset_prompts / propose_video_plan 产出的提案会展示给用户确认；确认前不要调用 create_image_tasks / edit_image_tasks / create_video_tasks（会产生真实计费）。",
+  "用户确认后：按确认内容原样调用对应执行工具——提案条目带 referenceAssetKeys 的用 edit_image_tasks、不带的用 create_image_tasks（同一次确认可分别调用两个工具）；不要改写提示词与参数。",
   "产出提案/计划必须调用对应 propose_* 工具——不要只用文字描述却自称已提交（否则用户看不到内容，系统会纠偏）。",
   "get_task_status 查生成进度；read_asset 读资产内容；list_skills / read_skill 列出/读取技能。",
 ].join("\n");

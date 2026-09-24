@@ -97,7 +97,7 @@ function extOf(key: string): string {
   return m ? m[1].toLowerCase() : "";
 }
 
-/** 构建 6 个 Agent 工具（工厂函数，全部依赖显式注入） */
+/** 构建 10 个 Agent 工具（工厂函数，全部依赖显式注入） */
 export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] {
   const { db, oss, signUrl, userId, sessionId } = deps;
 
@@ -195,64 +195,108 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
     }
   );
 
+  /** 生图任务建单共用逻辑（文生图/图生图两工具只差 media 来源与 schema）。
+   *  referenceAssetKeys 缺省 → 文生图（media=[]）；传数组 → 图生图（逐个过归属校验转 MediaRef）。
+   *  返回工具输出 JSON 字符串（同 run 约定） */
+  async function createImageTasks(
+    toolName: "create_image_tasks" | "edit_image_tasks",
+    items: {
+      prompt: string;
+      referenceAssetKeys?: string[];
+      imageSize?: string;
+      imageQuality?: string;
+    }[]
+  ): Promise<string> {
+    return run(toolName, { items }, async () => {
+      const recordIds: number[] = [];
+      for (const item of items) {
+        const prompt = item.prompt.trim();
+        if (!prompt) throw new Error("prompt 不能为空");
+        if (prompt.length > 20000) throw new Error("prompt 不能超过 20000 字符");
+        // 参考图逐个过归属校验（同 create_video_tasks / generations 路由规则）
+        const media: MediaRef[] = (item.referenceAssetKeys ?? []).map((key) => {
+          if (!isOwnAssetKey(key, userId)) {
+            throw new Error(`非法的素材 key：${key}`);
+          }
+          return { type: "reference_image" as const, key };
+        });
+        // 默认值链：item 指定 > 会话 prefs（比例+清晰度档换算 imageSize）> 系统默认
+        const prefsSize = imageSizeOf(
+          deps.modelPrefs.imageRatio,
+          deps.modelPrefs.imageQuality
+        ) as ImageSize | null;
+        // 白名单外参数容错回落（同 generations 路由语义）
+        const imageSize =
+          parseImageSize(item.imageSize) ?? prefsSize ?? "1536x1024";
+        const imageQuality = IMAGE_QUALITIES.includes(item.imageQuality as ImageQuality)
+          ? (item.imageQuality as ImageQuality)
+          : "high";
+        const params: GenerationParams = {
+          mode: "reference",
+          prompt,
+          media,
+          model: deps.modelPrefs.imageModel,
+          resolution: "720P", // 图片任务占位（列复用存 imageQuality）
+          ratio: "adaptive", // 图片任务占位（列复用存 imageSize）
+          duration: -1,
+          audio: false,
+          promptExtend: false,
+          watermark: false,
+          imageSize,
+          imageQuality,
+        };
+        const ids = await dispatchGenerationTx(db, {
+          userId,
+          conversationId: null, // Agent 任务不属于普通对话
+          agentSessionId: sessionId,
+          creationType: "image",
+          provider: IMAGE_PROVIDER,
+          params,
+          count: 1,
+        });
+        recordIds.push(...ids);
+      }
+      return { recordIds };
+    });
+  }
+
+  const imageSizeQualityFields = {
+    imageSize: z
+      .string()
+      .optional()
+      .describe("尺寸，如 1536x1024 或 auto；非法值回落默认"),
+    imageQuality: z
+      .string()
+      .optional()
+      .describe("质量：low/medium/high，默认 high"),
+  };
+
   const createImageTasksTool = tool(
-    async ({ items }) =>
-      run("create_image_tasks", { items }, async () => {
-        const recordIds: number[] = [];
-        for (const item of items) {
-          const prompt = item.prompt.trim();
-          if (!prompt) throw new Error("prompt 不能为空");
-          if (prompt.length > 20000) throw new Error("prompt 不能超过 20000 字符");
-          // 参考图逐个过归属校验（同 create_video_tasks / generations 路由规则）；
-          // 缺 media 会走文生图端点——改图/图生图需求必须传 referenceAssetKeys
-          const media: MediaRef[] = (item.referenceAssetKeys ?? []).map((key) => {
-            if (!isOwnAssetKey(key, userId)) {
-              throw new Error(`非法的素材 key：${key}`);
-            }
-            return { type: "reference_image" as const, key };
-          });
-          // 默认值链：item 指定 > 会话 prefs（比例+清晰度档换算 imageSize）> 系统默认
-          const prefsSize = imageSizeOf(
-            deps.modelPrefs.imageRatio,
-            deps.modelPrefs.imageQuality
-          ) as ImageSize | null;
-          // 白名单外参数容错回落（同 generations 路由语义）
-          const imageSize =
-            parseImageSize(item.imageSize) ?? prefsSize ?? "1536x1024";
-          const imageQuality = IMAGE_QUALITIES.includes(item.imageQuality as ImageQuality)
-            ? (item.imageQuality as ImageQuality)
-            : "high";
-          const params: GenerationParams = {
-            mode: "reference",
-            prompt,
-            media,
-            model: deps.modelPrefs.imageModel,
-            resolution: "720P", // 图片任务占位（列复用存 imageQuality）
-            ratio: "adaptive", // 图片任务占位（列复用存 imageSize）
-            duration: -1,
-            audio: false,
-            promptExtend: false,
-            watermark: false,
-            imageSize,
-            imageQuality,
-          };
-          const ids = await dispatchGenerationTx(db, {
-            userId,
-            conversationId: null, // Agent 任务不属于普通对话
-            agentSessionId: sessionId,
-            creationType: "image",
-            provider: IMAGE_PROVIDER,
-            params,
-            count: 1,
-          });
-          recordIds.push(...ids);
-        }
-        return { recordIds };
-      }),
+    async ({ items }) => createImageTasks("create_image_tasks", items),
     {
       name: "create_image_tasks",
       description:
-        "批量创建图片生成任务（1-8 个）。仅在用户已确认资产提示词后调用（会产生真实计费）。两路能力：文生图（不传 referenceAssetKeys，纯文字从零创作）与图生图/改图（referenceAssetKeys 传参考图 OSS key，来自附件编号映射或已有资产，当前模型上限 5 张；超限等参数问题以校验报错为准）。返回任务 id 列表。",
+        "文生图：批量创建纯文字描述的图片生成任务（1-8 个），没有任何参考图参数。仅在用户已确认资产提示词后调用（会产生真实计费）。选择条件：纯文字从零创作、用户没有上传/引用图片素材或明确要求不基于任何图。只要需求涉及「基于/参考/编辑某张图」，一律改用 edit_image_tasks。返回任务 id 列表。",
+      schema: z.object({
+        items: z
+          .array(
+            z.object({
+              prompt: z.string().min(1).describe("图片生成提示词"),
+              ...imageSizeQualityFields,
+            })
+          )
+          .min(1)
+          .max(8),
+      }),
+    }
+  );
+
+  const editImageTasksTool = tool(
+    async ({ items }) => createImageTasks("edit_image_tasks", items),
+    {
+      name: "edit_image_tasks",
+      description:
+        "图生图/改图：批量创建基于参考图的图片生成任务（1-8 个），每项必须带 referenceAssetKeys。仅在用户已确认资产提示词后调用（会产生真实计费）。选择条件：用户上传或引用了图片素材，且意图是改图/换背景/修复/保留主体再创作/参考它生成（「编辑图N」「基于图N」「参考这张图」等）。纯文字从零创作用 create_image_tasks。返回任务 id 列表。",
       schema: z.object({
         items: z
           .array(
@@ -260,17 +304,12 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
               prompt: z.string().min(1).describe("图片生成提示词"),
               referenceAssetKeys: z
                 .array(z.string())
+                .min(1)
                 .max(5)
-                .optional()
-                .describe("参考图片的 OSS key 列表（须属当前用户，最多 5 张；改图/图生图必传）"),
-              imageSize: z
-                .string()
-                .optional()
-                .describe("尺寸，如 1536x1024 或 auto；非法值回落默认"),
-              imageQuality: z
-                .string()
-                .optional()
-                .describe("质量：low/medium/high，默认 high"),
+                .describe(
+                  "参考图片的 OSS key 列表（1-5 张，须属当前用户，key 来自附件编号映射或已有资产；5 张是当前 GPT Image 系列模型的限制，未来接入更多模型时以校验报错为准）"
+                ),
+              ...imageSizeQualityFields,
             })
           )
           .min(1)
@@ -441,7 +480,7 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
     {
       name: "propose_asset_prompts",
       description:
-        "提交资产提示词提案（剧本确认后调用）。每个资产一条生图提示词，展示给用户确认后才可创建生图任务。改图/图生图资产在 referenceAssetKeys 里带上参考图 key，确认后 create_image_tasks 原样透传。",
+        "提交资产提示词提案（剧本确认后调用）。每个资产一条生图提示词，展示给用户确认后才可创建生图任务。改图/图生图资产在 referenceAssetKeys 里带上参考图 key（确认后原样透传给 edit_image_tasks）；纯文字创作的资产不带（确认后走 create_image_tasks 文生图）。提案与执行保持一致：带参考图的条目不会按文生图执行。",
       schema: z.object({
         items: z
           .array(
@@ -507,6 +546,7 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
     listSkillsTool,
     readSkillTool,
     createImageTasksTool,
+    editImageTasksTool,
     createVideoTasksTool,
     getTaskStatusTool,
     proposeScriptTool,

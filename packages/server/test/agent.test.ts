@@ -582,11 +582,13 @@ test("系统提示词分区：默认角色 + 跳步规则（用户指令优先�
   assert.match(systemText, /16:9/);
   assert.match(systemText, /720P/);
   assert.match(systemText, /【附件编号映射】/);
-  assert.match(systemText, /【生成能力边界】/); // 生图双能力声明
-  assert.match(systemText, /文生图/);
-  assert.match(systemText, /图生图\/改图/);
-  assert.match(systemText, /当前生图只有 GPT Image 系列/); // 「5 张」写成当前限制而非永恒规则
+  assert.match(systemText, /【生成能力边界】/); // 生图双工具分工声明
+  assert.match(systemText, /create_image_tasks（文生图）/);
+  assert.match(systemText, /edit_image_tasks（图生图\/改图）/);
+  assert.match(systemText, /改\/换\/修\/保留\/基于 → edit_image_tasks/); // 选择依据
+  assert.match(systemText, /参考图数量上限 5 张是当前 GPT Image 系列模型的限制/); // 「5 张」写成当前限制
   assert.match(systemText, /以工具参数校验报错为准/);
+  assert.match(systemText, /没提供任何图片素材时/); // 图生图语义但无素材的处置
   assert.match(systemText, /暂不支持首尾帧模式/); // 视频侧能力边界（按工具实际能力）
   assert.match(systemText, /【工具使用约定】/);
   assert.match(systemText, /【当前阶段】/);

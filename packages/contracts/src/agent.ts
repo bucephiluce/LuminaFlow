@@ -292,6 +292,7 @@ export const AGENT_TOOL_NAMES = [
   "list_skills",
   "read_skill",
   "create_image_tasks",
+  "edit_image_tasks",
   "create_video_tasks",
   "get_task_status",
   "propose_script",
