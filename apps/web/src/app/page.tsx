@@ -70,7 +70,9 @@ const RATIOS: { value: string; label: string }[] = [
   { value: "3:4", label: "3:4" },
   { value: "9:16", label: "9:16" },
 ];
-const IMAGE_QUALITIES = ["low", "medium", "high"] as const;
+const IMAGE_QUALITIES = ["low", "medium", "high", "xhigh", "max"] as const;
+const supportsFiveImageQualities = (model: string) =>
+  model === "gpt-image-2.5-flare-vip" || model === "gpt-image-2.5-sunburst-vip";
 // 图片生成分辨率表（10 比例 × 3 档；gpt-image 系列实测接受任意 WxH，不限文档列表）
 const IMAGE_RESOLUTION_ROWS: { ratio: string; tiers: [string, string, string] }[] = [
   { ratio: "1:1", tiers: ["1024×1024", "2048×2048", "2880×2880"] },
@@ -767,11 +769,11 @@ export default function Home() {
   const [creationType, setCreationType] = useState<string>(
     snap?.creationType ?? "video"
   );
-  const [model, setModel] = useState<string>(snap?.model ?? "wan3.0-video");
+  const [model, setModel] = useState<string>(snap?.model ?? "wan3.0-video-prime");
   const [resolution, setResolution] = useState<string>(
     snap?.resolution ?? "720P"
   );
-  const [ratio, setRatio] = useState<string>(snap?.ratio ?? "adaptive");
+  const [ratio, setRatio] = useState<string>(snap?.ratio ?? "16:9");
   const [duration, setDuration] = useState(snap?.duration ?? 5);
   const [smartDuration, setSmartDuration] = useState(
     snap?.smartDuration ?? false
@@ -1709,10 +1711,11 @@ export default function Home() {
     setMode(d?.mode ?? "reference");
     setPrompt(d?.prompt ?? "");
     setModel(
-      d?.model ?? (creationType === "image" ? "gpt-image-2-vip" : "wan3.0-video")
+      d?.model ??
+      (creationType === "image" ? "gpt-image-2.5-flare-vip" : "wan3.0-video-prime")
     );
     setResolution(d?.resolution ?? "720P");
-    setRatio(d?.ratio ?? "adaptive");
+    setRatio(d?.ratio ?? "16:9");
     setDuration(d?.duration ?? 5);
     setSmartDuration(d?.smartDuration ?? false);
     setCount(d?.count ?? 1);
@@ -2109,6 +2112,9 @@ export default function Home() {
   // 模型列表按创作类型过滤（图片类型为 GPT Image 系列）
   const modelOptions = isImage ? IMAGE_MODELS : MODELS;
   const currentModel = modelOptions.find((m) => m.value === model) ?? modelOptions[0];
+  const imageQualityOptions = supportsFiveImageQualities(model)
+    ? IMAGE_QUALITIES
+    : IMAGE_QUALITIES.slice(0, 3);
   const currentMode = MODES.find((m) => m.value === mode)!;
 
   /** 切换创作类型：普通模式视频/图片草稿按 draftKey 分存（切走保存、切来恢复/继承，
@@ -2786,6 +2792,12 @@ export default function Home() {
                         key={m.value}
                         onClick={() => {
                           setModel(m.value);
+                          if (
+                            !supportsFiveImageQualities(m.value) &&
+                            (imageQuality === "xhigh" || imageQuality === "max")
+                          ) {
+                            setImageQuality("high");
+                          }
                           setOpenPop(null);
                         }}
                         className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-paper"
@@ -3047,7 +3059,7 @@ export default function Home() {
                     选择质量
                   </p>
                   <div className="mb-4 flex gap-1.5">
-                    {IMAGE_QUALITIES.map((q) => (
+                    {imageQualityOptions.map((q) => (
                       <button
                         key={q}
                         onClick={() => setImageQuality(q)}

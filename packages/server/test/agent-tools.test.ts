@@ -155,6 +155,32 @@ test("create_image_tasks：非法尺寸/质量容错回落默认", async () => {
   assert.equal(args[10], "high"); // 非法质量回落默认
 });
 
+test("create_image_tasks：五档质量仅用于两个 2.5 VIP 模型", async () => {
+  const { db, connCalls } = makeFakeDb();
+  const tools = buildAgentTools(
+    makeDeps({
+      db,
+      modelPrefs: { imageModel: "gpt-image-2.5-flare-vip", videoModel: "wan3.0-video-prime" },
+    })
+  );
+  await findTool(tools, "create_image_tasks").invoke({
+    items: [
+      { prompt: "猫", imageQuality: "xhigh" },
+      { prompt: "狗", imageQuality: "max" },
+    ],
+  });
+  const vipInserts = connCalls.filter((c) => c.sql.includes("INSERT INTO generation_records"));
+  assert.deepEqual(vipInserts.map((c) => c.args[10]), ["xhigh", "max"]);
+
+  const { db: legacyDb, connCalls: legacyCalls } = makeFakeDb();
+  const legacyTools = buildAgentTools(makeDeps({ db: legacyDb }));
+  await findTool(legacyTools, "create_image_tasks").invoke({
+    items: [{ prompt: "猫", imageQuality: "max" }],
+  });
+  const legacyInsert = legacyCalls.find((c) => c.sql.includes("INSERT INTO generation_records"))!;
+  assert.equal(legacyInsert.args[10], "high");
+});
+
 test("create_image_tasks：无参考图参数（文生图），media 恒为空", async () => {
   const { db, connCalls } = makeFakeDb();
   const tools = buildAgentTools(makeDeps({ db }));
@@ -245,7 +271,7 @@ test("create_video_tasks：参考资产转 MediaRef，非法参数容错回落",
         {
           prompt: "猫在跑",
           referenceAssetKeys: ["assets/images/7/a.png"],
-          ratio: "3:2", // 非法 → adaptive
+          ratio: "3:2", // 非法 → 16:9
           resolution: "4K", // 非法 → 720P
           duration: 99, // 非法 → -1
         },
@@ -261,7 +287,7 @@ test("create_video_tasks：参考资产转 MediaRef，非法参数容错回落",
     { type: "reference_image", key: "assets/images/7/a.png" },
   ]);
   assert.equal(args[8], "wan3.0-video");
-  assert.equal(args[9], "adaptive");
+  assert.equal(args[9], "16:9");
   assert.equal(args[10], "720P");
   assert.equal(args[11], -1);
 });
@@ -451,12 +477,12 @@ test("create_video_tasks 默认值链：prefs 命中 > 系统默认；自动时�
   assert.equal(args[9], "1:1");
   assert.equal(args[10], "480P");
 
-  // 无 prefs 且 item 未指定 → 系统默认 adaptive / 720P（自动时视频默认 720P）
+  // 无 prefs 且 item 未指定 → 系统默认 16:9 / 720P
   const { db: db3, connCalls: cc3 } = makeFakeDb();
   const tools3 = buildAgentTools(makeDeps({ db: db3 }));
   await findTool(tools3, "create_video_tasks").invoke({ items: [{ prompt: "猫在跑" }] });
   args = cc3.find((c) => c.sql.includes("INSERT INTO generation_records"))!
     .args as unknown[];
-  assert.equal(args[9], "adaptive");
+  assert.equal(args[9], "16:9");
   assert.equal(args[10], "720P");
 });

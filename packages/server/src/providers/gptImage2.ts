@@ -55,7 +55,7 @@ export interface GptImage2Provider extends GenerationProvider {
  * submit 只启动请求并立即返回本地 taskId，poll 查询内部 promise 结局
  * （未完结返回 running，不阻塞队列 worker）。
  * 拿到 b64 后：若队列注入了 onImageReady，立即转存 OSS 并释放 base64 内存，
- * poll 返回已落盘的 OSS key；服务重启后任务由队列重新入队重提（重新计费）。
+ * poll 返回已落盘的 OSS key；服务重启后任务置 submit_unknown，由人工确认后重试。
  * cancel(taskId)：任务被删除/判死时由队列调用，中止进行中的 fetch 并清除结局。
  */
 export function createGptImage2Provider(config: AppConfig): GptImage2Provider {
@@ -92,6 +92,7 @@ export function createGptImage2Provider(config: AppConfig): GptImage2Provider {
       form.append("prompt", input.prompt ?? "");
       form.append("size", size);
       form.append("quality", quality);
+      form.append("response_format", "b64_json");
       for (const m of input.media) {
         const r = await fetch(m.url, {
           // 合并 cancel 信号与本次下载超时（任一触发即中止）
@@ -127,6 +128,7 @@ export function createGptImage2Provider(config: AppConfig): GptImage2Provider {
           prompt: input.prompt ?? "",
           size,
           quality,
+          response_format: "b64_json",
         }),
         signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
       });
@@ -174,8 +176,8 @@ export function createGptImage2Provider(config: AppConfig): GptImage2Provider {
       sweep(); // poll 时顺手清扫（与旧实现一致）
       const entry = pending.get(taskId);
       if (!entry) {
-        // 正常不会发生（重启后任务会重新入队重提）；兜底防异常路径
-        return { status: "failed", error: "任务结局已丢失（服务重启），请重新生成" };
+        // 正常不会发生（重启后由恢复流程置 submit_unknown）；兜底防异常路径
+        return { status: "failed", error: "任务结局已丢失（服务重启），请人工重试" };
       }
       if (!entry.done) return { status: "running" };
       pending.delete(taskId); // 已取走结局，释放内存

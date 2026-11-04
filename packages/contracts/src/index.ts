@@ -37,7 +37,7 @@ export type ImageSize =
   | "auto";
 
 /** 图片生成质量 */
-export type ImageQuality = "low" | "medium" | "high";
+export type ImageQuality = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** 生成模式：文生视频 / 首尾帧 / 全能参考 */
 export type GenMode = "text" | "frames" | "reference";
@@ -217,6 +217,8 @@ const ImageQualitySchema = Type.Union([
   Type.Literal("low"),
   Type.Literal("medium"),
   Type.Literal("high"),
+  Type.Literal("xhigh"),
+  Type.Literal("max"),
 ]);
 
 /** 图片尺寸：auto 或任意 WxH（服务端再做 16 倍数/像素区间等硬性约束校验） */

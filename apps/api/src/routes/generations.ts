@@ -38,17 +38,16 @@ import type { AppDeps } from "../deps";
 
 const RESOLUTIONS = ["480P", "720P", "1080P"] as const;
 const RATIOS = ["adaptive", "16:9", "21:9", "9:16", "1:1", "4:3", "3:4"] as const;
-const MODELS = ["wan3.0-video", "wan3.0-video-prime"] as const;
+const MODELS = ["wan3.0-video-prime", "wan3.0-video"] as const;
 const MODES: GenMode[] = ["text", "frames", "reference"];
-// 图片生成（LaoZhang gpt-image 系列）白名单，首个为默认模型；
-// 2.5 的 -vip 渠道上游容量不足暂不可用（老张公告），恢复后可调回默认
+// 图片生成（LaoZhang gpt-image 系列）白名单，首个为默认模型
 const IMAGE_MODELS = [
-  "gpt-image-2-vip",
-  "gpt-image-2.5-web",
   "gpt-image-2.5-flare-vip",
   "gpt-image-2.5-sunburst-vip",
+  "gpt-image-2.5-web",
+  "gpt-image-2-vip",
 ] as const;
-const IMAGE_QUALITIES: ImageQuality[] = ["low", "medium", "high"];
+const IMAGE_QUALITIES: ImageQuality[] = ["low", "medium", "high", "xhigh", "max"];
 /**
  * 图片尺寸校验：auto 或任意 WxH（实测模型接受任意尺寸精确返回），
  * 但须满足官方硬性约束：最大边 ≤3840、宽高都是 16 的倍数、
@@ -277,16 +276,20 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           creationType === "image"
             ? IMAGE_MODELS.includes(body.model as (typeof IMAGE_MODELS)[number])
               ? (body.model as GenerationParams["model"])
-              : "gpt-image-2-vip"
+              : "gpt-image-2.5-flare-vip"
             : MODELS.includes(body.model as (typeof MODELS)[number])
               ? (body.model as GenerationParams["model"])
-              : "wan3.0-video";
+              : "wan3.0-video-prime";
         const imageSize: ImageSize = parseImageSize(body.imageSize) ?? "1536x1024";
-        const imageQuality: ImageQuality = IMAGE_QUALITIES.includes(
-          body.imageQuality as ImageQuality
-        )
-          ? (body.imageQuality as ImageQuality)
-          : "high";
+        const supportsFiveQualities =
+          model === "gpt-image-2.5-flare-vip" ||
+          model === "gpt-image-2.5-sunburst-vip";
+        const requestedQuality = body.imageQuality as ImageQuality;
+        const imageQuality: ImageQuality =
+          IMAGE_QUALITIES.includes(requestedQuality) &&
+          (supportsFiveQualities || !["xhigh", "max"].includes(requestedQuality))
+            ? requestedQuality
+            : "high";
         const resolution = RESOLUTIONS.includes(
           body.resolution as (typeof RESOLUTIONS)[number]
         )
@@ -294,7 +297,7 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           : "720P";
         const ratio = RATIOS.includes(body.ratio as (typeof RATIOS)[number])
           ? (body.ratio as GenerationParams["ratio"])
-          : "adaptive";
+          : "16:9";
 
         // 时长仅视频有效；图片任务占位 -1（列 NOT NULL，无语义）
         const duration = creationType === "image" ? -1 : Number(body.duration);

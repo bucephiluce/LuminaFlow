@@ -55,7 +55,7 @@ export interface AgentToolDeps {
 /* ---- 与 generations 路由一致的参数白名单/容错规则（不改 apps/api，故此处复刻） ---- */
 const VIDEO_RATIOS = ["adaptive", "16:9", "21:9", "9:16", "1:1", "4:3", "3:4"] as const;
 const VIDEO_RESOLUTIONS = ["480P", "720P", "1080P"] as const;
-const IMAGE_QUALITIES: ImageQuality[] = ["low", "medium", "high"];
+const IMAGE_QUALITIES: ImageQuality[] = ["low", "medium", "high", "xhigh", "max"];
 
 /**
  * 图片尺寸校验（规则同 routes/generations.ts 的 parseImageSize）：
@@ -228,9 +228,15 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
         // 白名单外参数容错回落（同 generations 路由语义）
         const imageSize =
           parseImageSize(item.imageSize) ?? prefsSize ?? "1536x1024";
-        const imageQuality = IMAGE_QUALITIES.includes(item.imageQuality as ImageQuality)
-          ? (item.imageQuality as ImageQuality)
-          : "high";
+        const supportsFiveQualities =
+          deps.modelPrefs.imageModel === "gpt-image-2.5-flare-vip" ||
+          deps.modelPrefs.imageModel === "gpt-image-2.5-sunburst-vip";
+        const requestedQuality = item.imageQuality as ImageQuality;
+        const imageQuality =
+          IMAGE_QUALITIES.includes(requestedQuality) &&
+          (supportsFiveQualities || !["xhigh", "max"].includes(requestedQuality))
+            ? requestedQuality
+            : "high";
         const params: GenerationParams = {
           mode: "reference",
           prompt,
@@ -268,7 +274,7 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
     imageQuality: z
       .string()
       .optional()
-      .describe("质量：low/medium/high，默认 high"),
+      .describe("质量：low/medium/high；两个 2.5 VIP 模型另有 xhigh/max，默认 high"),
   };
 
   const createImageTasksTool = tool(
@@ -333,14 +339,14 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
             }
             return { type: "reference_image" as const, key };
           });
-          // 默认值链：item 指定 > 会话 prefs > 系统默认（adaptive / 720P）
+          // 默认值链：item 指定 > 会话 prefs > 系统默认（16:9 / 720P）
           const ratio = VIDEO_RATIOS.includes(item.ratio as (typeof VIDEO_RATIOS)[number])
             ? (item.ratio as GenerationParams["ratio"])
             : VIDEO_RATIOS.includes(
                   deps.modelPrefs.videoRatio as (typeof VIDEO_RATIOS)[number]
                 )
               ? (deps.modelPrefs.videoRatio as GenerationParams["ratio"])
-              : "adaptive";
+              : "16:9";
           const resolution = VIDEO_RESOLUTIONS.includes(
             item.resolution as (typeof VIDEO_RESOLUTIONS)[number]
           )

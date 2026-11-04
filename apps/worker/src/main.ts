@@ -346,7 +346,7 @@ async function main(): Promise<void> {
   };
 
   // Agent 执行侧：LLM 工具循环（agent.run）+ 生成终态推进（agent.progress）。
-  // 系统默认模型与 generations 路由白名单默认值一致（gpt-image-2-vip / wan3.0-video）。
+  // 系统默认模型与 generations 路由白名单默认值一致。
   const agentRunDeps: AgentRunDeps = {
     getSession: (id) => getAgentSession(db, id),
     acquire: (id) => acquireSessionRun(db, id),
@@ -387,8 +387,8 @@ async function main(): Promise<void> {
         .catch(() => {});
     },
     contextMaxTokens: config.agent.contextMaxTokens,
-    defaultImageModel: "gpt-image-2-vip",
-    defaultVideoModel: "wan3.0-video",
+    defaultImageModel: "gpt-image-2.5-flare-vip",
+    defaultVideoModel: "wan3.0-video-prime",
     logger,
   };
 
