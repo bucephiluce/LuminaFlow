@@ -106,6 +106,36 @@ test("2.6 VIP 图生 GIF：参数进入 edits multipart", async (t) => {
   assert.equal((await provider.poll(taskId)).status, "succeeded");
 });
 
+test("2.6 Web 图生 GIF：走 edits multipart 并透传帧参数", async (t) => {
+  let url = "";
+  let form: FormData | undefined;
+  t.mock.method(globalThis, "fetch", async (inputUrl: string | URL | Request, init?: RequestInit) => {
+    if (String(inputUrl) === "signed://reference") {
+      return new Response(Buffer.from("reference"));
+    }
+    url = String(inputUrl);
+    form = init?.body as FormData;
+    return Response.json({ data: [{ b64_json: GIF_B64 }] });
+  });
+  const provider = createGptImage2Provider(config());
+  const { taskId } = await provider.submit(
+    input({
+      media: [{ type: "reference_image", url: "signed://reference" }],
+      imageOutputFormat: "gif",
+      imageComplexity: "medium",
+      imageFrameCount: 4,
+      imageFrameDurationMs: 120,
+    })
+  );
+  await settle();
+  assert.equal(url, "https://api.example/v1/images/edits");
+  assert.equal(form?.get("output_format"), "gif");
+  assert.equal(form?.get("complexity"), "medium");
+  assert.equal(form?.get("frame_count"), "4");
+  assert.equal(form?.get("frame_duration_ms"), "120");
+  assert.equal((await provider.poll(taskId)).status, "succeeded");
+});
+
 test("透明 PNG 与 2.6 Web SVG 参数正确透传", async (t) => {
   const bodies: Record<string, unknown>[] = [];
   t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {

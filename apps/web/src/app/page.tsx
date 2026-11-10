@@ -874,11 +874,7 @@ export default function Home() {
     let nextFormat = formats.includes(imageOutputFormat as "png")
       ? imageOutputFormat
       : "png";
-    if (
-      model === "gpt-image-2.6-web" &&
-      hasImageRefs &&
-      (nextFormat === "gif" || nextFormat === "svg")
-    ) {
+    if (model === "gpt-image-2.6-web" && hasImageRefs && nextFormat === "svg") {
       nextFormat = "png";
     }
     if (nextFormat !== imageOutputFormat) setImageOutputFormat(nextFormat);
@@ -2018,12 +2014,8 @@ export default function Home() {
     if (isImage) {
       if (!prompt.trim() && media.length === 0)
         return "提示词与参考图至少填写一项";
-      if (
-        model === "gpt-image-2.6-web" &&
-        media.length > 0 &&
-        (imageOutputFormat === "gif" || imageOutputFormat === "svg")
-      ) {
-        return "2.6 Web 图生图仅支持 PNG/JPEG/WebP";
+      if (model === "gpt-image-2.6-web" && media.length > 0 && imageOutputFormat === "svg") {
+        return "2.6 Web 的 SVG 仅支持文生图，图生图请改用 GIF/PNG/JPEG/WebP";
       }
       if (isGif) {
         if (!Number.isInteger(imageFrameCount) || imageFrameCount < 2 || imageFrameCount > maxGifFrames) {
@@ -3218,14 +3210,12 @@ export default function Home() {
                   <div className="mb-4 flex gap-1.5">
                     {imageFormatsOf(model).map((format) => {
                       const disabled =
-                        model === "gpt-image-2.6-web" &&
-                        hasImageRefs &&
-                        (format === "gif" || format === "svg");
+                        model === "gpt-image-2.6-web" && hasImageRefs && format === "svg";
                       return (
                         <button
                           key={format}
                           disabled={disabled}
-                          title={disabled ? "2.6 Web 图生图不支持 GIF/SVG" : undefined}
+                          title={disabled ? "SVG 仅支持文生图；图生图可使用 GIF" : undefined}
                           onClick={() => setImageOutputFormat(format)}
                           className={`flex-1 rounded-full border px-3 py-1.5 text-xs transition disabled:cursor-not-allowed disabled:opacity-40 ${
                             imageOutputFormat === format

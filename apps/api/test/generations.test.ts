@@ -137,13 +137,25 @@ test("2.5 Web 透明 PNG 可创建并落库", async () => {
   await app.close();
 });
 
-test("Web 图生图禁 GIF/SVG，VIP 禁 SVG，均在建单前拒绝", async () => {
-  const cases = [
+test("2.6 Web 图生 GIF 可创建并保留参考图", async () => {
+  const { db, connCalls } = makeDb();
+  const app = await buildApp(depsWithDb(db));
+  const res = await app.inject(
     post({
       imageOutputFormat: "gif",
       imageSize: "1024x1024",
       mediaIds: [{ type: "reference_image", key: `assets/images/${TEST_USER.id}/ref.png` }],
-    }),
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  const args = imageInsert(connCalls);
+  assert.equal(args[16], "gif");
+  assert.match(String(args[7]), /reference_image/);
+  await app.close();
+});
+
+test("Web 图生 SVG 与 VIP SVG 均在建单前拒绝", async () => {
+  const cases = [
     post({
       imageOutputFormat: "svg",
       mediaIds: [{ type: "reference_image", key: `assets/images/${TEST_USER.id}/ref.png` }],

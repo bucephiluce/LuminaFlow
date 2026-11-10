@@ -339,9 +339,9 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           creationType === "image" &&
           media.length > 0 &&
           model === "gpt-image-2.6-web" &&
-          (imageOutputFormat === "gif" || imageOutputFormat === "svg")
+          imageOutputFormat === "svg"
         ) {
-          return reply.code(400).send({ error: "2.6 Web 的图生图仅支持 PNG/JPEG/WebP" });
+          return reply.code(400).send({ error: "2.6 Web 的 SVG 仅支持文生图，图生图请改用 GIF/PNG/JPEG/WebP" });
         }
 
         let imageFrameCount: number | undefined;
