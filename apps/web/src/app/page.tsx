@@ -71,8 +71,18 @@ const RATIOS: { value: string; label: string }[] = [
   { value: "9:16", label: "9:16" },
 ];
 const IMAGE_QUALITIES = ["low", "medium", "high", "xhigh", "max"] as const;
+const IMAGE_COMPLEXITIES = ["low", "medium", "high"] as const;
+const IMAGE_FORMAT_LABELS = { png: "PNG", jpeg: "JPEG", webp: "WebP", gif: "GIF", svg: "SVG" } as const;
+const VIP_GIF_SIZES = ["816x816", "1024x768", "768x1024"] as const;
 const supportsFiveImageQualities = (model: string) =>
   model === "gpt-image-2.5-flare-vip" || model === "gpt-image-2.5-sunburst-vip";
+const isImage26 = (model: string) => model.startsWith("gpt-image-2.6-");
+const imageFormatsOf = (model: string): (keyof typeof IMAGE_FORMAT_LABELS)[] =>
+  model === "gpt-image-2.6-web"
+    ? ["png", "jpeg", "webp", "gif", "svg"]
+    : isImage26(model)
+      ? ["png", "gif"]
+      : ["png"];
 // 图片生成分辨率表（10 比例 × 3 档；gpt-image 系列实测接受任意 WxH，不限文档列表）
 const IMAGE_RESOLUTION_ROWS: { ratio: string; tiers: [string, string, string] }[] = [
   { ratio: "1:1", tiers: ["1024×1024", "2048×2048", "2880×2880"] },
@@ -368,6 +378,11 @@ function buildInfoRows(task: GenerationTask): [string, string][] {
       ["模型", modelLabelOf(p.model)],
       ["尺寸", p.imageSize === "auto" ? "自动" : (p.imageSize ?? "-")],
       ["质量", p.imageQuality ?? "-"],
+      ["格式", (p.imageOutputFormat ?? "png").toUpperCase()],
+      ...(p.imageComplexity ? [["规划力度", p.imageComplexity] as [string, string]] : []),
+      ...(p.imageBackground === "transparent" ? [["背景", "透明"] as [string, string]] : []),
+      ...(p.imageFrameCount ? [["GIF 帧数", String(p.imageFrameCount)] as [string, string]] : []),
+      ...(p.imageFrameDurationMs ? [["每帧时长", `${p.imageFrameDurationMs}ms`] as [string, string]] : []),
       ["创建时间", fmtTime(task.createdAt)],
       ["完成时间", fmtTime(task.updatedAt)],
       ...(task.error ? [["错误", task.error] as [string, string]] : []),
@@ -459,6 +474,8 @@ function TaskCard({
             <span>{p.imageSize === "auto" ? "自动尺寸" : p.imageSize}</span>
             <span className="text-faint/60">·</span>
             <span>质量 {p.imageQuality}</span>
+            <span className="text-faint/60">·</span>
+            <span>{(p.imageOutputFormat ?? "png").toUpperCase()}</span>
           </>
         ) : (
           <>
@@ -592,7 +609,7 @@ function TaskCard({
               onClick={() =>
                 downloadAsset(
                   task.videoKey!,
-                  `${task.id}.${isImageTask ? "png" : "mp4"}`
+                  `${task.id}.${isImageTask ? (task.videoKey!.split(".").pop() ?? "png") : "mp4"}`
                 )
               }
               title={isImageTask ? "下载图片" : "下载视频"}
@@ -792,6 +809,21 @@ export default function Home() {
   const [imageQuality, setImageQuality] = useState<string>(
     snap?.imageQuality ?? "high"
   );
+  const [imageOutputFormat, setImageOutputFormat] = useState<string>(
+    snap?.imageOutputFormat ?? "png"
+  );
+  const [imageComplexity, setImageComplexity] = useState<string>(
+    snap?.imageComplexity ?? "high"
+  );
+  const [imageFrameCount, setImageFrameCount] = useState(
+    snap?.imageFrameCount ?? 9
+  );
+  const [imageFrameDurationMs, setImageFrameDurationMs] = useState(
+    snap?.imageFrameDurationMs ?? 200
+  );
+  const [imageBackground, setImageBackground] = useState<string>(
+    snap?.imageBackground ?? "auto"
+  );
   const isImage = creationType === "image";
   // Agent 模式：主区域换 AgentPanel、composer 换 AgentComposer（视频/图片参数区整体隐藏）
   const isAgent = creationType === "agent";
@@ -828,6 +860,54 @@ export default function Home() {
   const [lastFrame, setLastFrame] = useState<Chip | null>(
     snap?.lastFrame ?? null
   );
+  const hasImageRefs = refChips.some((c) => c.kind === "image");
+  const isGif = isImage && imageOutputFormat === "gif";
+  const maxGifFrames =
+    model === "gpt-image-2.6-web" ? 64 : imageSize === "816x816" ? 12 : 9;
+
+  // 按线路能力收敛参数，避免模型/参考图切换后提交上游必然拒绝的组合
+  useEffect(() => {
+    if (!isImage) return;
+    const formats = imageFormatsOf(model);
+    let nextFormat = formats.includes(imageOutputFormat as "png")
+      ? imageOutputFormat
+      : "png";
+    if (
+      model === "gpt-image-2.6-web" &&
+      hasImageRefs &&
+      (nextFormat === "gif" || nextFormat === "svg")
+    ) {
+      nextFormat = "png";
+    }
+    if (nextFormat !== imageOutputFormat) setImageOutputFormat(nextFormat);
+
+    let nextSize = imageSize;
+    if (nextFormat === "gif") {
+      if (model === "gpt-image-2.6-web" && nextSize === "auto") {
+        nextSize = "1024x1024";
+      } else if (
+        model !== "gpt-image-2.6-web" &&
+        !(VIP_GIF_SIZES as readonly string[]).includes(nextSize)
+      ) {
+        nextSize = "816x816";
+      }
+      if (nextSize !== imageSize) setImageSize(nextSize);
+      const limit = model === "gpt-image-2.6-web" ? 64 : nextSize === "816x816" ? 12 : 9;
+      if (imageFrameCount < 2) setImageFrameCount(2);
+      else if (imageFrameCount > limit) setImageFrameCount(limit);
+      if (imageBackground !== "auto") setImageBackground("auto");
+    } else if (imageBackground === "transparent" && (nextFormat !== "png" || !model.endsWith("-vip"))) {
+      setImageBackground("auto");
+    }
+  }, [
+    isImage,
+    model,
+    imageOutputFormat,
+    imageSize,
+    imageFrameCount,
+    imageBackground,
+    hasImageRefs,
+  ]);
 
   const [openPop, setOpenPop] = useState<Pop>(null);
   const [linkInput, setLinkInput] = useState("");
@@ -1664,6 +1744,11 @@ export default function Home() {
       watermark,
       imageSize,
       imageQuality,
+      imageOutputFormat,
+      imageComplexity,
+      imageFrameCount,
+      imageFrameDurationMs,
+      imageBackground,
       refChips,
       firstFrame,
       lastFrame,
@@ -1697,6 +1782,11 @@ export default function Home() {
     watermark,
     imageSize,
     imageQuality,
+    imageOutputFormat,
+    imageComplexity,
+    imageFrameCount,
+    imageFrameDurationMs,
+    imageBackground,
     refChips,
     firstFrame,
     lastFrame,
@@ -1712,7 +1802,7 @@ export default function Home() {
     setPrompt(d?.prompt ?? "");
     setModel(
       d?.model ??
-      (creationType === "image" ? "gpt-image-2.5-flare-vip" : "wan3.0-video-prime")
+      (creationType === "image" ? "gpt-image-2.6-web" : "wan3.0-video-prime")
     );
     setResolution(d?.resolution ?? "720P");
     setRatio(d?.ratio ?? "16:9");
@@ -1725,6 +1815,11 @@ export default function Home() {
     setWatermark(d?.watermark ?? false);
     setImageSize(d?.imageSize ?? "1536x1024");
     setImageQuality(d?.imageQuality ?? "high");
+    setImageOutputFormat(d?.imageOutputFormat ?? "png");
+    setImageComplexity(d?.imageComplexity ?? "high");
+    setImageFrameCount(d?.imageFrameCount ?? 9);
+    setImageFrameDurationMs(d?.imageFrameDurationMs ?? 200);
+    setImageBackground(d?.imageBackground ?? "auto");
     setRefChips(d?.refChips ?? []);
     setFirstFrame(d?.firstFrame ?? null);
     setLastFrame(d?.lastFrame ?? null);
@@ -1921,6 +2016,27 @@ export default function Home() {
     if (isImage) {
       if (!prompt.trim() && media.length === 0)
         return "提示词与参考图至少填写一项";
+      if (
+        model === "gpt-image-2.6-web" &&
+        media.length > 0 &&
+        (imageOutputFormat === "gif" || imageOutputFormat === "svg")
+      ) {
+        return "2.6 Web 图生图仅支持 PNG/JPEG/WebP";
+      }
+      if (isGif) {
+        if (!Number.isInteger(imageFrameCount) || imageFrameCount < 2 || imageFrameCount > maxGifFrames) {
+          return `GIF 帧数必须是 2-${maxGifFrames} 的整数`;
+        }
+        if (
+          !Number.isInteger(imageFrameDurationMs) ||
+          imageFrameDurationMs < 20 ||
+          (model === "gpt-image-2.6-web" && imageFrameDurationMs > 2000)
+        ) {
+          return model === "gpt-image-2.6-web"
+            ? "GIF 每帧时长必须是 20-2000ms 的整数"
+            : "GIF 每帧时长至少为 20ms，且必须是整数";
+        }
+      }
       return null;
     }
     if (mode === "frames" && !media.some((m) => m.type === "first_frame"))
@@ -1959,6 +2075,11 @@ export default function Home() {
           watermark,
           imageSize,
           imageQuality,
+          imageOutputFormat,
+          imageComplexity,
+          imageFrameCount,
+          imageFrameDurationMs,
+          imageBackground,
         }),
       });
       const data = await res.json();
@@ -2018,6 +2139,11 @@ export default function Home() {
     setResolution(p.resolution);
     setImageSize(p.imageSize ?? "1536x1024");
     setImageQuality(p.imageQuality ?? "high");
+    setImageOutputFormat(p.imageOutputFormat ?? "png");
+    setImageComplexity(p.imageComplexity ?? "high");
+    setImageFrameCount(p.imageFrameCount ?? 9);
+    setImageFrameDurationMs(p.imageFrameDurationMs ?? 200);
+    setImageBackground(p.imageBackground ?? "auto");
     setSmartDuration(p.duration === -1);
     if (p.duration !== -1) setDuration(p.duration);
     setAudio(p.audio);
@@ -2867,7 +2993,7 @@ export default function Home() {
                     setOpenPop(openPop === "format" ? null : "format")
                   }
                   className={toolBtn}
-                  title={isImage ? "尺寸 / 质量 / 数量" : "比例 / 分辨率 / 时长 / 数量"}
+                  title={isImage ? "尺寸 / 质量 / 输出格式 / 数量" : "比例 / 分辨率 / 时长 / 数量"}
                 >
                   {isImage ? (
                     <>
@@ -2875,6 +3001,8 @@ export default function Home() {
                       {imageSize === "auto" ? "自动" : imageSize}
                       <span className="mx-0.5 text-faint/50">·</span>
                       {imageQuality}
+                      <span className="mx-0.5 text-faint/50">·</span>
+                      {imageOutputFormat.toUpperCase()}
                       <span className="mx-0.5 text-faint/50">·</span>
                       {count}
                     </>
@@ -2999,65 +3127,75 @@ export default function Home() {
               {openPop === "format" && isImage && (
                 <div
                   data-pop
-                  className="absolute bottom-full left-1/2 z-40 mb-2 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop"
+                  className="absolute bottom-full left-1/2 z-40 mb-2 max-h-[75vh] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 overflow-y-auto rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop"
                 >
-                  {/* 选择尺寸：1K/2K/4K 三排 × 10 比例，直选作为 API size 参数提交 */}
                   <p className="mb-2 text-xs font-medium text-muted">
                     选择尺寸
                     <span className="ml-1.5 font-normal text-faint">
                       直接作为生成尺寸（size 参数）
                     </span>
                   </p>
-                  <div className="mb-4 overflow-x-auto">
-                    {RES_TIER_LABELS.map((tier, ti) => (
-                      <div
-                        key={tier}
-                        className="mb-1.5 flex items-center gap-1.5"
-                      >
-                        <span className="w-8 shrink-0 text-xs font-medium text-faint">
-                          {tier}
-                        </span>
-                        {IMAGE_RESOLUTION_ROWS.map((row) => {
-                          const dim = row.tiers[ti];
-                          const size = dim.replace("×", "x"); // API 参数格式
-                          return (
-                            <button
-                              key={row.ratio}
-                              onClick={() => setImageSize(size)}
-                              className={`flex w-16 shrink-0 flex-col items-center gap-0.5 rounded-xl border py-1.5 transition ${
-                                imageSize === size
-                                  ? "border-accent bg-accent-soft text-accent"
-                                  : "border-hairline text-muted hover:border-faint"
-                              }`}
-                            >
-                              <span className="text-xs">{row.ratio}</span>
-                              <span className="font-mono text-[10px] text-faint">
-                                {dim}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ))}
-                    {/* auto：由模型判断尺寸 */}
-                    <div className="mt-2 flex gap-1.5">
-                      <button
-                        onClick={() => setImageSize("auto")}
-                        className={`rounded-full border px-3 py-1.5 text-xs transition ${
-                          imageSize === "auto"
-                            ? "border-accent bg-accent-soft text-accent"
-                            : "border-hairline text-muted hover:border-faint"
-                        }`}
-                      >
-                        自动 auto（由模型判断）
-                      </button>
+                  {isGif && model !== "gpt-image-2.6-web" ? (
+                    <div className="mb-4 flex gap-1.5">
+                      {VIP_GIF_SIZES.map((size) => (
+                        <button
+                          key={size}
+                          onClick={() => setImageSize(size)}
+                          className={`rounded-full border px-3 py-1.5 font-mono text-xs transition ${
+                            imageSize === size
+                              ? "border-accent bg-accent-soft text-accent"
+                              : "border-hairline text-muted hover:border-faint"
+                          }`}
+                        >
+                          {size}
+                        </button>
+                      ))}
                     </div>
-                  </div>
+                  ) : (
+                    <div className="mb-4 overflow-x-auto">
+                      {RES_TIER_LABELS.map((tier, ti) => (
+                        <div key={tier} className="mb-1.5 flex items-center gap-1.5">
+                          <span className="w-8 shrink-0 text-xs font-medium text-faint">
+                            {tier}
+                          </span>
+                          {IMAGE_RESOLUTION_ROWS.map((row) => {
+                            const dim = row.tiers[ti];
+                            const size = dim.replace("×", "x");
+                            return (
+                              <button
+                                key={row.ratio}
+                                onClick={() => setImageSize(size)}
+                                className={`flex w-16 shrink-0 flex-col items-center gap-0.5 rounded-xl border py-1.5 transition ${
+                                  imageSize === size
+                                    ? "border-accent bg-accent-soft text-accent"
+                                    : "border-hairline text-muted hover:border-faint"
+                                }`}
+                              >
+                                <span className="text-xs">{row.ratio}</span>
+                                <span className="font-mono text-[10px] text-faint">{dim}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ))}
+                      {!isGif && (
+                        <div className="mt-2 flex gap-1.5">
+                          <button
+                            onClick={() => setImageSize("auto")}
+                            className={`rounded-full border px-3 py-1.5 text-xs transition ${
+                              imageSize === "auto"
+                                ? "border-accent bg-accent-soft text-accent"
+                                : "border-hairline text-muted hover:border-faint"
+                            }`}
+                          >
+                            自动 auto（由模型判断）
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <GradientDash />
-                  {/* 选择质量 */}
-                  <p className="mb-2 text-xs font-medium text-muted">
-                    选择质量
-                  </p>
+                  <p className="mb-2 text-xs font-medium text-muted">选择质量</p>
                   <div className="mb-4 flex gap-1.5">
                     {imageQualityOptions.map((q) => (
                       <button
@@ -3074,10 +3212,107 @@ export default function Home() {
                     ))}
                   </div>
                   <GradientDash />
-                  {/* 选择生成数量 */}
-                  <p className="mb-2 text-xs font-medium text-muted">
-                    选择生成数量
-                  </p>
+                  <p className="mb-2 text-xs font-medium text-muted">输出格式</p>
+                  <div className="mb-4 flex gap-1.5">
+                    {imageFormatsOf(model).map((format) => {
+                      const disabled =
+                        model === "gpt-image-2.6-web" &&
+                        hasImageRefs &&
+                        (format === "gif" || format === "svg");
+                      return (
+                        <button
+                          key={format}
+                          disabled={disabled}
+                          title={disabled ? "2.6 Web 图生图不支持 GIF/SVG" : undefined}
+                          onClick={() => setImageOutputFormat(format)}
+                          className={`flex-1 rounded-full border px-3 py-1.5 text-xs transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                            imageOutputFormat === format
+                              ? "border-accent bg-accent-soft text-accent"
+                              : "border-hairline text-muted hover:border-faint"
+                          }`}
+                        >
+                          {IMAGE_FORMAT_LABELS[format]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {isImage26(model) && (
+                    <>
+                      <GradientDash />
+                      <p className="mb-2 text-xs font-medium text-muted">
+                        规划力度
+                        <span className="ml-1.5 font-normal text-faint">complexity（独立于质量）</span>
+                      </p>
+                      <div className="mb-4 flex gap-1.5">
+                        {IMAGE_COMPLEXITIES.map((value) => (
+                          <button
+                            key={value}
+                            onClick={() => setImageComplexity(value)}
+                            className={`flex-1 rounded-full border py-1.5 text-xs transition ${
+                              imageComplexity === value
+                                ? "border-accent bg-accent-soft text-accent"
+                                : "border-hairline text-muted hover:border-faint"
+                            }`}
+                          >
+                            {value}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                  {imageOutputFormat === "png" && model.endsWith("-vip") && (
+                    <>
+                      <GradientDash />
+                      <p className="mb-2 text-xs font-medium text-muted">图片背景</p>
+                      <div className="mb-4 flex gap-1.5">
+                        {(["auto", "transparent"] as const).map((value) => (
+                          <button
+                            key={value}
+                            onClick={() => setImageBackground(value)}
+                            className={`flex-1 rounded-full border py-1.5 text-xs transition ${
+                              imageBackground === value
+                                ? "border-accent bg-accent-soft text-accent"
+                                : "border-hairline text-muted hover:border-faint"
+                            }`}
+                          >
+                            {value === "auto" ? "默认" : "透明背景"}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                  {isGif && (
+                    <>
+                      <GradientDash />
+                      <div className="mb-4 grid grid-cols-2 gap-3">
+                        <label className="text-xs font-medium text-muted">
+                          GIF 帧数（2-{maxGifFrames}）
+                          <input
+                            type="number"
+                            min={2}
+                            max={maxGifFrames}
+                            value={imageFrameCount}
+                            onChange={(e) => setImageFrameCount(Number(e.target.value))}
+                            className="mt-2 w-full rounded-xl border border-hairline bg-paper px-3 py-2 font-mono text-sm text-ink outline-none focus:border-accent"
+                          />
+                        </label>
+                        <label className="text-xs font-medium text-muted">
+                          每帧时长（ms）
+                          <input
+                            type="number"
+                            min={20}
+                            max={model === "gpt-image-2.6-web" ? 2000 : undefined}
+                            step={20}
+                            value={imageFrameDurationMs}
+                            onChange={(e) => setImageFrameDurationMs(Number(e.target.value))}
+                            className="mt-2 w-full rounded-xl border border-hairline bg-paper px-3 py-2 font-mono text-sm text-ink outline-none focus:border-accent"
+                          />
+                        </label>
+                      </div>
+                    </>
+                  )}
+                  <GradientDash />
+                  <p className="mb-2 text-xs font-medium text-muted">选择生成数量</p>
                   <div className="flex gap-1.5">
                     {[1, 2, 3, 4].map((n) => (
                       <button

@@ -7,6 +7,9 @@ import type {
   CreationType,
   GenerationParams,
   GenerationTask,
+  ImageBackground,
+  ImageComplexity,
+  ImageOutputFormat,
   ImageQuality,
   ImageSize,
   MediaRef,
@@ -37,6 +40,11 @@ export interface TaskRow {
   prompt_extend: number;
   watermark: number;
   seed: number | null;
+  image_output_format?: ImageOutputFormat | null;
+  image_complexity?: ImageComplexity | null;
+  image_frame_count?: number | null;
+  image_frame_duration_ms?: number | null;
+  image_background?: ImageBackground | null;
   video_path: string | null;
   error: string | null;
   created_at: Date | string;
@@ -81,6 +89,11 @@ export function rowToTask(row: TaskRow): GenerationTask {
         ? {
             imageSize: row.ratio as ImageSize,
             imageQuality: row.resolution as ImageQuality,
+            imageOutputFormat: row.image_output_format ?? "png",
+            imageComplexity: row.image_complexity ?? undefined,
+            imageFrameCount: row.image_frame_count ?? undefined,
+            imageFrameDurationMs: row.image_frame_duration_ms ?? undefined,
+            imageBackground: row.image_background ?? "auto",
           }
         : {}),
     },

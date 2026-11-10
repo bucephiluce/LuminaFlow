@@ -1,6 +1,6 @@
 # LuminaFlow
 
-AI 视频/图片生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格）。当前接入 **通义万相 Wan3.0 视频生成**（阿里云百炼 / DashScope）与 **GPT Image 系列图片生成**（LaoZhang 聚合 API，OpenAI images 协议；gpt-image-2-vip / gpt-image-2.5-web / gpt-image-2.5-flare-vip / gpt-image-2.5-sunburst-vip 四模型接口一致），架构上通过 provider 抽象 + 注册表支持后续接入更多生图/视频模型。
+AI 视频/图片生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格）。当前接入 **通义万相 Wan3.0 视频生成**（阿里云百炼 / DashScope）与 **GPT Image 系列图片生成**（LaoZhang 聚合 API，OpenAI images 协议；gpt-image-2-vip、2.5 Web/Flare VIP/Sunburst VIP、2.6 Web/Flare VIP/Sunburst VIP，接口一致，不接官转），架构上通过 provider 抽象 + 注册表支持后续接入更多生图/视频模型。
 
 > 维护者请先读 [AGENTS.md](AGENTS.md)：工作流、约定与已踩过的坑都在那里。
 
@@ -31,17 +31,17 @@ pnpm monorepo（pnpm@11.21.0 固定，Node >= 24，TypeScript strict），三个
 - 登录认证：用户名/密码登录（httpOnly 会话 cookie，7 天，生产环境 secure），未登录访问一律跳转 /login（API 返回 401）；**登录防爆破限流**（IP+username 连续失败 5 次锁 15 分钟，Redis 计数、跨实例共享；Redis 不可用时登录接口 fail-closed 返回 503）；**注册接口默认关闭**（`OPEN_REGISTER`）
 - 左侧固定窄导航（✨ 生成 / 🗂 资产）+ 生成页内**二级对话栏**（w-56，可收起）：「开启创作」+「新对话」按钮 + 最近对话列表（封面小图 + 标题，点击切换，悬停删除，底部退出登录）
 - 对话体系：生成记录按对话分组；默认进入「默认创作」；对话仍叫「新对话」时自动用首条 prompt 前 6 字命名，封面自动取最新成功记录
-- 创作类型（工具栏切换）：**视频生成**（默认 Wan3.0-Video-Prime 高速版 / 16:9，可选 Wan3.0-Video 标准版）/ **图片生成**（默认 GPT Image 2.5 Flare VIP，$0.03/次；可选 2.5 Sunburst VIP、2.5 Web、上一代 GPT Image 2 VIP）
+- 创作类型（工具栏切换）：**视频生成**（默认 Wan3.0-Video-Prime 高速版 / 16:9，可选 Wan3.0-Video 标准版）/ **图片生成**（默认 GPT Image 2.6 Web，$0.03/次；可选 2.6 Flare/Sunburst VIP、2.5 三线路、上一代 GPT Image 2 VIP）
 - 视频生成两种模式（工具栏切换，对应 Wan3.0 多模态输入的互斥规则）：
   - **全能模式**：参考图 ≤10、参考视频 ≤5、参考音频 ≤5、文档 `file` ≤1、网页链接 `link` ≤1（file 与 link 互斥），prompt 中可用「图1」「视频1」「音频1」按同类素材顺序引用（@ 按钮或输入 @ 触发，输入框内内嵌缩略图渲染）；**零素材只填 prompt 也可提交（即文生视频）**
   - **首尾帧**：首帧图必传 + 尾帧图可选
-- 图片生成：默认模型 gpt-image-2.5-flare-vip；format 弹层尺寸区为 **1K/2K/4K 三排 × 10 比例共 30 档分辨率直选**（另有「自动 auto」，默认 1536×1024），**选中值直接作为 API 的 size 参数提交**（gpt-image 系列实测接受任意 WxH 精确返回，route 校验放宽为 auto 或每维 256-8192 的任意 WxH）、数量 1-4；Flare VIP / Sunburst VIP 支持 low/medium/high/xhigh/max 五档质量（默认 high），其他图片线路保留 low/medium/high；**参考图 ≤5 张（有参考图走图生图 /images/edits，无则文生图 /images/generations）**，prompt 中可用「图1」~「图5」按参考图顺序引用（@ 按钮或键入 @ 触发，**multipart 中 image 文件顺序与编号一致：图1=第 1 张参考图**），产物为 PNG
+- 图片生成：默认模型 gpt-image-2.6-web；format 弹层尺寸区为 **1K/2K/4K 三排 × 10 比例共 30 档分辨率直选**（另有「自动 auto」，默认 1536×1024），**选中值直接作为 API 的 size 参数提交**、数量 1-4；两个 2.5 VIP 支持 low/medium/high/xhigh/max 五档质量（默认 high），其他图片线路为 low/medium/high；2.6 新增 **complexity（low/medium/high，默认 high）**、输出格式与 GIF 帧数/每帧时长：2.6 Web 支持 PNG/JPEG/WebP/GIF/SVG，2.6 VIP 支持 PNG/GIF（不支持 xhigh/max/SVG）；VIP PNG 可选透明背景；**参考图 ≤5 张（有参考图走图生图 /images/edits，无则文生图 /images/generations）**，prompt 中可用「图1」~「图5」按参考图顺序引用（@ 按钮或键入 @ 触发，**multipart 中 image 文件顺序与编号一致：图1=第 1 张参考图**）；Web 图生图禁 GIF/SVG，VIP GIF 尺寸限 816×816、1024×768、768×1024
 - 素材体系（自有阿里云 OSS，按用户隔离目录）：上传为**浏览器直连 OSS**（POST Policy 直传，文件流量不过服务器）：前端取 `/api/uploads/policy` 凭证后经签名 multipart POST 直传 bucket，完成后 `/api/uploads/complete` 登记；芯片带上传进度、可删除取消、并发上限 3（key 规则 `assets/<images|videos|audios|docs>/<userId>/<原名>-<yyyymmdd>-<随机8位>.<ext>`，前端按 policy 的 maxMB 预检大小）；预览签名 URL 1 小时、提交生成时现签 6 小时（签名结果带缓存 + 300s 窗口对齐，轮询期间与跨实例 URL 稳定）；可从资产库复用素材不重复上传；任务记录的 media 只存 OSS key；生成产物上传 `assets/generated/<videos|images>/<userId>/`，DB 只存 key、响应层现签 6 小时签名 URL
 - 资产库页（/assets）：类型 tab + 排序，按日期分组，缩略图/首帧/图标卡，悬停删除，点击预览；图片/视频 tab 同列上传素材与生成产物（产物带「生成」徽标）；列表按用户过滤；**单资产下载**（卡片角落按钮，走签名 URL 直连）与**多选打包下载**（多选模式勾选，跨 tab 保留选择，≤50 个走 `/api/assets/download-zip` 流式 zip）
 - composer：固定视口底部（渐变衬底），工具栏含创作类型/模型/模式/比例+分辨率+数量+时长组合控件/@ 引用/⚙ 高级参数（含声音开关）
 - **短剧制作 Agent**（创作类型第三项「Agent 模式」）：对话式多轮工作流——选 skill（可选）→ 对话补齐需求 → 剧本确认 → 资产提示词确认 → 批量生图 → 选定资产 → 视频计划确认 → 批量生视频 → 交付。LLM 用阿里云百炼 **deepseek-v4.1-flash**（OpenAI 兼容协议，多模态图文输入；`AGENT_LLM_MODEL` 可换，key 复用 `DASHSCOPE_API_KEY`），function calling 驱动 10 个工具（读资产/技能/建生图（文生图 create_image_tasks + 图生图 edit_image_tasks 两工具）生视频任务/查任务状态/三类结构化提案），每次调用留痕 `agent_tool_calls`。图生图 edit_image_tasks 必传 `referenceAssetKeys` 参考图（附件编号映射里的 OSS key，1-5 张逐个过 `isOwnAssetKey` 归属校验，走图生图 edits 端点）；文生图 create_image_tasks 无参考图参数（走 generations 端点）。会话状态机 8 态（collecting → script_review → asset_prompts_review → image_generating → asset_select → video_review → video_generating → delivered），存 MySQL `agent_sessions`；**结构化确认（剧本/提示词/选资产/视频计划）由 worker 做确定性迁移，不信任 LLM 文本**。支持消息带图片附件（多模态上下文）、会话级模型偏好（自动/指定生图生视频模型）、超长上下文记忆压缩（滚动摘要）；Agent 会话并入左侧「最近」列表；**skill 体系**：平台级提示词包存 OSS `skills/<slug>/SKILL.md`（frontmatter `name`/`description` + 正文工作流程），生成页「技能」弹层选择/搜索，admin 可页面上传（单 SKILL.md 或整个目录），也可直接 OSS 控制台上传
 - 历史卡片：MP4 懒加载播放（进入视口才挂载 src、离开自动暂停，省 OSS 流量）、参数徽标、状态实时更新、失败错误展示、删除、悬停下载；**failed / submit_unknown 任务带「重试」按钮**（`POST /api/generations/:id/retry`，会重新计费）
-- 服务端任务调度：**BullMQ + Redis 是唯一调度入口**（旧的 globalThis 内存队列已删除）。任务持久化在 MySQL `generation_records` 表；创建走**事务发件箱**（generation_records + outbox_events 同事务），worker 发件箱派发器入队消费；**并发两层限流**：worker 本地 concurrency（视频 5 / 图片 10）+ Redis 信号量做供应商侧全局在途上限（视频 10 / 图片 50，多 worker 实例共享）；成功后立即把产物转存自有 OSS（`assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png>`，图片拿到 b64 立即落盘、不驻留内存）；**worker 重启自动恢复**：视频 queued/running 任务补作业续跑，图片 running 任务标记 `submit_unknown` 等人工重试（**不再自动重新计费**）
+- 服务端任务调度：**BullMQ + Redis 是唯一调度入口**（旧的 globalThis 内存队列已删除）。任务持久化在 MySQL `generation_records` 表；创建走**事务发件箱**（generation_records + outbox_events 同事务），worker 发件箱派发器入队消费；**并发两层限流**：worker 本地 concurrency（视频 5 / 图片 10）+ Redis 信号量做供应商侧全局在途上限（视频 10 / 图片 50，多 worker 实例共享）；成功后立即把产物转存自有 OSS（`assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png|jpg|webp|gif|svg>`，图片拿到 b64 立即落盘、不驻留内存，扩展名按文件头识别）；**worker 重启自动恢复**：视频 queued/running 任务补作业续跑，图片 running 任务标记 `submit_unknown` 等人工重试（**不再自动重新计费**）
 - 前端每 4 秒轮询 `GET /api/generations?conversationId=` 刷新状态（页面隐藏时暂停、重新可见立即刷新；无活跃任务时降频约 30s；任务列表服务端 LIMIT 200）
 
 ## 技术栈
@@ -139,6 +139,7 @@ pnpm --filter @luminaflow/web start    # 需先 build；rewrites 目标取 API_I
 - `0001_init.sql`：原有三张表（users / conversations / generation_records，IF NOT EXISTS，存量库无副作用）
 - `0002_refactor.sql`：outbox_events / task_attempts / workflow_definitions / workflow_runs / workflow_step_runs + mock 工作流定义种子
 - `0003_agent.sql`：agent_sessions / agent_messages / agent_tool_calls（Agent 功能）；generation_records 加 `agent_session_id` 列，`conversation_id` 放宽为可空（Agent 任务不属于普通对话）
+- `0004_gpt_image_26.sql`：generation_records 加图片输出格式、complexity、GIF 帧数/帧时长、背景参数列（重试/重新编辑可完整还原）
 - 老 MySQL 5.7 注意：utf8mb4 单键最长 767 字节，主键/唯一键 VARCHAR 上限 191（`_migrations.name` 等已按此设计）
 
 ### 关系图（文字版）
@@ -193,9 +194,12 @@ workflow_definitions 1 ──── n workflow_runs 1 ──── n workflow_st
 | duration | INT NOT NULL | 时长（2-30，-1 智能） |
 | audio / prompt_extend / watermark | TINYINT(1) | 声音 / 智能改写 / 水印 |
 | seed | INT NULL | 随机种子 |
+| image_output_format / image_complexity | VARCHAR(16) NULL | 图片输出格式（png/jpeg/webp/gif/svg）/ 2.6 规划力度（0004 新增） |
+| image_frame_count / image_frame_duration_ms | INT NULL | GIF 帧数 / 每帧时长毫秒（0004 新增） |
+| image_background | VARCHAR(16) NULL | 图片背景（auto/transparent；透明仅 VIP PNG） |
 | status | VARCHAR(16) NOT NULL DEFAULT 'queued' | queued/running/succeeded/failed/**submit_unknown** |
 | provider_task_id | VARCHAR(64) NULL | 百炼远端任务 id |
-| video_path | VARCHAR(512) NULL | 产物 OSS key（assets/generated/&lt;videos&#124;images&gt;/&lt;userId&gt;/&lt;随机32位&gt;.&lt;mp4&#124;png&gt;） |
+| video_path | VARCHAR(512) NULL | 产物 OSS key（assets/generated/&lt;videos&#124;images&gt;/&lt;userId&gt;/&lt;随机32位&gt;.&lt;mp4&#124;png&#124;jpg&#124;webp&#124;gif&#124;svg&gt;） |
 | error | VARCHAR(1024) NULL | 失败原因 |
 | created_at / updated_at | DATETIME | 创建/更新时间 |
 | 索引 | INDEX(conversation_id, created_at)、INDEX(status) | 按对话查记录 / 启动恢复未完成 |
@@ -255,7 +259,7 @@ workflow_definitions 1 ──── n workflow_runs 1 ──── n workflow_st
 
 ### 生成 / 素材 / 资产
 
-- `POST /api/generations` — body 必填 `conversationId`，其余同前（creationType/mode/prompt/mediaIds/model/ratio/resolution/duration/audio/count/seed/promptExtend/watermark；**creationType=image 时用 imageSize/imageQuality，素材仅 reference_image 且 ≤5 张**）。**事务写 generation_records + outbox_events，不直接入队**
+- `POST /api/generations` — body 必填 `conversationId`，其余同前（creationType/mode/prompt/mediaIds/model/ratio/resolution/duration/audio/count/seed/promptExtend/watermark；**creationType=image 时用 imageSize/imageQuality/imageOutputFormat/imageComplexity/imageFrameCount/imageFrameDurationMs/imageBackground，素材仅 reference_image 且 ≤5 张**）。**事务写 generation_records + outbox_events，不直接入队**
 - `GET /api/generations?conversationId=` — 当前用户任务（可按对话过滤）+ 队列概览（OSS key 现签 6 小时签名 URL 下发）
 - `POST /api/generations/[id]/retry` — 人工重试（**新增**）：仅 failed / submit_unknown 可重试，置 queued + 新发件箱事件（条件 UPDATE 防并发重试）；**会重新计费**
 - `DELETE /api/generations/[id]` — 删除任务（限本人、**限终态 succeeded/failed/submit_unknown**，生成中返回 400）及产物 OSS 对象

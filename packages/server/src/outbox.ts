@@ -54,8 +54,10 @@ export async function dispatchGenerationTx(
       const [r] = await conn.query(
         `INSERT INTO generation_records
          (conversation_id, agent_session_id, user_id, creation_type, provider, mode, prompt, media,
-          model, ratio, resolution, duration, audio, prompt_extend, watermark, seed, status)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued')`,
+          model, ratio, resolution, duration, audio, prompt_extend, watermark, seed,
+          image_output_format, image_complexity, image_frame_count,
+          image_frame_duration_ms, image_background, status)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued')`,
         [
           conversationId,
           agentSessionId ?? null,
@@ -73,6 +75,14 @@ export async function dispatchGenerationTx(
           params.promptExtend ? 1 : 0,
           params.watermark ? 1 : 0,
           params.seed ?? null,
+          isImage ? (params.imageOutputFormat ?? "png") : null,
+          isImage
+            ? (params.imageComplexity ??
+              (params.model.startsWith("gpt-image-2.6-") ? "high" : null))
+            : null,
+          isImage ? (params.imageFrameCount ?? null) : null,
+          isImage ? (params.imageFrameDurationMs ?? null) : null,
+          isImage ? (params.imageBackground ?? "auto") : null,
         ]
       );
       const recordId = (r as { insertId: number }).insertId;

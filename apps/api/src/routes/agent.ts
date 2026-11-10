@@ -57,6 +57,9 @@ const IMAGE_MODELS = [
   "gpt-image-2.5-web",
   "gpt-image-2.5-flare-vip",
   "gpt-image-2.5-sunburst-vip",
+  "gpt-image-2.6-web",
+  "gpt-image-2.6-flare-vip",
+  "gpt-image-2.6-sunburst-vip",
 ];
 
 /** 确认动作 → 要求的当前 stage（不匹配 400） */

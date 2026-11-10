@@ -21,6 +21,13 @@ export type ImageSize =
 /** 图片生成质量 */
 export type ImageQuality = "low" | "medium" | "high" | "xhigh" | "max";
 
+/** 图片输出格式（SVG 仅 2.6 Web 开放，VIP 不提供） */
+export type ImageOutputFormat = "png" | "jpeg" | "webp" | "gif" | "svg";
+/** GPT Image 2.6 出图前规划力度 */
+export type ImageComplexity = "low" | "medium" | "high";
+/** 图片背景（透明仅用于 PNG） */
+export type ImageBackground = "auto" | "transparent";
+
 /** 生成模式：文生视频 / 首尾帧 / 全能参考 */
 export type GenMode = "text" | "frames" | "reference";
 
@@ -58,6 +65,9 @@ export interface GenerationParams {
   model:
     | "wan3.0-video"
     | "wan3.0-video-prime"
+    | "gpt-image-2.6-web"
+    | "gpt-image-2.6-flare-vip"
+    | "gpt-image-2.6-sunburst-vip"
     | "gpt-image-2.5-flare-vip"
     | "gpt-image-2.5-sunburst-vip"
     | "gpt-image-2.5-web"
@@ -69,9 +79,14 @@ export interface GenerationParams {
   promptExtend: boolean; // 智能改写
   watermark: boolean;
   seed?: number;
-  /** 图片生成参数（仅 creationType=image 使用；落库时复用 ratio/resolution 列） */
+  /** 图片生成参数（仅 creationType=image 使用；尺寸/质量复用 ratio/resolution 列） */
   imageSize?: ImageSize;
   imageQuality?: ImageQuality;
+  imageOutputFormat?: ImageOutputFormat;
+  imageComplexity?: ImageComplexity;
+  imageFrameCount?: number;
+  imageFrameDurationMs?: number;
+  imageBackground?: ImageBackground;
 }
 
 /** 一条生成任务记录 */
@@ -85,7 +100,7 @@ export interface GenerationTask {
   status: TaskStatus;
   remoteStatus?: string; // 远端原始状态（PENDING/RUNNING/...）
   params: GenerationParams;
-  videoPath?: string; // 产物 OSS key（assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png>）；API 响应层签名后下发
+  videoPath?: string; // 产物 OSS key（assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png|jpg|webp|gif|svg>）；API 响应层签名后下发
   videoKey?: string; // 产物原始 OSS key（仅 GET /api/generations 响应层附带，供 /api/assets/download 代理下载用）
   error?: string;
   createdAt: number;

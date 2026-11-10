@@ -30,6 +30,11 @@ export interface ComposerSnapshot {
   watermark: boolean;
   imageSize: string; // 图片生成尺寸（creationType=image 用）
   imageQuality: string; // 图片生成质量
+  imageOutputFormat: string; // 图片输出格式
+  imageComplexity: string; // GPT Image 2.6 规划力度
+  imageFrameCount: number; // GIF 帧数
+  imageFrameDurationMs: number; // GIF 每帧时长
+  imageBackground: string; // PNG 背景（auto/transparent）
   refChips: ComposerChip[];
   firstFrame: ComposerChip | null;
   lastFrame: ComposerChip | null;
@@ -82,7 +87,7 @@ export function projectDraft(
   return {
     ...src,
     mode: "reference",
-    model: toImage ? "gpt-image-2.5-flare-vip" : "wan3.0-video-prime",
+    model: toImage ? "gpt-image-2.6-web" : "wan3.0-video-prime",
     refChips: toImage
       ? src.refChips.filter((c) => c.kind === "image")
       : src.refChips,

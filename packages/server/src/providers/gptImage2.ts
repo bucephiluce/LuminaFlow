@@ -49,8 +49,8 @@ export interface GptImage2Provider extends GenerationProvider {
 }
 
 /**
- * gpt-image-2.5-flare-vip / gpt-image-2.5-sunburst-vip / gpt-image-2-vip 等，
- * 接口一致仅模型名不同，模型名由任务参数透传（input.model）。
+ * gpt-image-2.6 / 2.5 / 2 的 Web 与 VIP 线路（不接官转），
+ * 接口一致，模型名与输出参数由任务参数透传（input.model / imageOutputFormat 等）。
  * 与百炼异步任务不同，该接口是同步返回 b64_json 的长请求：
  * submit 只启动请求并立即返回本地 taskId，poll 查询内部 promise 结局
  * （未完结返回 running，不阻塞队列 worker）。
@@ -77,22 +77,36 @@ export function createGptImage2Provider(config: AppConfig): GptImage2Provider {
     }
   }
 
-  /** 调用 LaoZhang 生图接口，返回 b64_json；有参考图走 edits（multipart），否则 generations（JSON） */
+  /** 调用 LaoZhang 生图接口；有参考图走 edits（multipart），否则 generations（JSON） */
   async function requestImage(
     input: SubmitInput,
     signal: AbortSignal
   ): Promise<string> {
-    const size = input.imageSize ?? "auto";
-    const quality = input.imageQuality ?? "high";
+    const outputFormat = input.imageOutputFormat ?? "png";
+    const fields: Record<string, string | number> = {
+      size: input.imageSize ?? "auto",
+      quality: input.imageQuality ?? "high",
+      response_format: "b64_json",
+      output_format: outputFormat,
+    };
+    if (input.imageComplexity) fields.complexity = input.imageComplexity;
+    if (input.imageBackground === "transparent" && outputFormat === "png") {
+      fields.background = "transparent";
+    }
+    if (outputFormat === "gif") {
+      fields.frame_count = input.imageFrameCount ?? 9;
+      fields.frame_duration_ms = input.imageFrameDurationMs ?? 200;
+    }
+
     let res: Response;
     if (input.media.length > 0) {
       // 图生图：先把参考图字节从签名 URL 拉下来，再 multipart 转发（最多 5 张，路由层已限）
       const form = new FormData();
       form.append("model", input.model);
       form.append("prompt", input.prompt ?? "");
-      form.append("size", size);
-      form.append("quality", quality);
-      form.append("response_format", "b64_json");
+      for (const [key, value] of Object.entries(fields)) {
+        form.append(key, String(value));
+      }
       for (const m of input.media) {
         const r = await fetch(m.url, {
           // 合并 cancel 信号与本次下载超时（任一触发即中止）
@@ -126,20 +140,29 @@ export function createGptImage2Provider(config: AppConfig): GptImage2Provider {
         body: JSON.stringify({
           model: input.model,
           prompt: input.prompt ?? "",
-          size,
-          quality,
-          response_format: "b64_json",
+          ...fields,
         }),
         signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
       });
     }
     const data = await res.json().catch(() => ({}));
-    const b64 = data?.data?.[0]?.b64_json;
-    if (!res.ok || !b64) {
+    if (!res.ok) {
       const msg = data?.error?.message ?? data?.message ?? `HTTP ${res.status}`;
       throw new HttpResponseError(`图片生成失败（${input.model}）：${msg}`, res.status);
     }
-    return b64 as string;
+    const item = data?.data?.[0];
+    if (item?.b64_json) return item.b64_json as string;
+    if (item?.url) {
+      const download = await fetch(item.url as string, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(MEDIA_DOWNLOAD_TIMEOUT_MS)]),
+      });
+      if (!download.ok) {
+        await download.text().catch(() => "");
+        throw new HttpResponseError(`图片产物下载失败：HTTP ${download.status}`, download.status);
+      }
+      return Buffer.from(await download.arrayBuffer()).toString("base64");
+    }
+    throw new HttpResponseError(`图片生成失败（${input.model}）：响应缺少图片内容`, res.status);
   }
 
   return {

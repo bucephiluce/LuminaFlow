@@ -387,7 +387,7 @@ async function main(): Promise<void> {
         .catch(() => {});
     },
     contextMaxTokens: config.agent.contextMaxTokens,
-    defaultImageModel: "gpt-image-2.5-flare-vip",
+    defaultImageModel: "gpt-image-2.6-web",
     defaultVideoModel: "wan3.0-video-prime",
     logger,
   };

@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { SESSION_COOKIE, type DbPool } from "@luminaflow/server";
+import { buildApp } from "../src/app";
+import { makeDeps, TEST_USER, validSessionCookie } from "./fakes";
+
+function makeDb() {
+  const connCalls: { sql: string; args?: unknown[] }[] = [];
+  const db = {
+    query: async (sql: string) => {
+      if (sql.startsWith("SELECT id FROM conversations")) return [[{ id: 1 }], []];
+      return [[], []];
+    },
+    getConnection: async () => ({
+      beginTransaction: async () => {},
+      commit: async () => {},
+      rollback: async () => {},
+      release: () => {},
+      query: async (sql: string, args: unknown[]) => {
+        connCalls.push({ sql, args });
+        if (sql.includes("INSERT INTO generation_records")) {
+          assert.equal((sql.match(/\?/g) ?? []).length, args.length, "INSERT 占位符与参数数量一致");
+          return [{ insertId: 100 }, []];
+        }
+        return [{}, []];
+      },
+    }),
+  } as unknown as DbPool;
+  return { db, connCalls };
+}
+
+function post(payload: Record<string, unknown>) {
+  return {
+    method: "POST" as const,
+    url: "/api/generations",
+    headers: {
+      cookie: `${SESSION_COOKIE.name}=${validSessionCookie()}`,
+      "content-type": "application/json",
+    },
+    payload: {
+      conversationId: 1,
+      creationType: "image",
+      prompt: "测试图片",
+      ...payload,
+    },
+  };
+}
+
+function depsWithDb(db: DbPool) {
+  return makeDeps({
+    db,
+    providers: {
+      get: () => ({}) as never,
+      list: () => [],
+    },
+  });
+}
+
+function imageInsert(connCalls: { sql: string; args?: unknown[] }[]) {
+  return connCalls.find((c) => c.sql.includes("INSERT INTO generation_records"))!.args!;
+}
+
+test("图片默认模型为 2.6 Web，默认 PNG/high/auto", async () => {
+  const { db, connCalls } = makeDb();
+  const app = await buildApp(depsWithDb(db));
+  const res = await app.inject(post({}));
+  assert.equal(res.statusCode, 201);
+  const args = imageInsert(connCalls);
+  assert.equal(args[8], "gpt-image-2.6-web");
+  assert.equal(args[16], "png");
+  assert.equal(args[17], "high");
+  assert.equal(args[20], "auto");
+  await app.close();
+});
+
+test("2.6 Web GIF 新参数完整落库", async () => {
+  const { db, connCalls } = makeDb();
+  const app = await buildApp(depsWithDb(db));
+  const res = await app.inject(
+    post({
+      imageSize: "1024x1024",
+      imageOutputFormat: "gif",
+      imageComplexity: "medium",
+      imageFrameCount: 8,
+      imageFrameDurationMs: 120,
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  const args = imageInsert(connCalls);
+  assert.deepEqual(args.slice(16, 21), ["gif", "medium", 8, 120, "auto"]);
+  await app.close();
+});
+
+test("2.6 Web SVG 与 VIP 透明 PNG 可创建", async () => {
+  const svgDb = makeDb();
+  const svgApp = await buildApp(depsWithDb(svgDb.db));
+  const svgRes = await svgApp.inject(
+    post({ imageOutputFormat: "svg", imageComplexity: "low", imageSize: "1024x1024" })
+  );
+  assert.equal(svgRes.statusCode, 201);
+  assert.deepEqual(imageInsert(svgDb.connCalls).slice(16, 18), ["svg", "low"]);
+  await svgApp.close();
+
+  const pngDb = makeDb();
+  const pngApp = await buildApp(depsWithDb(pngDb.db));
+  const pngRes = await pngApp.inject(
+    post({
+      model: "gpt-image-2.6-sunburst-vip",
+      imageOutputFormat: "png",
+      imageBackground: "transparent",
+      imageSize: "1024x1024",
+    })
+  );
+  assert.equal(pngRes.statusCode, 201);
+  const args = imageInsert(pngDb.connCalls);
+  assert.equal(args[16], "png");
+  assert.equal(args[20], "transparent");
+  await pngApp.close();
+});
+
+test("Web 图生图禁 GIF/SVG，VIP 禁 SVG，均在建单前拒绝", async () => {
+  const cases = [
+    post({
+      imageOutputFormat: "gif",
+      imageSize: "1024x1024",
+      mediaIds: [{ type: "reference_image", key: `assets/images/${TEST_USER.id}/ref.png` }],
+    }),
+    post({
+      imageOutputFormat: "svg",
+      mediaIds: [{ type: "reference_image", key: `assets/images/${TEST_USER.id}/ref.png` }],
+    }),
+    post({ model: "gpt-image-2.6-flare-vip", imageOutputFormat: "svg" }),
+  ];
+  for (const options of cases) {
+    const { db, connCalls } = makeDb();
+    const app = await buildApp(depsWithDb(db));
+    const res = await app.inject(options);
+    assert.equal(res.statusCode, 400);
+    assert.equal(connCalls.length, 0);
+    await app.close();
+  }
+});
+
+test("VIP GIF 尺寸与分尺寸帧数上限在建单前校验", async () => {
+  const badSizeDb = makeDb();
+  const badSizeApp = await buildApp(depsWithDb(badSizeDb.db));
+  const badSize = await badSizeApp.inject(
+    post({
+      model: "gpt-image-2.6-flare-vip",
+      imageOutputFormat: "gif",
+      imageSize: "1024x1024",
+    })
+  );
+  assert.equal(badSize.statusCode, 400);
+  assert.match(badSize.json().error, /816x816/);
+  await badSizeApp.close();
+
+  const tooManyDb = makeDb();
+  const tooManyApp = await buildApp(depsWithDb(tooManyDb.db));
+  const tooMany = await tooManyApp.inject(
+    post({
+      model: "gpt-image-2.6-flare-vip",
+      imageOutputFormat: "gif",
+      imageSize: "1024x768",
+      imageFrameCount: 10,
+    })
+  );
+  assert.equal(tooMany.statusCode, 400);
+  assert.match(tooMany.json().error, /2-9/);
+  await tooManyApp.close();
+});

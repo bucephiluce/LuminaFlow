@@ -1,5 +1,5 @@
 // Agent 生成偏好面板（对齐参考 UI）：顶部开关（自动=系统默认；自定义=展开自定义项）。
-// 进入自定义时按推荐默认填好：图片 2:3 / 1K / GPT Image 2.5 Flare VIP，视频 16:9 / 720P /
+// 进入自定义时按推荐默认填好：图片 2:3 / 1K / GPT Image 2.6 Web，视频 16:9 / 720P /
 // Wan3.0-Video-Prime——可逐项再改。「图片」「视频」两个 Tab：比例九宫格 + 清晰度胶囊 +
 // 模型下拉。缺省（null）= 该项自动；比例档与 contracts 的 AGENT_IMAGE_RATIOS/
 // AGENT_VIDEO_RATIOS 同源（web 不依赖 contracts 包，本地副本，改档时两边同步）。
@@ -20,7 +20,7 @@ export interface AgentPrefs {
 
 /** 进入自定义时的推荐默认（用户可逐项再改） */
 const CUSTOM_DEFAULTS: Required<AgentPrefs> = {
-  imageModel: "gpt-image-2.5-flare-vip",
+  imageModel: "gpt-image-2.6-web",
   videoModel: "wan3.0-video-prime",
   imageRatio: "2:3",
   imageQuality: "1K",

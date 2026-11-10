@@ -39,6 +39,13 @@ export type ImageSize =
 /** 图片生成质量 */
 export type ImageQuality = "low" | "medium" | "high" | "xhigh" | "max";
 
+/** 图片输出格式（SVG 仅 2.6 Web 开放，VIP 不提供） */
+export type ImageOutputFormat = "png" | "jpeg" | "webp" | "gif" | "svg";
+/** GPT Image 2.6 出图前规划力度 */
+export type ImageComplexity = "low" | "medium" | "high";
+/** 图片背景（透明仅用于 PNG） */
+export type ImageBackground = "auto" | "transparent";
+
 /** 生成模式：文生视频 / 首尾帧 / 全能参考 */
 export type GenMode = "text" | "frames" | "reference";
 
@@ -76,6 +83,9 @@ export interface GenerationParams {
   model:
     | "wan3.0-video"
     | "wan3.0-video-prime"
+    | "gpt-image-2.6-web"
+    | "gpt-image-2.6-flare-vip"
+    | "gpt-image-2.6-sunburst-vip"
     | "gpt-image-2.5-flare-vip"
     | "gpt-image-2.5-sunburst-vip"
     | "gpt-image-2.5-web"
@@ -87,9 +97,14 @@ export interface GenerationParams {
   promptExtend: boolean; // 智能改写
   watermark: boolean;
   seed?: number;
-  /** 图片生成参数（仅 creationType=image 使用；落库时复用 ratio/resolution 列） */
+  /** 图片生成参数（仅 creationType=image 使用；尺寸/质量复用 ratio/resolution 列） */
   imageSize?: ImageSize;
   imageQuality?: ImageQuality;
+  imageOutputFormat?: ImageOutputFormat;
+  imageComplexity?: ImageComplexity;
+  imageFrameCount?: number;
+  imageFrameDurationMs?: number;
+  imageBackground?: ImageBackground;
 }
 
 /** 一条生成任务记录 */
@@ -104,7 +119,7 @@ export interface GenerationTask {
   status: TaskStatus;
   remoteStatus?: string; // 远端原始状态（PENDING/RUNNING/...）
   params: GenerationParams;
-  videoPath?: string; // 产物 OSS key（assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png>）；API 响应层签名后下发
+  videoPath?: string; // 产物 OSS key（assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png|jpg|webp|gif|svg>）；API 响应层签名后下发
   videoKey?: string; // 产物原始 OSS key（仅 GET /api/generations 响应层附带，供 /api/assets/download 代理下载用）
   error?: string;
   createdAt: number;
@@ -191,6 +206,9 @@ const GenModeSchema = Type.Union([
 const ModelSchema = Type.Union([
   Type.Literal("wan3.0-video"),
   Type.Literal("wan3.0-video-prime"),
+  Type.Literal("gpt-image-2.6-web"),
+  Type.Literal("gpt-image-2.6-flare-vip"),
+  Type.Literal("gpt-image-2.6-sunburst-vip"),
   Type.Literal("gpt-image-2.5-flare-vip"),
   Type.Literal("gpt-image-2.5-sunburst-vip"),
   Type.Literal("gpt-image-2.5-web"),
@@ -220,6 +238,22 @@ const ImageQualitySchema = Type.Union([
   Type.Literal("xhigh"),
   Type.Literal("max"),
 ]);
+const ImageOutputFormatSchema = Type.Union([
+  Type.Literal("png"),
+  Type.Literal("jpeg"),
+  Type.Literal("webp"),
+  Type.Literal("gif"),
+  Type.Literal("svg"),
+]);
+const ImageComplexitySchema = Type.Union([
+  Type.Literal("low"),
+  Type.Literal("medium"),
+  Type.Literal("high"),
+]);
+const ImageBackgroundSchema = Type.Union([
+  Type.Literal("auto"),
+  Type.Literal("transparent"),
+]);
 
 /** 图片尺寸：auto 或任意 WxH（服务端再做 16 倍数/像素区间等硬性约束校验） */
 const ImageSizeSchema = Type.String();
@@ -238,6 +272,11 @@ const GenerationParamsSchema = Type.Object({
   seed: Type.Optional(Type.Number()),
   imageSize: Type.Optional(ImageSizeSchema),
   imageQuality: Type.Optional(ImageQualitySchema),
+  imageOutputFormat: Type.Optional(ImageOutputFormatSchema),
+  imageComplexity: Type.Optional(ImageComplexitySchema),
+  imageFrameCount: Type.Optional(Type.Number()),
+  imageFrameDurationMs: Type.Optional(Type.Number()),
+  imageBackground: Type.Optional(ImageBackgroundSchema),
 });
 
 const GenerationTaskSchema = Type.Object({
@@ -394,6 +433,11 @@ export const CreateGenerationBodySchema = Type.Object({
   watermark: Type.Optional(Type.Boolean()),
   imageSize: Type.Optional(Type.String()),
   imageQuality: Type.Optional(Type.String()),
+  imageOutputFormat: Type.Optional(Type.String()),
+  imageComplexity: Type.Optional(Type.String()),
+  imageFrameCount: Type.Optional(Type.Number()),
+  imageFrameDurationMs: Type.Optional(Type.Number()),
+  imageBackground: Type.Optional(Type.String()),
 });
 export type CreateGenerationBody = Static<typeof CreateGenerationBodySchema>;
 

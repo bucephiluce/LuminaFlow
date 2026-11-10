@@ -17,6 +17,9 @@ import {
   type GenerationsResponse,
   type GenMode,
   type GenerationTask,
+  type ImageBackground,
+  type ImageComplexity,
+  type ImageOutputFormat,
   type ImageQuality,
   type ImageSize,
   type MediaRef,
@@ -42,12 +45,17 @@ const MODELS = ["wan3.0-video-prime", "wan3.0-video"] as const;
 const MODES: GenMode[] = ["text", "frames", "reference"];
 // 图片生成（LaoZhang gpt-image 系列）白名单，首个为默认模型
 const IMAGE_MODELS = [
+  "gpt-image-2.6-web",
+  "gpt-image-2.6-flare-vip",
+  "gpt-image-2.6-sunburst-vip",
   "gpt-image-2.5-flare-vip",
   "gpt-image-2.5-sunburst-vip",
   "gpt-image-2.5-web",
   "gpt-image-2-vip",
 ] as const;
 const IMAGE_QUALITIES: ImageQuality[] = ["low", "medium", "high", "xhigh", "max"];
+const IMAGE_COMPLEXITIES: ImageComplexity[] = ["low", "medium", "high"];
+const VIP_GIF_SIZES = ["816x816", "1024x768", "768x1024"];
 /**
  * 图片尺寸校验：auto 或任意 WxH（实测模型接受任意尺寸精确返回），
  * 但须满足官方硬性约束：最大边 ≤3840、宽高都是 16 的倍数、
@@ -271,12 +279,12 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
             .send({ error: "prompt 与素材至少填写一项" });
         }
 
-        // 模型与参数白名单（按创作类型分别校验；非法值回落默认）
+        // 模型与参数白名单（按创作类型分别校验；非法模型/质量回落默认）
         const model =
           creationType === "image"
             ? IMAGE_MODELS.includes(body.model as (typeof IMAGE_MODELS)[number])
               ? (body.model as GenerationParams["model"])
-              : "gpt-image-2.5-flare-vip"
+              : "gpt-image-2.6-web"
             : MODELS.includes(body.model as (typeof MODELS)[number])
               ? (body.model as GenerationParams["model"])
               : "wan3.0-video-prime";
@@ -290,6 +298,85 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           (supportsFiveQualities || !["xhigh", "max"].includes(requestedQuality))
             ? requestedQuality
             : "high";
+
+        const isImage26 = model.startsWith("gpt-image-2.6-");
+        const supportedFormats: ImageOutputFormat[] =
+          model === "gpt-image-2.6-web"
+            ? ["png", "jpeg", "webp", "gif", "svg"]
+            : isImage26
+              ? ["png", "gif"]
+              : ["png"];
+        const imageOutputFormat = (body.imageOutputFormat ?? "png") as ImageOutputFormat;
+        if (creationType === "image" && !supportedFormats.includes(imageOutputFormat)) {
+          return reply.code(400).send({
+            error: `当前模型不支持 ${imageOutputFormat.toUpperCase()}，可选：${supportedFormats.join("/")}`,
+          });
+        }
+        const requestedComplexity = body.imageComplexity as ImageComplexity | undefined;
+        if (
+          creationType === "image" &&
+          isImage26 &&
+          requestedComplexity !== undefined &&
+          !IMAGE_COMPLEXITIES.includes(requestedComplexity)
+        ) {
+          return reply.code(400).send({ error: "complexity 必须是 low/medium/high" });
+        }
+        const imageComplexity = isImage26 ? (requestedComplexity ?? "high") : undefined;
+        const imageBackground = (body.imageBackground ?? "auto") as ImageBackground;
+        if (creationType === "image" && !["auto", "transparent"].includes(imageBackground)) {
+          return reply.code(400).send({ error: "background 必须是 auto/transparent" });
+        }
+        if (
+          creationType === "image" &&
+          imageBackground === "transparent" &&
+          (imageOutputFormat !== "png" || !model.endsWith("-vip"))
+        ) {
+          return reply.code(400).send({ error: "透明背景仅支持 VIP 模型的 PNG 输出" });
+        }
+        if (
+          creationType === "image" &&
+          media.length > 0 &&
+          model === "gpt-image-2.6-web" &&
+          (imageOutputFormat === "gif" || imageOutputFormat === "svg")
+        ) {
+          return reply.code(400).send({ error: "2.6 Web 的图生图仅支持 PNG/JPEG/WebP" });
+        }
+
+        let imageFrameCount: number | undefined;
+        let imageFrameDurationMs: number | undefined;
+        if (creationType === "image" && imageOutputFormat === "gif") {
+          imageFrameCount = Number(body.imageFrameCount ?? 9);
+          imageFrameDurationMs = Number(body.imageFrameDurationMs ?? 200);
+          const maxFrames =
+            model === "gpt-image-2.6-web"
+              ? 64
+              : String(imageSize) === "816x816"
+                ? 12
+                : 9;
+          if (!Number.isInteger(imageFrameCount) || imageFrameCount < 2 || imageFrameCount > maxFrames) {
+            return reply.code(400).send({ error: `GIF 帧数必须是 2-${maxFrames} 的整数` });
+          }
+          const isWeb = model === "gpt-image-2.6-web";
+          if (
+            !Number.isInteger(imageFrameDurationMs) ||
+            imageFrameDurationMs < 20 ||
+            (isWeb && imageFrameDurationMs > 2000)
+          ) {
+            return reply.code(400).send({
+              error: isWeb
+                ? "GIF 每帧时长必须是 20-2000ms 的整数"
+                : "GIF 每帧时长至少为 20ms，且必须是整数",
+            });
+          }
+          if (model === "gpt-image-2.6-web" && imageSize === "auto") {
+            return reply.code(400).send({ error: "2.6 Web 生成 GIF 必须指定尺寸" });
+          }
+          if (isImage26 && model !== "gpt-image-2.6-web" && !VIP_GIF_SIZES.includes(imageSize)) {
+            return reply.code(400).send({
+              error: `2.6 VIP 的 GIF 尺寸仅支持 ${VIP_GIF_SIZES.join("/")}`,
+            });
+          }
+        }
         const resolution = RESOLUTIONS.includes(
           body.resolution as (typeof RESOLUTIONS)[number]
         )
@@ -345,7 +432,17 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           promptExtend: creationType === "video" && Boolean(body.promptExtend),
           watermark: creationType === "video" && Boolean(body.watermark),
           seed,
-          ...(creationType === "image" ? { imageSize, imageQuality } : {}),
+          ...(creationType === "image"
+            ? {
+                imageSize,
+                imageQuality,
+                imageOutputFormat,
+                imageComplexity,
+                imageFrameCount,
+                imageFrameDurationMs,
+                imageBackground,
+              }
+            : {}),
         };
 
         // provider 名经注册表校验（未注册即配置错误，registry.get 抛错 → 500 脱敏）

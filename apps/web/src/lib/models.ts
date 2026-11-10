@@ -16,7 +16,10 @@ export const MODELS = [
 
 /** 图片生成模型（LaoZhang gpt-image 系列，接口一致仅模型名不同；首个为默认） */
 export const IMAGE_MODELS = [
-  { value: "gpt-image-2.5-flare-vip", label: "GPT Image 2.5 Flare VIP", desc: "默认 · 五档质量" },
+  { value: "gpt-image-2.6-web", label: "GPT Image 2.6 Web", desc: "默认 · 静态图/GIF/SVG" },
+  { value: "gpt-image-2.6-flare-vip", label: "GPT Image 2.6 Flare VIP", desc: "原生 4K · PNG/GIF" },
+  { value: "gpt-image-2.6-sunburst-vip", label: "GPT Image 2.6 Sunburst VIP", desc: "精细编辑 · PNG/GIF" },
+  { value: "gpt-image-2.5-flare-vip", label: "GPT Image 2.5 Flare VIP", desc: "五档质量" },
   { value: "gpt-image-2.5-sunburst-vip", label: "GPT Image 2.5 Sunburst VIP", desc: "五档质量" },
   { value: "gpt-image-2.5-web", label: "GPT Image 2.5 Web", desc: "Web 线路" },
   { value: "gpt-image-2-vip", label: "GPT Image 2 VIP", desc: "上一代" },

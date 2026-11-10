@@ -12,6 +12,18 @@ function generatedDir(type: "video" | "image"): string {
   return `assets/generated/${type === "video" ? "videos" : "images"}`;
 }
 
+/** 按文件头识别真实格式，不能把 GIF/SVG 等产物一律命名成 PNG */
+function imageExtensionOf(buf: Buffer): "png" | "jpg" | "webp" | "gif" | "svg" {
+  if (buf.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))) return "png";
+  if (buf[0] === 0xff && buf[1] === 0xd8) return "jpg";
+  if (buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP") {
+    return "webp";
+  }
+  if (buf.subarray(0, 4).toString("ascii") === "GIF8") return "gif";
+  if (buf.subarray(0, 2048).toString("utf8").toLowerCase().includes("<svg")) return "svg";
+  throw new Error("无法识别的图片格式");
+}
+
 export interface ObjectStore {
   put(key: string, buf: Buffer): Promise<unknown>;
   delete(key: string): Promise<unknown>;
@@ -20,7 +32,7 @@ export interface ObjectStore {
 export interface MediaStore {
   /** 下载远端视频并上传 OSS：assets/generated/videos/<userId>/<rand32>.mp4（单次尝试，重试由队列承担） */
   saveVideo(userId: number, url: string): Promise<string>;
-  /** 图片 base64 解码上传 OSS：assets/generated/images/<userId>/<rand32>.png（内层 2s/4s 重试 3 次） */
+  /** 图片 base64 解码上传 OSS，按文件头保存 png/jpg/webp/gif/svg（内层 2s/4s 重试 3 次） */
   saveImage(userId: number, b64: string): Promise<string>;
 }
 
@@ -54,7 +66,7 @@ export function createMediaStore(
       const buf = Buffer.from(raw, "base64");
       if (buf.length === 0) throw new Error("图片 base64 解码为空");
       const rand = randomBytes(16).toString("hex"); // 32 位随机码
-      const key = `${generatedDir("image")}/${userId}/${rand}.png`;
+      const key = `${generatedDir("image")}/${userId}/${rand}.${imageExtensionOf(buf)}`;
       let lastErr: unknown;
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
