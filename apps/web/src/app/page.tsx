@@ -77,6 +77,8 @@ const VIP_GIF_SIZES = ["816x816", "1024x768", "768x1024"] as const;
 const supportsFiveImageQualities = (model: string) =>
   model === "gpt-image-2.5-flare-vip" || model === "gpt-image-2.5-sunburst-vip";
 const isImage26 = (model: string) => model.startsWith("gpt-image-2.6-");
+const supportsTransparentImage = (model: string) =>
+  model.endsWith("-vip") || model === "gpt-image-2.5-web";
 const imageFormatsOf = (model: string): (keyof typeof IMAGE_FORMAT_LABELS)[] =>
   model === "gpt-image-2.6-web"
     ? ["png", "jpeg", "webp", "gif", "svg"]
@@ -896,7 +898,7 @@ export default function Home() {
       if (imageFrameCount < 2) setImageFrameCount(2);
       else if (imageFrameCount > limit) setImageFrameCount(limit);
       if (imageBackground !== "auto") setImageBackground("auto");
-    } else if (imageBackground === "transparent" && (nextFormat !== "png" || !model.endsWith("-vip"))) {
+    } else if (imageBackground === "transparent" && (nextFormat !== "png" || !supportsTransparentImage(model))) {
       setImageBackground("auto");
     }
   }, [
@@ -3260,7 +3262,7 @@ export default function Home() {
                       </div>
                     </>
                   )}
-                  {imageOutputFormat === "png" && model.endsWith("-vip") && (
+                  {imageOutputFormat === "png" && supportsTransparentImage(model) && (
                     <>
                       <GradientDash />
                       <p className="mb-2 text-xs font-medium text-muted">图片背景</p>

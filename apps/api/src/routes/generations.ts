@@ -326,12 +326,14 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
         if (creationType === "image" && !["auto", "transparent"].includes(imageBackground)) {
           return reply.code(400).send({ error: "background 必须是 auto/transparent" });
         }
+        const supportsTransparent =
+          model.endsWith("-vip") || model === "gpt-image-2.5-web";
         if (
           creationType === "image" &&
           imageBackground === "transparent" &&
-          (imageOutputFormat !== "png" || !model.endsWith("-vip"))
+          (imageOutputFormat !== "png" || !supportsTransparent)
         ) {
-          return reply.code(400).send({ error: "透明背景仅支持 VIP 模型的 PNG 输出" });
+          return reply.code(400).send({ error: "当前模型不支持透明背景，或输出格式不是 PNG" });
         }
         if (
           creationType === "image" &&

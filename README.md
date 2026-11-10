@@ -35,7 +35,7 @@ pnpm monorepo（pnpm@11.21.0 固定，Node >= 24，TypeScript strict），三个
 - 视频生成两种模式（工具栏切换，对应 Wan3.0 多模态输入的互斥规则）：
   - **全能模式**：参考图 ≤10、参考视频 ≤5、参考音频 ≤5、文档 `file` ≤1、网页链接 `link` ≤1（file 与 link 互斥），prompt 中可用「图1」「视频1」「音频1」按同类素材顺序引用（@ 按钮或输入 @ 触发，输入框内内嵌缩略图渲染）；**零素材只填 prompt 也可提交（即文生视频）**
   - **首尾帧**：首帧图必传 + 尾帧图可选
-- 图片生成：默认模型 gpt-image-2.6-web；format 弹层尺寸区为 **1K/2K/4K 三排 × 10 比例共 30 档分辨率直选**（另有「自动 auto」，默认 1536×1024），**选中值直接作为 API 的 size 参数提交**、数量 1-4；两个 2.5 VIP 支持 low/medium/high/xhigh/max 五档质量（默认 high），其他图片线路为 low/medium/high；2.6 新增 **complexity（low/medium/high，默认 high）**、输出格式与 GIF 帧数/每帧时长：2.6 Web 支持 PNG/JPEG/WebP/GIF/SVG，2.6 VIP 支持 PNG/GIF（不支持 xhigh/max/SVG）；VIP PNG 可选透明背景；**参考图 ≤5 张（有参考图走图生图 /images/edits，无则文生图 /images/generations）**，prompt 中可用「图1」~「图5」按参考图顺序引用（@ 按钮或键入 @ 触发，**multipart 中 image 文件顺序与编号一致：图1=第 1 张参考图**）；Web 图生图禁 GIF/SVG，VIP GIF 尺寸限 816×816、1024×768、768×1024
+- 图片生成：默认模型 gpt-image-2.6-web；format 弹层尺寸区为 **1K/2K/4K 三排 × 10 比例共 30 档分辨率直选**（另有「自动 auto」，默认 1536×1024），**选中值直接作为 API 的 size 参数提交**、数量 1-4；两个 2.5 VIP 支持 low/medium/high/xhigh/max 五档质量（默认 high），其他图片线路为 low/medium/high；2.6 新增 **complexity（low/medium/high，默认 high）**、输出格式与 GIF 帧数/每帧时长：2.6 Web 支持 PNG/JPEG/WebP/GIF/SVG，2.6 VIP 支持 PNG/GIF（不支持 xhigh/max/SVG）；VIP 与 2.5 Web 的 PNG 可选透明背景（2.5 三线路均已实测）；**参考图 ≤5 张（有参考图走图生图 /images/edits，无则文生图 /images/generations）**，prompt 中可用「图1」~「图5」按参考图顺序引用（@ 按钮或键入 @ 触发，**multipart 中 image 文件顺序与编号一致：图1=第 1 张参考图**）；Web 图生图禁 GIF/SVG，VIP GIF 尺寸限 816×816、1024×768、768×1024
 - 素材体系（自有阿里云 OSS，按用户隔离目录）：上传为**浏览器直连 OSS**（POST Policy 直传，文件流量不过服务器）：前端取 `/api/uploads/policy` 凭证后经签名 multipart POST 直传 bucket，完成后 `/api/uploads/complete` 登记；芯片带上传进度、可删除取消、并发上限 3（key 规则 `assets/<images|videos|audios|docs>/<userId>/<原名>-<yyyymmdd>-<随机8位>.<ext>`，前端按 policy 的 maxMB 预检大小）；预览签名 URL 1 小时、提交生成时现签 6 小时（签名结果带缓存 + 300s 窗口对齐，轮询期间与跨实例 URL 稳定）；可从资产库复用素材不重复上传；任务记录的 media 只存 OSS key；生成产物上传 `assets/generated/<videos|images>/<userId>/`，DB 只存 key、响应层现签 6 小时签名 URL
 - 资产库页（/assets）：类型 tab + 排序，按日期分组，缩略图/首帧/图标卡，悬停删除，点击预览；图片/视频 tab 同列上传素材与生成产物（产物带「生成」徽标）；列表按用户过滤；**单资产下载**（卡片角落按钮，走签名 URL 直连）与**多选打包下载**（多选模式勾选，跨 tab 保留选择，≤50 个走 `/api/assets/download-zip` 流式 zip）
 - composer：固定视口底部（渐变衬底），工具栏含创作类型/模型/模式/比例+分辨率+数量+时长组合控件/@ 引用/⚙ 高级参数（含声音开关）
@@ -196,7 +196,7 @@ workflow_definitions 1 ──── n workflow_runs 1 ──── n workflow_st
 | seed | INT NULL | 随机种子 |
 | image_output_format / image_complexity | VARCHAR(16) NULL | 图片输出格式（png/jpeg/webp/gif/svg）/ 2.6 规划力度（0004 新增） |
 | image_frame_count / image_frame_duration_ms | INT NULL | GIF 帧数 / 每帧时长毫秒（0004 新增） |
-| image_background | VARCHAR(16) NULL | 图片背景（auto/transparent；透明仅 VIP PNG） |
+| image_background | VARCHAR(16) NULL | 图片背景（auto/transparent；支持 VIP 与 2.5 Web PNG） |
 | status | VARCHAR(16) NOT NULL DEFAULT 'queued' | queued/running/succeeded/failed/**submit_unknown** |
 | provider_task_id | VARCHAR(64) NULL | 百炼远端任务 id |
 | video_path | VARCHAR(512) NULL | 产物 OSS key（assets/generated/&lt;videos&#124;images&gt;/&lt;userId&gt;/&lt;随机32位&gt;.&lt;mp4&#124;png&#124;jpg&#124;webp&#124;gif&#124;svg&gt;） |

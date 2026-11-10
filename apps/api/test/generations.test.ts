@@ -118,6 +118,25 @@ test("2.6 Web SVG 与 VIP 透明 PNG 可创建", async () => {
   await pngApp.close();
 });
 
+test("2.5 Web 透明 PNG 可创建并落库", async () => {
+  const { db, connCalls } = makeDb();
+  const app = await buildApp(depsWithDb(db));
+  const res = await app.inject(
+    post({
+      model: "gpt-image-2.5-web",
+      imageOutputFormat: "png",
+      imageBackground: "transparent",
+      imageSize: "1024x1024",
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  const args = imageInsert(connCalls);
+  assert.equal(args[8], "gpt-image-2.5-web");
+  assert.equal(args[16], "png");
+  assert.equal(args[20], "transparent");
+  await app.close();
+});
+
 test("Web 图生图禁 GIF/SVG，VIP 禁 SVG，均在建单前拒绝", async () => {
   const cases = [
     post({
