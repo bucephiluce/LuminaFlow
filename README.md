@@ -1,8 +1,62 @@
 # LuminaFlow
 
-AI 视频/图片生成工作台（对标百炼 Wan3.0 体验页 / 即梦风格）。当前接入 **通义万相 Wan3.0 视频生成**（阿里云百炼 / DashScope）与 **GPT Image 系列图片生成**（LaoZhang 聚合 API，OpenAI images 协议；gpt-image-2-vip、2.5 Web/Flare VIP/Sunburst VIP、2.6 Web/Flare VIP/Sunburst VIP，接口一致，不接官转），架构上通过 provider 抽象 + 注册表支持后续接入更多生图/视频模型。
+> **独立开发的开源项目：AI 短剧创作 Agent + 多模态图片／视频生成工作台。**
+>
+> 把需求对话、剧本确认、素材生成、任务调度和资产交付串成一条可确认、可追踪、可恢复的业务流程。
 
-> 维护者请先读 [AGENTS.md](AGENTS.md)：工作流、约定与已踩过的坑都在那里。
+**作者：王哲瑜｜独立设计、开发与开源整理**
+
+**岗位方向：FDE（前沿部署工程师）／解决方案工程师／AI 应用工程**
+
+`Next.js 16` · `React 19` · `Fastify 5` · `BullMQ 5` · `LangChain` · `MySQL` · `Redis` · `OSS` · `TypeScript Strict`
+
+## 30 秒看懂项目
+
+这个项目重点不只是调用模型 API，而是把 AI 生成能力做成可交互、可管理、可交付的业务系统：支持图片／视频生成、短剧制作 Agent、多轮确认、素材与产物管理，以及异常恢复和权限隔离。
+
+| 业务／交付问题 | 项目中的实现 | 对应能力 |
+| --- | --- | --- |
+| 创作需求需要多轮澄清，关键步骤不能直接由模型擅自执行 | **8 态 Agent 状态机 + 10 个工具 + 结构化人工确认**；状态推进由 Worker 确定性处理，不信任 LLM 文本 | 需求分析、业务流程设计、人机协同 |
+| 图片与视频模型协议不同，后续还要扩展供应商 | **Provider 抽象 + 注册表**，接入 Wan3.0 与 GPT Image 系列，并提供 Mock Provider | 技术选型、系统集成、扩展设计 |
+| 生成任务耗时长，可能遇到超时、崩溃、重复投递和重复计费 | **MySQL 事务发件箱 + BullMQ + 条件更新 + 确定性 Job ID + 启动恢复**；未知提交状态转人工重试，不盲目重复计费 | 稳定性设计、成本意识、异常处理 |
+| 素材和生成产物涉及用户数据与访问权限 | OSS 按用户隔离目录、资产归属校验、签名 URL、浏览器直传；关键操作留痕 | 数据边界、安全设计、问题追踪 |
+| 开发、验收和部署需要可重复 | pnpm monorepo、统一环境变量、版本化数据库迁移、健康检查、三进程启动与 Mock 验收 | 部署交付、环境治理、可维护性 |
+
+## Agent 业务闭环
+
+```mermaid
+flowchart LR
+    A[需求对话] --> B[剧本确认]
+    B --> C[资产提示词确认]
+    C --> D[批量生图]
+    D --> E[选定资产]
+    E --> F[视频计划确认]
+    F --> G[批量生视频]
+    G --> H[交付]
+```
+
+**关键设计：**支持图片附件、多模态上下文、会话级模型偏好、滚动摘要记忆和技能包；剧本、资产提示词、选定资产与视频计划均需结构化确认。每次工具调用写入审计记录，生成任务与 Agent 会话关联。
+
+## 值得招聘方查看的源码
+
+- **Agent 工作流与工具调用：**[Agent 工具定义](packages/server/src/agent/tools.ts)、[会话执行与状态推进](apps/worker/src/processors/agentRun.ts)。
+- **任务可靠性与恢复：**[事务发件箱](packages/server/src/outbox.ts)、[Worker 启动恢复](apps/worker/src/recover.ts)。
+- **多模型扩展：**[Provider 注册表](packages/server/src/providers/registry.ts)，真实供应商与 Mock 可整体替换。
+- **资产安全与上传：**[OSS 签名及归属校验](packages/server/src/oss.ts)、[上传凭证与资产登记](apps/api/src/routes/uploads.ts)。
+
+## 可验证的工程质量
+
+- **23 个测试文件、232 条 `node:test` 测试定义**，覆盖认证与权限、Agent 工具与状态推进、任务调度、恢复、媒体处理等；运行 `pnpm test` 可验证。
+- 单测通过 fake 依赖隔离 MySQL、Redis、OSS、模型与 LLM；Mock Provider 支持无真实计费的功能验收。
+- TypeScript Strict，提供 `pnpm build`、`pnpm lint`、`pnpm typecheck`、`pnpm test` 统一验收命令。
+
+> **项目边界：**通用工作流目前是“基础设施 + Mock 样例”，不宣称已实现通用工作流引擎；真实供应商链路仍需在上线前进行小流量验证。详见[已知限制](#已知限制)。
+
+**快速入口：**[本地启动](#本地开发) · [架构总览](#架构总览) · [完整功能](#功能) · [测试与验收](#测试与验收) · [已知限制](#已知限制)
+
+---
+
+> 以下为完整技术文档，供代码评审、部署与二次开发使用。维护者请先读 [AGENTS.md](AGENTS.md)：工作流、约定与已踩过的坑都在那里。
 
 ## 架构总览
 
@@ -352,7 +406,7 @@ scripts/
 
 ## 测试与验收
 
-- 单测 **134 个**（packages/server 52 / apps/api 37 / apps/worker 45）：`pnpm test`，node:test + tsx，**不依赖真实 DB/Redis/OSS/模型/LLM**（fake 依赖注入）。
+- 单测 **232 个**（packages/server 84 / apps/api 71 / apps/worker 77，共 23 个测试文件）：`pnpm test`，node:test + tsx，**不依赖真实 DB/Redis/OSS/模型/LLM**（fake 依赖注入）。
 - `pnpm build` + `pnpm lint` + `pnpm typecheck` 必须零错误。
 - 集成验证用 Mock Provider：`.env` 设 `ENABLE_MOCK_PROVIDER=true`，provider 替换为 mock，不发起真实计费请求。
 - 旧 `scripts/test-prompt-text.mjs` 保留可用（prompt 提取纯函数单测）。
