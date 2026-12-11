@@ -696,19 +696,21 @@ function ChipThumb({ chip }: { chip: Chip }) {
 
 let chipSeq = 0;
 
-/** 自绘时长滑块（2~30s，带可点击刻度与渐变填充，不用原生 range 样式） */
+/** 自绘时长滑块（Wan3.0 最长 30s，HappyWan 最长 45s） */
 function DurationSlider({
   value,
+  max,
   disabled,
   onChange,
 }: {
   value: number;
+  max: number;
   disabled: boolean;
   onChange: (v: number) => void;
 }) {
   const trackRef = useRef<HTMLDivElement>(null);
   const MIN = 2;
-  const MAX = 30;
+  const MAX = max;
 
   const setFromClientX = (clientX: number) => {
     const el = trackRef.current;
@@ -747,7 +749,7 @@ function DurationSlider({
       </div>
       {/* 刻度（可点击设定秒数；0 低于有效范围 2，置灰不可选） */}
       <div className="relative mt-1.5 h-4 w-64 text-[10px]">
-        {[0, 5, 10, 15, 20, 25, 30].map((t) => {
+        {Array.from({ length: MAX / 5 + 1 }, (_, i) => i * 5).map((t) => {
           const tickDisabled = disabled || t < MIN;
           return (
             <button
@@ -827,6 +829,11 @@ export default function Home() {
     snap?.imageBackground ?? "auto"
   );
   const isImage = creationType === "image";
+  const isHappyWan = model.startsWith("happywan");
+  const videoDurationMax = isHappyWan ? 45 : 30;
+  const videoMediaLimits = isHappyWan
+    ? { image: 50, video: 10, audio: 10 }
+    : { image: 10, video: 5, audio: 5 };
   // Agent 模式：主区域换 AgentPanel、composer 换 AgentComposer（视频/图片参数区整体隐藏）
   const isAgent = creationType === "agent";
 
@@ -1507,7 +1514,6 @@ export default function Home() {
 
     // 混选入口：按 mime 分类、逐个上传（并发）、超上限跳过并提示
     if (target.target === "reference" && target.kind === "mixed") {
-      const LIMITS = { image: 10, video: 5, audio: 5 } as const;
       const added = { image: 0, video: 0, audio: 0 }; // 本批已占位数量
       let skipped = 0;
       for (const file of files) {
@@ -1516,7 +1522,7 @@ export default function Home() {
           skipped++;
           continue;
         }
-        if (countOf(kind) + added[kind] >= LIMITS[kind]) {
+        if (countOf(kind) + added[kind] >= videoMediaLimits[kind]) {
           skipped++;
           continue;
         }
@@ -1531,7 +1537,7 @@ export default function Home() {
       }
       if (skipped > 0) {
         setSubmitError(
-          `已跳过 ${skipped} 个文件（类型不支持、超出数量上限：图10/视频5/音频5，或超过大小限制）`
+          `已跳过 ${skipped} 个文件（类型不支持、超出数量上限：图${videoMediaLimits.image}/视频${videoMediaLimits.video}/音频${videoMediaLimits.audio}，或超过大小限制）`
         );
       }
       return;
@@ -2035,6 +2041,8 @@ export default function Home() {
     }
     if (mode === "frames" && !media.some((m) => m.type === "first_frame"))
       return "首尾帧模式请先上传首帧图片";
+    if (isHappyWan && media.some((m) => m.type === "file" || m.type === "link"))
+      return "HappyWan 不支持文档或网页链接，请先移除";
     if (!prompt.trim() && media.length === 0)
       return "提示词与素材至少填写一项";
     return null;
@@ -2064,8 +2072,8 @@ export default function Home() {
           duration: smartDuration ? -1 : duration,
           audio,
           count,
-          seed: seed.trim() || undefined,
-          promptExtend,
+          seed: isHappyWan ? undefined : seed.trim() || undefined,
+          promptExtend: isHappyWan ? false : promptExtend,
           watermark,
           imageSize,
           imageQuality,
@@ -2322,7 +2330,7 @@ export default function Home() {
       <MenuItem
         icon={<UploadIcon width={16} height={16} />}
         label="上传图片/视频/音频"
-        desc={`可多选混选 · 图${10 - imgUsed}/10 · 视频${5 - vidUsed}/5 · 音频${5 - audUsed}/5`}
+        desc={`可多选混选 · 图${videoMediaLimits.image - imgUsed}/${videoMediaLimits.image} · 视频${videoMediaLimits.video - vidUsed}/${videoMediaLimits.video} · 音频${videoMediaLimits.audio - audUsed}/${videoMediaLimits.audio}`}
         onClick={() => pickFile({ target: "reference", kind: "mixed" })}
       />
       <div className="mx-2 my-1 border-t border-hairline" />
@@ -2912,6 +2920,9 @@ export default function Home() {
                         key={m.value}
                         onClick={() => {
                           setModel(m.value);
+                          if (!m.value.startsWith("happywan") && duration > 30) {
+                            setDuration(30);
+                          }
                           if (
                             !supportsFiveImageQualities(m.value) &&
                             (imageQuality === "xhigh" || imageQuality === "max")
@@ -3101,6 +3112,7 @@ export default function Home() {
                     <div className="flex items-center gap-3">
                       <DurationSlider
                         value={duration}
+                        max={videoDurationMax}
                         disabled={smartDuration}
                         onChange={setDuration}
                       />
@@ -3408,24 +3420,28 @@ export default function Home() {
                           />
                           声音（默认开启，生成音轨）
                         </label>
-                        <label className="block text-xs font-medium text-muted">
-                          随机种子
-                          <input
-                            value={seed}
-                            onChange={(e) => setSeed(e.target.value)}
-                            placeholder="留空则随机"
-                            className="mt-1.5 w-full rounded-lg border border-hairline px-2 py-1.5 text-sm font-normal text-ink focus:border-accent focus:outline-none"
-                          />
-                        </label>
-                        <label className="flex cursor-pointer items-center gap-2 text-sm text-muted">
-                          <input
-                            type="checkbox"
-                            checked={promptExtend}
-                            onChange={(e) => setPromptExtend(e.target.checked)}
-                            className="h-4 w-4 accent-accent"
-                          />
-                          智能改写
-                        </label>
+                        {!isHappyWan && (
+                          <>
+                            <label className="block text-xs font-medium text-muted">
+                              随机种子
+                              <input
+                                value={seed}
+                                onChange={(e) => setSeed(e.target.value)}
+                                placeholder="留空则随机"
+                                className="mt-1.5 w-full rounded-lg border border-hairline px-2 py-1.5 text-sm font-normal text-ink focus:border-accent focus:outline-none"
+                              />
+                            </label>
+                            <label className="flex cursor-pointer items-center gap-2 text-sm text-muted">
+                              <input
+                                type="checkbox"
+                                checked={promptExtend}
+                                onChange={(e) => setPromptExtend(e.target.checked)}
+                                className="h-4 w-4 accent-accent"
+                              />
+                              智能改写
+                            </label>
+                          </>
+                        )}
                         <label className="flex cursor-pointer items-center gap-2 text-sm text-muted">
                           <input
                             type="checkbox"

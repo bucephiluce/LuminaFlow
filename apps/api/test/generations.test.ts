@@ -46,11 +46,14 @@ function post(payload: Record<string, unknown>) {
   };
 }
 
-function depsWithDb(db: DbPool) {
+function depsWithDb(db: DbPool, onProvider?: (name: string) => void) {
   return makeDeps({
     db,
     providers: {
-      get: () => ({}) as never,
+      get: (name) => {
+        onProvider?.(name);
+        return {} as never;
+      },
       list: () => [],
     },
   });
@@ -199,4 +202,78 @@ test("VIP GIF 尺寸与分尺寸帧数上限在建单前校验", async () => {
   assert.equal(tooMany.statusCode, 400);
   assert.match(tooMany.json().error, /2-9/);
   await tooManyApp.close();
+});
+
+
+test("HappyWan 三个模型均路由到 happywan，并支持 45 秒与原生 21:9", async () => {
+  for (const model of ["happywan", "happywan-prime", "happywan-prime-us"]) {
+    const { db, connCalls } = makeDb();
+    let provider = "";
+    const app = await buildApp(depsWithDb(db, (name) => { provider = name; }));
+    const res = await app.inject(
+      post({
+        creationType: "video",
+        model,
+        duration: 45,
+        ratio: "21:9",
+        promptExtend: true,
+        seed: 123,
+      })
+    );
+    assert.equal(res.statusCode, 201);
+    assert.equal(provider, "happywan");
+    const args = imageInsert(connCalls);
+    assert.equal(args[4], "happywan");
+    assert.equal(args[8], model);
+    assert.equal(args[9], "21:9");
+    assert.equal(args[11], 45);
+    assert.equal(args[13], 0);
+    assert.equal(args[15], null);
+    await app.close();
+  }
+});
+
+test("HappyWan 支持 50 张参考图，拒绝文档与超过 45 秒的时长", async () => {
+  const { db, connCalls } = makeDb();
+  const app = await buildApp(depsWithDb(db));
+  const mediaIds = Array.from({ length: 50 }, (_, i) => ({
+    type: "reference_image",
+    key: `assets/images/${TEST_USER.id}/ref-${i}.png`,
+  }));
+  const ok = await app.inject(
+    post({ creationType: "video", model: "happywan-prime", duration: 45, mediaIds })
+  );
+  assert.equal(ok.statusCode, 201);
+  assert.equal(JSON.parse(String(imageInsert(connCalls)[7])).length, 50);
+
+  const tooLong = await app.inject(
+    post({ creationType: "video", model: "happywan-prime", duration: 46 })
+  );
+  assert.equal(tooLong.statusCode, 400);
+  assert.match(tooLong.json().error, /2-45/);
+
+  const withDoc = await app.inject(
+    post({
+      creationType: "video",
+      model: "happywan-prime",
+      duration: 5,
+      mediaIds: [{ type: "file", key: `assets/docs/${TEST_USER.id}/story.pdf` }],
+    })
+  );
+  assert.equal(withDoc.statusCode, 400);
+  assert.match(withDoc.json().error, /只支持参考图/);
+  await app.close();
+});
+
+test("Wan3.0 仍限制最长 30 秒并使用 wan30 provider", async () => {
+  const { db } = makeDb();
+  let provider = "";
+  const app = await buildApp(depsWithDb(db, (name) => { provider = name; }));
+  const res = await app.inject(
+    post({ creationType: "video", model: "wan3.0-video-prime", duration: 31 })
+  );
+  assert.equal(res.statusCode, 400);
+  assert.match(res.json().error, /2-30/);
+  assert.equal(provider, "");
+  await app.close();
 });

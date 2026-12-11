@@ -8,10 +8,13 @@ export const CREATION_TYPES = [
   { value: "agent", label: "Agent 模式" },
 ] as const;
 
-/** 视频生成模型（Wan3.0，首个为默认） */
+/** 视频生成模型（Wan3.0 / HappyWan，首个为默认） */
 export const MODELS = [
   { value: "wan3.0-video-prime", label: "Wan3.0-Video-Prime", desc: "高速版" },
   { value: "wan3.0-video", label: "Wan3.0-Video", desc: "标准版" },
+  { value: "happywan-prime", label: "HappyWan-Prime", desc: "优速版 · 2-45 秒" },
+  { value: "happywan-prime-us", label: "HappyWan-Prime-US", desc: "优速版 · 2-45 秒" },
+  { value: "happywan", label: "HappyWan", desc: "标准版 · 2-45 秒" },
 ] as const;
 
 /** 图片生成模型（LaoZhang gpt-image 系列，接口一致仅模型名不同；首个为默认） */

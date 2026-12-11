@@ -39,7 +39,7 @@ export const AgentModelPrefsSchema = Type.Object({
   imageRatio: Type.Optional(Type.String()),
   /** 图片清晰度档（1K/2K/4K；与 imageRatio 一起换算 imageSize，见下方换算表） */
   imageQuality: Type.Optional(Type.String()),
-  /** 视频比例（21:9 沿用 provider 的 prompt 注入变通，无需特殊处理） */
+  /** 视频比例（Wan3.0 的 21:9 由 provider 注入 prompt；HappyWan 原生支持） */
   videoRatio: Type.Optional(Type.String()),
   /** 视频清晰度（480P/720P/1080P） */
   videoResolution: Type.Optional(Type.String()),

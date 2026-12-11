@@ -75,7 +75,7 @@ export interface GenerationProvider {
   poll(taskId: string): Promise<PollResult>;
   /**
    * 取消一个进行中的任务（可选）：中止请求并释放内存。
-   * 仅同步接口 provider（gptImage2）需要实现；异步任务 provider（wan30）不实现
+   * 仅同步接口 provider（gptImage2）需要实现；异步任务 provider（wan30/happywan）不实现
    */
   cancel?(taskId: string): void;
 }

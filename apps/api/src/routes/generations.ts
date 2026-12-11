@@ -26,7 +26,6 @@ import {
   type MediaType,
 } from "@luminaflow/contracts";
 import {
-  DEFAULT_PROVIDER,
   IMAGE_PROVIDER,
   dispatchGenerationTx,
   getQueueStats,
@@ -36,12 +35,14 @@ import {
   listTasks,
   removeTask,
   retryTask,
+  videoProviderForModel,
 } from "@luminaflow/server";
 import type { AppDeps } from "../deps";
 
 const RESOLUTIONS = ["480P", "720P", "1080P"] as const;
 const RATIOS = ["adaptive", "16:9", "21:9", "9:16", "1:1", "4:3", "3:4"] as const;
-const MODELS = ["wan3.0-video-prime", "wan3.0-video"] as const;
+const HAPPY_WAN_MODELS = ["happywan", "happywan-prime", "happywan-prime-us"] as const;
+const MODELS = ["wan3.0-video-prime", "wan3.0-video", ...HAPPY_WAN_MODELS] as const;
 const MODES: GenMode[] = ["text", "frames", "reference"];
 // 图片生成（LaoZhang gpt-image 系列）白名单，首个为默认模型
 const IMAGE_MODELS = [
@@ -102,6 +103,11 @@ const REF_LIMITS: Partial<Record<MediaType, number>> = {
   reference_audio: 5,
   file: 1,
   link: 1,
+};
+const HAPPY_WAN_REF_LIMITS: Partial<Record<MediaType, number>> = {
+  reference_image: 50,
+  reference_video: 10,
+  reference_audio: 10,
 };
 
 const IdParamsSchema = Type.Object({ id: Type.String() });
@@ -181,6 +187,19 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
         const creationType: CreationType =
           body.creationType === "image" ? "image" : "video";
 
+        // 模型与参数白名单（按创作类型分别校验；非法模型回落默认）
+        const model =
+          creationType === "image"
+            ? IMAGE_MODELS.includes(body.model as (typeof IMAGE_MODELS)[number])
+              ? (body.model as GenerationParams["model"])
+              : "gpt-image-2.6-web"
+            : MODELS.includes(body.model as (typeof MODELS)[number])
+              ? (body.model as GenerationParams["model"])
+              : "wan3.0-video-prime";
+        const isHappyWan = HAPPY_WAN_MODELS.includes(
+          model as (typeof HAPPY_WAN_MODELS)[number]
+        );
+
         // 生成模式（非法值按全能模式处理，其零素材提交等价于文生视频；图片类型恒为 reference）
         const mode: GenMode =
           creationType === "image"
@@ -257,14 +276,20 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
               error: "全能参考模式只能使用参考图/参考视频/参考音频/文档/网页链接",
             });
           }
+          if (isHappyWan && types.some((t) => t === "file" || t === "link")) {
+            return reply.code(400).send({
+              error: "HappyWan 全能参考模式只支持参考图/参考视频/参考音频",
+            });
+          }
           // 允许零素材提交（等价于文生视频），有素材时校验互斥与数量上限
-          // file 与 link 互斥（各最多 1 个），其余类型按上限计数
+          // file 与 link 互斥（各最多 1 个），其余类型按模型上限计数
           if (types.includes("file") && types.includes("link")) {
             return reply
               .code(400)
               .send({ error: "文档（file）与网页链接（link）不能同时使用" });
           }
-          for (const [t, limit] of Object.entries(REF_LIMITS)) {
+          const refLimits = isHappyWan ? HAPPY_WAN_REF_LIMITS : REF_LIMITS;
+          for (const [t, limit] of Object.entries(refLimits)) {
             const n = types.filter((x) => x === t).length;
             if (limit !== undefined && n > limit) {
               return reply.code(400).send({
@@ -279,15 +304,7 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
             .send({ error: "prompt 与素材至少填写一项" });
         }
 
-        // 模型与参数白名单（按创作类型分别校验；非法模型/质量回落默认）
-        const model =
-          creationType === "image"
-            ? IMAGE_MODELS.includes(body.model as (typeof IMAGE_MODELS)[number])
-              ? (body.model as GenerationParams["model"])
-              : "gpt-image-2.6-web"
-            : MODELS.includes(body.model as (typeof MODELS)[number])
-              ? (body.model as GenerationParams["model"])
-              : "wan3.0-video-prime";
+        // 图片质量非法值回落默认
         const imageSize: ImageSize = parseImageSize(body.imageSize) ?? "1536x1024";
         const supportsFiveQualities =
           model === "gpt-image-2.5-flare-vip" ||
@@ -390,17 +407,18 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
 
         // 时长仅视频有效；图片任务占位 -1（列 NOT NULL，无语义）
         const duration = creationType === "image" ? -1 : Number(body.duration);
+        const maxDuration = isHappyWan ? 45 : 30;
         if (
           creationType === "video" &&
           (!Number.isInteger(duration) ||
             duration === 0 ||
             duration < -1 ||
-            duration > 30 ||
+            duration > maxDuration ||
             duration === 1)
         ) {
-          return reply
-            .code(400)
-            .send({ error: "duration 必须是 2-30 的整数，或 -1（智能时长）" });
+          return reply.code(400).send({
+            error: `duration 必须是 2-${maxDuration} 的整数，或 -1（智能时长）`,
+          });
         }
 
         const count = Number(body.count ?? 1);
@@ -431,9 +449,10 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
               : body.audio === undefined
                 ? true
                 : Boolean(body.audio),
-          promptExtend: creationType === "video" && Boolean(body.promptExtend),
+          promptExtend:
+            creationType === "video" && !isHappyWan && Boolean(body.promptExtend),
           watermark: creationType === "video" && Boolean(body.watermark),
-          seed,
+          seed: isHappyWan ? undefined : seed,
           ...(creationType === "image"
             ? {
                 imageSize,
@@ -449,7 +468,7 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
 
         // provider 名经注册表校验（未注册即配置错误，registry.get 抛错 → 500 脱敏）
         const provider =
-          creationType === "image" ? IMAGE_PROVIDER : DEFAULT_PROVIDER;
+          creationType === "image" ? IMAGE_PROVIDER : videoProviderForModel(model);
         providers.get(provider);
 
         // 事务写 generation_records + outbox_events（不再直接入进程内队列）；

@@ -1,5 +1,5 @@
 // Mock provider：仅验收/测试用，不发起任何真实请求。
-// ENABLE_MOCK_PROVIDER=true 时由 registry 以相同名字（wan30 / gpt-image-2）替换真实实现。
+// ENABLE_MOCK_PROVIDER=true 时由 registry 以相同名字（wan30 / happywan / gptImage2）替换真实实现。
 //
 // 无状态设计（worker 重启可恢复）：
 // taskId 编码提交时间戳（mock-v-<epochMs>-<rand> / mock-i-<epochMs>-<rand>），
@@ -44,12 +44,12 @@ function parseSubmittedAt(taskId: string, prefix: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-export function createMockVideoProvider(): GenerationProvider {
+export function createMockVideoProvider(name = "wan30"): GenerationProvider {
   // 指定失败注入（taskId → 原因；见 FAIL_MARK 注释）
   const failures = new Map<string, string>();
 
   return {
-    name: "wan30", // 与真实实现同名，registry 整体替换
+    name, // 与真实实现同名，registry 整体替换
     label: "Mock 视频（验收用）",
 
     async submit(input: SubmitInput): Promise<SubmitResult> {

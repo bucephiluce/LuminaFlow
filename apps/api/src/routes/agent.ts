@@ -27,7 +27,6 @@ import {
 import {
   createAgentSession,
   createRedis,
-  DEFAULT_PROVIDER,
   dispatchGenerationTx,
   getOwnAgentSession,
   getTaskById,
@@ -41,6 +40,7 @@ import {
   postAgentMessageTx,
   readSkill,
   reopenSessionForVideoRegen,
+  videoProviderForModel,
   type AgentSessionInternal,
 } from "@luminaflow/server";
 import type { AppDeps } from "../deps";
@@ -51,7 +51,13 @@ const IdParamsSchema = Type.Object({ id: Type.String() });
  * 模型白名单：与 routes/generations.ts 的 MODELS/IMAGE_MODELS 一致
  * （provider 注册表不暴露模型清单，会话级偏好复用同一份白名单）。
  */
-const VIDEO_MODELS = ["wan3.0-video", "wan3.0-video-prime"];
+const VIDEO_MODELS = [
+  "wan3.0-video",
+  "wan3.0-video-prime",
+  "happywan",
+  "happywan-prime",
+  "happywan-prime-us",
+];
 const IMAGE_MODELS = [
   "gpt-image-2-vip",
   "gpt-image-2.5-web",
@@ -540,11 +546,12 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
         // 时长/比例/清晰度按 generations 路由口径兜底校验（数据来自本库，正常必合法）
         const p = origin.params;
         const duration = p.duration;
+        const maxDuration = p.model.startsWith("happywan") ? 45 : 30;
         if (
           !Number.isInteger(duration) ||
           duration === 0 ||
           duration < -1 ||
-          duration > 30 ||
+          duration > maxDuration ||
           duration === 1
         ) {
           return reply
@@ -565,7 +572,7 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           conversationId: null,
           agentSessionId: id,
           creationType: "video",
-          provider: DEFAULT_PROVIDER,
+          provider: videoProviderForModel(params.model),
           params,
           count: 1,
         });

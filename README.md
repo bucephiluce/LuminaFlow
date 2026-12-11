@@ -17,7 +17,7 @@
 | 业务／交付问题 | 项目中的实现 | 对应能力 |
 | --- | --- | --- |
 | 创作需求需要多轮澄清，关键步骤不能直接由模型擅自执行 | **8 态 Agent 状态机 + 10 个工具 + 结构化人工确认**；状态推进由 Worker 确定性处理，不信任 LLM 文本 | 需求分析、业务流程设计、人机协同 |
-| 图片与视频模型协议不同，后续还要扩展供应商 | **Provider 抽象 + 注册表**，接入 Wan3.0 与 GPT Image 系列，并提供 Mock Provider | 技术选型、系统集成、扩展设计 |
+| 图片与视频模型协议不同，后续还要扩展供应商 | **Provider 抽象 + 注册表**，接入 Wan3.0、HappyWan 与 GPT Image 系列，并提供 Mock Provider | 技术选型、系统集成、扩展设计 |
 | 生成任务耗时长，可能遇到超时、崩溃、重复投递和重复计费 | **MySQL 事务发件箱 + BullMQ + 条件更新 + 确定性 Job ID + 启动恢复**；未知提交状态转人工重试，不盲目重复计费 | 稳定性设计、成本意识、异常处理 |
 | 素材和生成产物涉及用户数据与访问权限 | OSS 按用户隔离目录、资产归属校验、签名 URL、浏览器直传；关键操作留痕 | 数据边界、安全设计、问题追踪 |
 | 开发、验收和部署需要可重复 | pnpm monorepo、统一环境变量、版本化数据库迁移、健康检查、三进程启动与 Mock 验收 | 部署交付、环境治理、可维护性 |
@@ -46,7 +46,7 @@ flowchart LR
 
 ## 可验证的工程质量
 
-- **23 个测试文件、232 条 `node:test` 测试定义**，覆盖认证与权限、Agent 工具与状态推进、任务调度、恢复、媒体处理等；运行 `pnpm test` 可验证。
+- **24 个测试文件、237 条 `node:test` 测试定义**，覆盖认证与权限、Agent 工具与状态推进、任务调度、恢复、媒体处理等；运行 `pnpm test` 可验证。
 - 单测通过 fake 依赖隔离 MySQL、Redis、OSS、模型与 LLM；Mock Provider 支持无真实计费的功能验收。
 - TypeScript Strict，提供 `pnpm build`、`pnpm lint`、`pnpm typecheck`、`pnpm test` 统一验收命令。
 
@@ -85,10 +85,11 @@ pnpm monorepo（pnpm@11.21.0 固定，Node >= 24，TypeScript strict），三个
 - 登录认证：用户名/密码登录（httpOnly 会话 cookie，7 天，生产环境 secure），未登录访问一律跳转 /login（API 返回 401）；**登录防爆破限流**（IP+username 连续失败 5 次锁 15 分钟，Redis 计数、跨实例共享；Redis 不可用时登录接口 fail-closed 返回 503）；**注册接口默认关闭**（`OPEN_REGISTER`）
 - 左侧固定窄导航（✨ 生成 / 🗂 资产）+ 生成页内**二级对话栏**（w-56，可收起）：「开启创作」+「新对话」按钮 + 最近对话列表（封面小图 + 标题，点击切换，悬停删除，底部退出登录）
 - 对话体系：生成记录按对话分组；默认进入「默认创作」；对话仍叫「新对话」时自动用首条 prompt 前 6 字命名，封面自动取最新成功记录
-- 创作类型（工具栏切换）：**视频生成**（默认 Wan3.0-Video-Prime 高速版 / 16:9，可选 Wan3.0-Video 标准版）/ **图片生成**（默认 GPT Image 2.6 Web，$0.03/次；可选 2.6 Flare/Sunburst VIP、2.5 三线路、上一代 GPT Image 2 VIP）
-- 视频生成两种模式（工具栏切换，对应 Wan3.0 多模态输入的互斥规则）：
-  - **全能模式**：参考图 ≤10、参考视频 ≤5、参考音频 ≤5、文档 `file` ≤1、网页链接 `link` ≤1（file 与 link 互斥），prompt 中可用「图1」「视频1」「音频1」按同类素材顺序引用（@ 按钮或输入 @ 触发，输入框内内嵌缩略图渲染）；**零素材只填 prompt 也可提交（即文生视频）**
+- 创作类型（工具栏切换）：**视频生成**（默认 Wan3.0-Video-Prime 高速版 / 16:9，可选 Wan3.0-Video 标准版，以及 HappyWan 标准版 happywan、优速版 happywan-prime / happywan-prime-us；三个 HappyWan 模型与 Wan3.0 共用百炼 key）/ **图片生成**（默认 GPT Image 2.6 Web，$0.03/次；可选 2.6 Flare/Sunburst VIP、2.5 三线路、上一代 GPT Image 2 VIP）
+- 视频生成两种模式（工具栏切换，对应 Wan3.0 / HappyWan 多模态输入的互斥规则）：
+  - **全能模式**：Wan3.0 参考图 ≤10、参考视频 ≤5、参考音频 ≤5、文档 `file` ≤1、网页链接 `link` ≤1（file 与 link 互斥）；HappyWan 参考图 ≤50、参考视频 ≤10、参考音频 ≤10，不支持文档/网页链接。prompt 中可用「图1」「视频1」「音频1」按同类素材顺序引用（@ 按钮或输入 @ 触发，输入框内内嵌缩略图渲染）；**零素材只填 prompt 也可提交（即文生视频）**
   - **首尾帧**：首帧图必传 + 尾帧图可选
+  - **参数差异**：Wan3.0 时长 2-30 秒，21:9 走 `adaptive` + prompt 声明，支持智能改写与 seed；HappyWan 时长 2-45 秒、原生 21:9，提交固定 `reference_task_type=auto`，不传智能改写与 seed。两者均支持 480P/720P/1080P、声音、水印与 -1 智能时长
 - 图片生成：默认模型 gpt-image-2.6-web；format 弹层尺寸区为 **1K/2K/4K 三排 × 10 比例共 30 档分辨率直选**（另有「自动 auto」，默认 1536×1024），**选中值直接作为 API 的 size 参数提交**、数量 1-4；两个 2.5 VIP 支持 low/medium/high/xhigh/max 五档质量（默认 high），其他图片线路为 low/medium/high；2.6 新增 **complexity（low/medium/high，默认 high）**、输出格式与 GIF 帧数/每帧时长：2.6 Web 支持 PNG/JPEG/WebP/GIF/SVG，2.6 VIP 支持 PNG/GIF（不支持 xhigh/max/SVG）；VIP 与 2.5 Web 的 PNG 可选透明背景（2.5 三线路均已实测）；**参考图 ≤5 张（有参考图走图生图 /images/edits，无则文生图 /images/generations）**，prompt 中可用「图1」~「图5」按参考图顺序引用（@ 按钮或键入 @ 触发，**multipart 中 image 文件顺序与编号一致：图1=第 1 张参考图**）；2.6 Web 文生图支持 GIF/SVG，图生图编辑支持 GIF（SVG 编辑上游明确拒绝），VIP GIF 尺寸限 816×816、1024×768、768×1024
 - 素材体系（自有阿里云 OSS，按用户隔离目录）：上传为**浏览器直连 OSS**（POST Policy 直传，文件流量不过服务器）：前端取 `/api/uploads/policy` 凭证后经签名 multipart POST 直传 bucket，完成后 `/api/uploads/complete` 登记；芯片带上传进度、可删除取消、并发上限 3（key 规则 `assets/<images|videos|audios|docs>/<userId>/<原名>-<yyyymmdd>-<随机8位>.<ext>`，前端按 policy 的 maxMB 预检大小）；预览签名 URL 1 小时、提交生成时现签 6 小时（签名结果带缓存 + 300s 窗口对齐，轮询期间与跨实例 URL 稳定）；可从资产库复用素材不重复上传；任务记录的 media 只存 OSS key；生成产物上传 `assets/generated/<videos|images>/<userId>/`，DB 只存 key、响应层现签 6 小时签名 URL
 - 资产库页（/assets）：类型 tab + 排序，按日期分组，缩略图/首帧/图标卡，悬停删除，点击预览；图片/视频 tab 同列上传素材与生成产物（产物带「生成」徽标）；列表按用户过滤；**单资产下载**（卡片角落按钮，走签名 URL 直连）与**多选打包下载**（多选模式勾选，跨 tab 保留选择，≤50 个走 `/api/assets/download-zip` 流式 zip）
@@ -122,7 +123,7 @@ cp .env.example .env   # .env.example 入库（占位符 + 中文说明）；.en
 | `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_USER` / `MYSQL_PASSWORD` / `MYSQL_DATABASE` | MySQL 连接信息 | 必填（port 默认 3306） |
 | `REDIS_HOST` / `REDIS_PORT` / `REDIS_USERNAME` / `REDIS_PASSWORD` / `REDIS_TLS` / `REDIS_KEY_PREFIX` | Redis 连接与键前缀 | host/password 必填；port 6379；前缀 `luminaflow` |
 | `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET` / `OSS_REGION` / `OSS_BUCKET` | 自有 OSS 凭据与 Bucket | 必填 |
-| `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` | 阿里云百炼 Wan3.0 | 必填（mock 模式除外） |
+| `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` | 阿里云百炼 Wan3.0 / HappyWan（共用同一 key） | 必填（mock 模式除外） |
 | `LAOZHANG_API_KEY` / `LAOZHANG_BASE_URL` | LaoZhang gpt-image 系列 | 必填（mock 模式除外） |
 | `ENABLE_MOCK_PROVIDER` | true 时 provider 替换为 mock（不发起真实计费请求，验收/测试用），两个模型 key 可缺省 | `false` |
 | `SESSION_SECRET` | 会话 HMAC 签名密钥（64 位随机 hex） | 必填 |
@@ -243,9 +244,9 @@ workflow_definitions 1 ──── n workflow_runs 1 ──── n workflow_st
 | mode | VARCHAR(16) NOT NULL | 生成模式（reference/frames/text） |
 | prompt | MEDIUMTEXT NULL | 提示词 |
 | media | JSON NULL | 素材数组（存 OSS key / link url，不存临时 URL） |
-| model | VARCHAR(64) NOT NULL | 模型（wan3.0-video / -prime / gpt-image-2-vip） |
+| model | VARCHAR(64) NOT NULL | 模型（wan3.0-video / -prime、happywan / -prime / -prime-us、gpt-image 系列） |
 | ratio / resolution | VARCHAR(16) / VARCHAR(8) | 宽高比 / 分辨率（**图片任务复用这两列存 imageSize / imageQuality**，免表结构变更） |
-| duration | INT NOT NULL | 时长（2-30，-1 智能） |
+| duration | INT NOT NULL | 时长（Wan3.0 2-30，HappyWan 2-45，-1 智能） |
 | audio / prompt_extend / watermark | TINYINT(1) | 声音 / 智能改写 / 水印 |
 | seed | INT NULL | 随机种子 |
 | image_output_format / image_complexity | VARCHAR(16) NULL | 图片输出格式（png/jpeg/webp/gif/svg）/ 2.6 规划力度（0004 新增） |
@@ -406,7 +407,7 @@ scripts/
 
 ## 测试与验收
 
-- 单测 **232 个**（packages/server 84 / apps/api 71 / apps/worker 77，共 23 个测试文件）：`pnpm test`，node:test + tsx，**不依赖真实 DB/Redis/OSS/模型/LLM**（fake 依赖注入）。
+- 单测 **237 个**（packages/server 86 / apps/api 74 / apps/worker 77，共 24 个测试文件）：`pnpm test`，node:test + tsx，**不依赖真实 DB/Redis/OSS/模型/LLM**（fake 依赖注入）。
 - `pnpm build` + `pnpm lint` + `pnpm typecheck` 必须零错误。
 - 集成验证用 Mock Provider：`.env` 设 `ENABLE_MOCK_PROVIDER=true`，provider 替换为 mock，不发起真实计费请求。
 - 旧 `scripts/test-prompt-text.mjs` 保留可用（prompt 提取纯函数单测）。
@@ -420,10 +421,10 @@ scripts/
 
 ## 已知限制
 
-- **真实供应商链路本轮未做真实验证**：Wan3.0 / LaoZhang 真实计费调用用 Mock Provider 验收，上线前需小流量真实验证
+- **真实供应商链路本轮未做真实验证**：Wan3.0 / HappyWan / LaoZhang 真实计费调用用 Mock Provider 与请求级单测验收，上线前需小流量真实验证
 - **行为变更**：同步图片请求被 worker 重启/崩溃中断后，任务转 `submit_unknown` 等人工重试（旧版是自动重新入队重提、会重新计费）；submit_unknown 不自动处理
 - running 视频任务兜底：超 30 分钟未完成或连续 20 次轮询失败自动置 failed（释放并发槽）
-- 21:9 比例为变通实现：UI/DB 记 21:9，submit 时转 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（见 `packages/server/src/providers/wan30.ts`），新增非官方比例照此办理
+- Wan3.0 的 21:9 为变通实现：UI/DB 记 21:9，submit 时转 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（见 `packages/server/src/providers/wan30.ts`）；HappyWan 原生支持 21:9，直接透传
 - 会话 cookie 为自签 HMAC（无服务端会话表），签发后到期前无法单独吊销；改 SESSION_SECRET 可全部失效
 - 注册接口 `POST /api/auth/register` 默认关闭（`OPEN_REGISTER`，预留未暴露 UI）
 - **登录限流 fail-closed**：Redis 不可用时登录接口返回 503（宁可短暂不可用，也不放开防爆破）

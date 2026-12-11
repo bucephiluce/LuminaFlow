@@ -19,8 +19,8 @@ import type { AppConfig } from "../config";
 import type { DbPool } from "../db";
 import { isOwnAssetKey, type SignUrlFn } from "../oss";
 import {
-  DEFAULT_PROVIDER,
   IMAGE_PROVIDER,
+  videoProviderForModel,
 } from "../providers/registry";
 import { dispatchGenerationTx } from "../outbox";
 import { rowToTask, type TaskRow } from "../tasks";
@@ -356,10 +356,13 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
                 )
               ? (deps.modelPrefs.videoResolution as GenerationParams["resolution"])
               : "720P"; // 自动时视频默认 720P
-          // 时长容错：合法为 2-30 整数或 -1（智能时长），非法回落 -1
+          // 时长容错：Wan3.0 为 2-30 秒，HappyWan 为 2-45 秒；非法回落智能时长
           const d = item.duration;
+          const maxDuration = deps.modelPrefs.videoModel.startsWith("happywan") ? 45 : 30;
           const duration =
-            d !== undefined && Number.isInteger(d) && ((d >= 2 && d <= 30) || d === -1)
+            d !== undefined &&
+            Number.isInteger(d) &&
+            ((d >= 2 && d <= maxDuration) || d === -1)
               ? d
               : -1;
           const params: GenerationParams = {
@@ -379,7 +382,7 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
             conversationId: null,
             agentSessionId: sessionId,
             creationType: "video",
-            provider: DEFAULT_PROVIDER,
+            provider: videoProviderForModel(params.model),
             params,
             count: 1,
           });
@@ -403,7 +406,7 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
                 .describe("参考图片的 OSS key 列表（须属当前用户）"),
               ratio: z.string().optional().describe("比例：16:9/9:16/1:1/4:3/3:4/21:9/adaptive"),
               resolution: z.string().optional().describe("清晰度：480P/720P/1080P"),
-              duration: z.number().optional().describe("时长秒数 2-30，或 -1 智能时长"),
+              duration: z.number().optional().describe("时长秒数 2-30（HappyWan 为 2-45），或 -1 智能时长"),
               audio: z.boolean().optional().describe("是否含音轨，默认 true"),
             })
           )
@@ -537,7 +540,7 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
                 .describe("参考图片的 OSS key 列表（须属当前用户）"),
               ratio: z.string().optional().describe("比例：16:9/9:16/1:1/4:3/3:4/21:9/adaptive"),
               resolution: z.string().optional().describe("清晰度：480P/720P/1080P"),
-              duration: z.number().optional().describe("时长秒数 2-30，或 -1 智能时长"),
+              duration: z.number().optional().describe("时长秒数 2-30（HappyWan 为 2-45），或 -1 智能时长"),
               audio: z.boolean().optional().describe("是否含音轨，默认 true"),
             })
           )
