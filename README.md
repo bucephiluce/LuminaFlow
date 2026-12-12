@@ -159,6 +159,7 @@ cp .env.example .env   # .env.example 入库（占位符 + 中文说明）；.en
 ### 本地开发
 
 ```bash
+npm install -g pnpm@11.21.0  # 首次：全局安装项目固定版本的 pnpm（未安装会无法启动服务）
 pnpm install
 cp .env.example .env  # 首次：填写真实配置（含 Redis 连接；当前用阿里云公网实例）
 pnpm db:migrate       # 首次：建库建表 + 版本化迁移 + 种子 admin
