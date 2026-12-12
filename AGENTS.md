@@ -6,7 +6,7 @@
 ## 项目速览
 
 - pnpm monorepo（pnpm@11.21.0 固定，Node >= 24，TS strict）：`apps/web`（Next.js 16 + React 19 + Tailwind v4，纯前端）+ `apps/api`（Fastify 5 + TypeBox，全部业务接口）+ `apps/worker`（BullMQ 5 + Redis 消费进程）+ `packages/contracts`（TypeBox 契约，浏览器安全）+ `packages/server`（仅服务端共享模块，全工厂函数、import 无副作用）。
-- 业务：AI 视频/图片生成工作台。视频接入阿里云百炼 Wan3.0 与 HappyWan（共用 DASHSCOPE_API_KEY / DashScope 异步任务 API，默认 wan3.0-video-prime / 16:9；HappyWan 可选 happywan / happywan-prime / happywan-prime-us，原生 21:9、2-45 秒）；图片接入 LaoZhang gpt-image 系列（gpt-image-2-vip / 2.5 web、flare-vip、sunburst-vip / 2.6 web、flare-vip、sunburst-vip，OpenAI images 协议，同步长请求，默认 gpt-image-2.6-web；两个 2.5 -vip 模型支持 low/medium/high/xhigh/max 五档质量，其余 low/medium/high，默认 high）；2.6 新增 complexity、GIF、透明 PNG 参数，2.6 Web 另开放 JPEG/WebP/SVG，VIP 不开放 SVG；2.5 的 Flare VIP / Sunburst VIP / Web 三线路均已实测支持透明 PNG；MySQL（RDS）做持久层；素材与生成产物存自有 OSS；Redis 做队列/在途信号量/登录限流。
+- 业务：AI 视频/图片生成工作台。视频接入阿里云百炼 Wan3.0 与 HappyWan（共用 DASHSCOPE_API_KEY / DashScope 异步任务 API，默认 wan3.0-video-prime / 16:9；HappyWan 可选 happywan / happywan-prime，原生 21:9、2-45 秒）；图片接入 LaoZhang gpt-image 系列（gpt-image-2-vip / 2.5 web、flare-vip、sunburst-vip / 2.6 web、flare-vip、sunburst-vip，OpenAI images 协议，同步长请求，默认 gpt-image-2.6-web；两个 2.5 -vip 模型支持 low/medium/high/xhigh/max 五档质量，其余 low/medium/high，默认 high）；2.6 新增 complexity、GIF、透明 PNG 参数，2.6 Web 另开放 JPEG/WebP/SVG，VIP 不开放 SVG；2.5 的 Flare VIP / Sunburst VIP / Web 三线路均已实测支持透明 PNG；MySQL（RDS）做持久层；素材与生成产物存自有 OSS；Redis 做队列/在途信号量/登录限流。
 - 端口：web 3000 / api 3001 / worker 健康检查 3002。浏览器只访问 web，经 rewrites 同源代理到 api。
 - 启动：`pnpm dev`（三进程一键拉起）；验收：`pnpm build` + `pnpm lint` + `pnpm typecheck` + `pnpm test` 必须零错误。
 - 配置**只有环境变量**（进程 env > 根 `.env`），加载在 `packages/server/src/config.ts`。旧 `luminaflow.config.json` 体系已随迁移完成一并删除。

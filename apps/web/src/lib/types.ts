@@ -67,7 +67,6 @@ export interface GenerationParams {
     | "wan3.0-video-prime"
     | "happywan"
     | "happywan-prime"
-    | "happywan-prime-us"
     | "gpt-image-2.6-web"
     | "gpt-image-2.6-flare-vip"
     | "gpt-image-2.6-sunburst-vip"

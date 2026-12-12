@@ -56,7 +56,6 @@ const VIDEO_MODELS = [
   "wan3.0-video-prime",
   "happywan",
   "happywan-prime",
-  "happywan-prime-us",
 ];
 const IMAGE_MODELS = [
   "gpt-image-2-vip",

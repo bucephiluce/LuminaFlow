@@ -85,7 +85,6 @@ export interface GenerationParams {
     | "wan3.0-video-prime"
     | "happywan"
     | "happywan-prime"
-    | "happywan-prime-us"
     | "gpt-image-2.6-web"
     | "gpt-image-2.6-flare-vip"
     | "gpt-image-2.6-sunburst-vip"
@@ -211,7 +210,6 @@ const ModelSchema = Type.Union([
   Type.Literal("wan3.0-video-prime"),
   Type.Literal("happywan"),
   Type.Literal("happywan-prime"),
-  Type.Literal("happywan-prime-us"),
   Type.Literal("gpt-image-2.6-web"),
   Type.Literal("gpt-image-2.6-flare-vip"),
   Type.Literal("gpt-image-2.6-sunburst-vip"),

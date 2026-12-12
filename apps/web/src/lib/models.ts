@@ -13,7 +13,6 @@ export const MODELS = [
   { value: "wan3.0-video-prime", label: "Wan3.0-Video-Prime", desc: "高速版" },
   { value: "wan3.0-video", label: "Wan3.0-Video", desc: "标准版" },
   { value: "happywan-prime", label: "HappyWan-Prime", desc: "优速版 · 2-45 秒" },
-  { value: "happywan-prime-us", label: "HappyWan-Prime-US", desc: "优速版 · 2-45 秒" },
   { value: "happywan", label: "HappyWan", desc: "标准版 · 2-45 秒" },
 ] as const;
 

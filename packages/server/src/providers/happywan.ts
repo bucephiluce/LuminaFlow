@@ -18,7 +18,7 @@ type RemoteStatus =
   | "UNKNOWN";
 
 /**
- * - 模型：happywan / happywan-prime / happywan-prime-us
+ * - 模型：happywan / happywan-prime
  * - 原生支持 21:9 与 2-45 秒时长，素材规则由 API 路由按模型校验
  * - 任务成功后 output.video_url 为视频链接，沿用统一转存 OSS 流程
  */

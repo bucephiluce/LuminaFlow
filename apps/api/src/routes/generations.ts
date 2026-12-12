@@ -41,7 +41,7 @@ import type { AppDeps } from "../deps";
 
 const RESOLUTIONS = ["480P", "720P", "1080P"] as const;
 const RATIOS = ["adaptive", "16:9", "21:9", "9:16", "1:1", "4:3", "3:4"] as const;
-const HAPPY_WAN_MODELS = ["happywan", "happywan-prime", "happywan-prime-us"] as const;
+const HAPPY_WAN_MODELS = ["happywan", "happywan-prime"] as const;
 const MODELS = ["wan3.0-video-prime", "wan3.0-video", ...HAPPY_WAN_MODELS] as const;
 const MODES: GenMode[] = ["text", "frames", "reference"];
 // 图片生成（LaoZhang gpt-image 系列）白名单，首个为默认模型

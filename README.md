@@ -85,7 +85,7 @@ pnpm monorepo（pnpm@11.21.0 固定，Node >= 24，TypeScript strict），三个
 - 登录认证：用户名/密码登录（httpOnly 会话 cookie，7 天，生产环境 secure），未登录访问一律跳转 /login（API 返回 401）；**登录防爆破限流**（IP+username 连续失败 5 次锁 15 分钟，Redis 计数、跨实例共享；Redis 不可用时登录接口 fail-closed 返回 503）；**注册接口默认关闭**（`OPEN_REGISTER`）
 - 左侧固定窄导航（✨ 生成 / 🗂 资产）+ 生成页内**二级对话栏**（w-56，可收起）：「开启创作」+「新对话」按钮 + 最近对话列表（封面小图 + 标题，点击切换，悬停删除，底部退出登录）
 - 对话体系：生成记录按对话分组；默认进入「默认创作」；对话仍叫「新对话」时自动用首条 prompt 前 6 字命名，封面自动取最新成功记录
-- 创作类型（工具栏切换）：**视频生成**（默认 Wan3.0-Video-Prime 高速版 / 16:9，可选 Wan3.0-Video 标准版，以及 HappyWan 标准版 happywan、优速版 happywan-prime / happywan-prime-us；三个 HappyWan 模型与 Wan3.0 共用百炼 key）/ **图片生成**（默认 GPT Image 2.6 Web，$0.03/次；可选 2.6 Flare/Sunburst VIP、2.5 三线路、上一代 GPT Image 2 VIP）
+- 创作类型（工具栏切换）：**视频生成**（默认 Wan3.0-Video-Prime 高速版 / 16:9，可选 Wan3.0-Video 标准版，以及 HappyWan 标准版 happywan、优速版 happywan-prime；两个 HappyWan 模型与 Wan3.0 共用百炼 key）/ **图片生成**（默认 GPT Image 2.6 Web，$0.03/次；可选 2.6 Flare/Sunburst VIP、2.5 三线路、上一代 GPT Image 2 VIP）
 - 视频生成两种模式（工具栏切换，对应 Wan3.0 / HappyWan 多模态输入的互斥规则）：
   - **全能模式**：Wan3.0 参考图 ≤10、参考视频 ≤5、参考音频 ≤5、文档 `file` ≤1、网页链接 `link` ≤1（file 与 link 互斥）；HappyWan 参考图 ≤50、参考视频 ≤10、参考音频 ≤10，不支持文档/网页链接。prompt 中可用「图1」「视频1」「音频1」按同类素材顺序引用（@ 按钮或输入 @ 触发，输入框内内嵌缩略图渲染）；**零素材只填 prompt 也可提交（即文生视频）**
   - **首尾帧**：首帧图必传 + 尾帧图可选
@@ -244,7 +244,7 @@ workflow_definitions 1 ──── n workflow_runs 1 ──── n workflow_st
 | mode | VARCHAR(16) NOT NULL | 生成模式（reference/frames/text） |
 | prompt | MEDIUMTEXT NULL | 提示词 |
 | media | JSON NULL | 素材数组（存 OSS key / link url，不存临时 URL） |
-| model | VARCHAR(64) NOT NULL | 模型（wan3.0-video / -prime、happywan / -prime / -prime-us、gpt-image 系列） |
+| model | VARCHAR(64) NOT NULL | 模型（wan3.0-video / -prime、happywan / -prime、gpt-image 系列） |
 | ratio / resolution | VARCHAR(16) / VARCHAR(8) | 宽高比 / 分辨率（**图片任务复用这两列存 imageSize / imageQuality**，免表结构变更） |
 | duration | INT NOT NULL | 时长（Wan3.0 2-30，HappyWan 2-45，-1 智能） |
 | audio / prompt_extend / watermark | TINYINT(1) | 声音 / 智能改写 / 水印 |

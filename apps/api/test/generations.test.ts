@@ -205,8 +205,8 @@ test("VIP GIF 尺寸与分尺寸帧数上限在建单前校验", async () => {
 });
 
 
-test("HappyWan 三个模型均路由到 happywan，并支持 45 秒与原生 21:9", async () => {
-  for (const model of ["happywan", "happywan-prime", "happywan-prime-us"]) {
+test("HappyWan 两个模型均路由到 happywan，并支持 45 秒与原生 21:9", async () => {
+  for (const model of ["happywan", "happywan-prime"]) {
     const { db, connCalls } = makeDb();
     let provider = "";
     const app = await buildApp(depsWithDb(db, (name) => { provider = name; }));
