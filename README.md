@@ -46,7 +46,7 @@ flowchart LR
 
 ## 可验证的工程质量
 
-- **25 个测试文件、245 条 `node:test` 测试定义**，覆盖认证与权限、Agent 工具与状态推进、任务调度、恢复、媒体处理等；运行 `pnpm test` 可验证。
+- **25 个测试文件、247 条 `node:test` 测试定义**，覆盖认证与权限、Agent 工具与状态推进、任务调度、恢复、媒体处理等；运行 `pnpm test` 可验证。
 - 单测通过 fake 依赖隔离 MySQL、Redis、OSS、模型与 LLM；Mock Provider 支持无真实计费的功能验收。
 - TypeScript Strict，提供 `pnpm build`、`pnpm lint`、`pnpm typecheck`、`pnpm test` 统一验收命令。
 
@@ -85,7 +85,7 @@ pnpm monorepo（pnpm@11.21.0 固定，Node >= 24，TypeScript strict），三个
 - 登录认证：用户名/密码登录（httpOnly 会话 cookie，7 天，生产环境 secure），未登录访问一律跳转 /login（API 返回 401）；**登录防爆破限流**（IP+username 连续失败 5 次锁 15 分钟，Redis 计数、跨实例共享；Redis 不可用时登录接口 fail-closed 返回 503）；**注册接口默认关闭**（`OPEN_REGISTER`）
 - 左侧固定窄导航（✨ 生成 / 🗂 资产）+ 生成页内**二级对话栏**（w-56，可收起）：「开启创作」+「新对话」按钮 + 最近对话列表（封面小图 + 标题，点击切换，悬停删除，底部退出登录）
 - 对话体系：生成记录按对话分组；默认进入「默认创作」；对话仍叫「新对话」时自动用首条 prompt 前 6 字命名，封面自动取最新成功记录
-- 创作类型（工具栏切换）：**视频生成**（默认 Wan3.0-Video-Prime 高速版 / 16:9，可选 Wan3.0-Video 标准版，以及 HappyWan 标准版 happywan、优速版 happywan-prime；两个 HappyWan 模型与 Wan3.0 共用百炼 key）/ **图片生成**（默认 GPT Image 2.6 Web，$0.03/次；可选 Nano Banana 3、2.6 Flare/Sunburst VIP、2.5 三线路、上一代 GPT Image 2 VIP）
+- 创作类型（工具栏切换）：**视频生成**（默认 HappyWan-Prime 优速版 happywan-prime / 16:9，可选 HappyWan 标准版 happywan、Wan3.0-Video-Prime 高速版与 Wan3.0-Video 标准版；HappyWan 与 Wan3.0 共用百炼 key）/ **图片生成**（默认 GPT Image 2.6 Web，$0.03/次；可选 Nano Banana 3、2.6 Flare/Sunburst VIP、2.5 三线路、上一代 GPT Image 2 VIP）
 - 视频生成两种模式（工具栏切换，对应 Wan3.0 / HappyWan 多模态输入的互斥规则）：
   - **全能模式**：Wan3.0 参考图 ≤10、参考视频 ≤5、参考音频 ≤5、文档 `file` ≤1、网页链接 `link` ≤1（file 与 link 互斥）；HappyWan 参考图 ≤50、参考视频 ≤10、参考音频 ≤10，不支持文档/网页链接。prompt 中可用「图1」「视频1」「音频1」按同类素材顺序引用（@ 按钮或输入 @ 触发，输入框内内嵌缩略图渲染）；**零素材只填 prompt 也可提交（即文生视频）**
   - **首尾帧**：首帧图必传 + 尾帧图可选
@@ -422,7 +422,7 @@ scripts/
 
 ## 测试与验收
 
-- 单测 **245 个**（packages/server 89 / apps/api 77 / apps/worker 79，共 25 个测试文件）：`pnpm test`，node:test + tsx，**不依赖真实 DB/Redis/OSS/模型/LLM**（fake 依赖注入）。
+- 单测 **247 个**（packages/server 90 / apps/api 78 / apps/worker 79，共 25 个测试文件）：`pnpm test`，node:test + tsx，**不依赖真实 DB/Redis/OSS/模型/LLM**（fake 依赖注入）。
 - `pnpm build` + `pnpm lint` + `pnpm typecheck` 必须零错误。
 - 集成验证用 Mock Provider：`.env` 设 `ENABLE_MOCK_PROVIDER=true`，provider 替换为 mock，不发起真实计费请求。
 - 旧 `scripts/test-prompt-text.mjs` 保留可用（prompt 提取纯函数单测）。
@@ -436,7 +436,7 @@ scripts/
 
 ## 已知限制
 
-- **真实供应商验证范围**：HappyWan 标准版已实测 480P/2 秒成功；Nano Banana 3 已实测分层 SVG（SVG+PNG）、3 层位图（JPEG 背景+2 张透明 PNG）及 GIF 空响应。Wan3.0 / HappyWan Prime / LaoZhang GPT Image 上线前仍需按实际线路小流量验证
+- **真实供应商验证范围**：HappyWan 标准版已实测 480P/2 秒成功，Prime 已经用户真实生成验证；Nano Banana 3 已实测分层 SVG（SVG+PNG）、3 层位图（JPEG 背景+2 张透明 PNG）及 GIF 空响应。Wan3.0 / LaoZhang GPT Image 上线前仍需按实际线路小流量验证
 - **行为变更**：同步图片请求被 worker 重启/崩溃中断后，任务转 `submit_unknown` 等人工重试（旧版是自动重新入队重提、会重新计费）；submit_unknown 不自动处理
 - running 视频任务兜底：超 30 分钟未完成或连续 20 次轮询失败自动置 failed（释放并发槽）
 - Wan3.0 的 21:9 为变通实现：UI/DB 记 21:9，submit 时转 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（见 `packages/server/src/providers/wan30.ts`）；HappyWan 原生支持 21:9，直接透传

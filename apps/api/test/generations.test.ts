@@ -352,3 +352,17 @@ test("Nano Banana 3 允许 14 张参考图并拒绝第 15 张", async () => {
   assert.match(tooMany.json().error, /最多 14 张/);
   await app.close();
 });
+
+
+test("视频未指定模型时默认 HappyWan Prime 并路由 happywan", async () => {
+  const { db, connCalls } = makeDb();
+  let provider = "";
+  const app = await buildApp(depsWithDb(db, (name) => { provider = name; }));
+  const res = await app.inject(post({ creationType: "video", duration: 5 }));
+  assert.equal(res.statusCode, 201);
+  assert.equal(provider, "happywan");
+  const args = imageInsert(connCalls);
+  assert.equal(args[4], "happywan");
+  assert.equal(args[8], "happywan-prime");
+  await app.close();
+});

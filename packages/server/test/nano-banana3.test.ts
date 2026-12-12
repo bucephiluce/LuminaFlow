@@ -131,3 +131,36 @@ test("Nano Banana 3 HTTP 200 空图片响应明确提示可能已计费", async 
   assert.equal(result.errorKind, "http");
   assert.match(result.error ?? "", /HTTP 200 仍可能已计费/);
 });
+
+
+test("Nano Banana 3 文生图与图生图共用 generateContent，仅 parts 是否含图片不同", async (t) => {
+  const requests: {
+    url: string;
+    body: { contents: { parts: { text?: string; inlineData?: { mimeType: string } }[] }[] };
+  }[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url) === "signed://reference") {
+      return new Response(Buffer.from("png"), { headers: { "content-type": "image/png" } });
+    }
+    requests.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+    return Response.json({
+      candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: PNG_B64 } }] } }],
+    });
+  });
+  const provider = createNanoBanana3Provider(config());
+  const textTask = await provider.submit(input({ prompt: "纯文本文生图" }));
+  await settle();
+  const editTask = await provider.submit(input({
+    prompt: "基于参考图编辑",
+    media: [{ type: "reference_image", url: "signed://reference" }],
+  }));
+  await settle();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].url, requests[1].url);
+  assert.match(requests[0].url, /gemini-nano-banana-3:generateContent$/);
+  assert.deepEqual(requests[0].body.contents[0].parts, [{ text: "纯文本文生图" }]);
+  assert.equal(requests[1].body.contents[0].parts[0].text, "基于参考图编辑");
+  assert.equal(requests[1].body.contents[0].parts[1].inlineData?.mimeType, "image/png");
+  await provider.poll(textTask.taskId);
+  await provider.poll(editTask.taskId);
+});

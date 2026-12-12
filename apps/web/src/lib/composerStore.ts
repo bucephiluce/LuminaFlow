@@ -89,7 +89,7 @@ export function projectDraft(
   return {
     ...src,
     mode: "reference",
-    model: toImage ? "gpt-image-2.6-web" : "wan3.0-video-prime",
+    model: toImage ? "gpt-image-2.6-web" : "happywan-prime",
     refChips: toImage
       ? src.refChips.filter((c) => c.kind === "image")
       : src.refChips,

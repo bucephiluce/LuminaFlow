@@ -388,7 +388,7 @@ async function main(): Promise<void> {
     },
     contextMaxTokens: config.agent.contextMaxTokens,
     defaultImageModel: "gpt-image-2.6-web",
-    defaultVideoModel: "wan3.0-video-prime",
+    defaultVideoModel: "happywan-prime",
     logger,
   };
 

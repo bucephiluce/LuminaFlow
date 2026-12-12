@@ -820,7 +820,7 @@ export default function Home() {
   const [creationType, setCreationType] = useState<string>(
     snap?.creationType ?? "video"
   );
-  const [model, setModel] = useState<string>(snap?.model ?? "wan3.0-video-prime");
+  const [model, setModel] = useState<string>(snap?.model ?? "happywan-prime");
   const [resolution, setResolution] = useState<string>(
     snap?.resolution ?? "720P"
   );
@@ -1882,7 +1882,7 @@ export default function Home() {
     setPrompt(d?.prompt ?? "");
     setModel(
       d?.model ??
-      (creationType === "image" ? "gpt-image-2.6-web" : "wan3.0-video-prime")
+      (creationType === "image" ? "gpt-image-2.6-web" : "happywan-prime")
     );
     setResolution(d?.resolution ?? "720P");
     setRatio(d?.ratio ?? "16:9");

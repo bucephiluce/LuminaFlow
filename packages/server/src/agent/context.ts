@@ -115,7 +115,7 @@ function prefsTextOf(prefs: AgentSessionInternal["modelPrefs"]): string {
   if (prefs?.videoRatio) lines.push(`视频比例：${prefs.videoRatio}`);
   if (prefs?.videoResolution) lines.push(`视频清晰度：${prefs.videoResolution}`);
   if (lines.length === 0) {
-    return "未设置（全部自动，系统默认：生图 Flare VIP / 视频 Wan Prime / 16:9 / 720P）。";
+    return "未设置（全部自动，系统默认：生图 Flare VIP / 视频 HappyWan Prime / 16:9 / 720P）。";
   }
   lines.push("未列出的项为自动（系统默认）。以上是用户已确认的生成偏好，不要再追问这些参数。");
   return lines.join("\n");
