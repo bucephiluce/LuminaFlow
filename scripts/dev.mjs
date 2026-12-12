@@ -20,6 +20,7 @@ const MAX_RESTARTS = 5;
 const STABLE_MS = 60_000;
 const PORTS = [3000, 3001, 3002];
 const READY_TIMEOUT_MS = 120_000;
+const WINDOWS_CTRL_C_EXIT = 0xc000013a; // 3221225786：控制台 Ctrl+C，不是服务崩溃
 const APP_URL = "http://localhost:3000";
 const HEALTH_TARGETS = [
   { name: "api", url: "http://127.0.0.1:3001/api/health" },
@@ -188,9 +189,21 @@ function freePorts() {
 freePorts();
 
 const processes = [
-  { name: "api", cmd: "pnpm --filter @luminaflow/api dev" },
-  { name: "worker", cmd: "pnpm --filter @luminaflow/worker dev" },
-  { name: "web", cmd: "pnpm --filter @luminaflow/web dev" },
+  {
+    name: "api",
+    cwd: path.join(REPO_ROOT, "apps", "api"),
+    args: [path.join(REPO_ROOT, "apps", "api", "node_modules", "tsx", "dist", "cli.mjs"), "watch", "src/main.ts"],
+  },
+  {
+    name: "worker",
+    cwd: path.join(REPO_ROOT, "apps", "worker"),
+    args: [path.join(REPO_ROOT, "apps", "worker", "node_modules", "tsx", "dist", "cli.mjs"), "watch", "src/main.ts"],
+  },
+  {
+    name: "web",
+    cwd: path.join(REPO_ROOT, "apps", "web"),
+    args: [path.join(REPO_ROOT, "apps", "web", "node_modules", "next", "dist", "bin", "next"), "dev"],
+  },
 ];
 
 let stopping = false;
@@ -270,17 +283,22 @@ async function openBrowserWhenReady() {
   openBrowser(APP_URL);
 }
 
-// Windows 下 pnpm 是 .cmd，spawn 必须走 shell（Node 安全限制），否则报 EINVAL
-function start({ name, cmd }, state) {
-  const child = spawn(cmd, { stdio: "inherit", shell: true });
+// 直接以当前 Node 启动 Next/tsx CLI，不经过 pnpm.cmd / cmd 壳；
+// 否则控制台关闭时每个壳都会询问 Terminate batch job，且关闭退出码会被误判成崩溃。
+function start({ name, cwd, args }, state) {
+  const child = spawn(process.execPath, args, { cwd, stdio: "inherit" });
   liveChildren.add(child);
   state.startedAt = Date.now();
   child.on("exit", (code) => {
     liveChildren.delete(child);
     if (stopping) return;
-    if (code === 0 || code === null) {
-      console.log(`[dev] ${name} 正常退出，停止全部进程`);
-      stopAll(code ?? 0);
+    if (
+      code === 0 ||
+      code === null ||
+      (process.platform === "win32" && code === WINDOWS_CTRL_C_EXIT)
+    ) {
+      console.log(`[dev] ${name} 收到退出信号，停止全部进程`);
+      stopAll(0);
       return;
     }
     if (Date.now() - state.startedAt > STABLE_MS) state.restarts = 0; // 稳定运行过则重置
@@ -295,7 +313,7 @@ function start({ name, cmd }, state) {
     setTimeout(() => {
       if (stopping) return;
       freePorts(); // 崩溃进程的孙子可能还占着端口，先清再起
-      start({ name, cmd }, state);
+      start({ name, cwd, args }, state);
     }, delay);
   });
   return child;
@@ -304,7 +322,9 @@ function start({ name, cmd }, state) {
 for (const p of processes) start(p, { restarts: 0, startedAt: Date.now() });
 void openBrowserWhenReady();
 
-// 退出时由控制台关闭连带终止子进程（stdio inherit + shell 场景下 kill 信号不可靠，
-// 且子进程都是监听端口的常驻服务，随窗口关闭即释放）。
+// Windows 关闭控制台窗口会发 SIGHUP，Ctrl+C 发 SIGINT，Ctrl+Break 发 SIGBREAK；
+// 统一同步杀进程树，不等子 shell 弹出 Terminate batch job，也不把关闭信号当作崩溃重启。
 process.on("SIGINT", () => stopAll(0));
 process.on("SIGTERM", () => stopAll(0));
+process.on("SIGHUP", () => stopAll(0));
+process.on("SIGBREAK", () => stopAll(0));

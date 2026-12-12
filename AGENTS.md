@@ -112,7 +112,7 @@
 ## 脚本
 
 - `scripts/db-migrate.mjs`：版本化迁移 + 种子 admin（幂等）。
-- `scripts/dev.mjs`：一键拉起 api/worker/web 三进程，任一退出全部退出（Windows 下 pnpm 是 .cmd，spawn 必须走 shell）。
+- `scripts/dev.mjs`：一键拉起 api/worker/web 三进程，任一退出全部退出。直接以 `process.execPath` 启动 Next/tsx CLI，不经过 pnpm/cmd 壳；SIGINT/SIGHUP/SIGBREAK 统一按进程树清理，Windows 控制台 Ctrl+C 退出码不进入崩溃重启。`.bat` 用 `start /b` 让 cmd 宿主退出，避免关闭时出现 `Terminate batch job`。
 - `scripts/test-prompt-text.mjs`：prompt 提取纯函数单测（路径已改 `apps/web/src/lib/promptText.ts`）。
 - 一次性历史脚本（旧 migrate.mjs / migrate-videos-to-oss / randomize-generated-names / rescue-failed-videos / migrate-env）已随旧配置体系一并删除，需要时从 git 历史（f2c6a05 之前）找回。
 

@@ -23,5 +23,5 @@ if not exist .env (
 echo 正在启动 LuminaFlow（web + api + worker）...
 echo 服务健康检查通过后将自动打开 http://localhost:3000
 echo 关闭本窗口即可停止服务。
-call pnpm dev
-pause
+start "" /b node scripts/dev.mjs
+if errorlevel 1 pause
