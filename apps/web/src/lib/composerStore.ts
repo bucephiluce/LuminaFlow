@@ -34,7 +34,9 @@ export interface ComposerSnapshot {
   imageComplexity: string; // GPT Image 2.6 规划力度
   imageFrameCount: number; // GIF 帧数
   imageFrameDurationMs: number; // GIF 每帧时长
-  imageBackground: string; // PNG 背景（auto/transparent）
+  imageBackground: string; // 图片背景（auto/transparent/opaque）
+  imageAspectRatio: string; // Nano Banana 3 原生比例
+  imageLayerCount: number; // Nano Banana 3 位图分层（0=关闭，3-6 层）
   refChips: ComposerChip[];
   firstFrame: ComposerChip | null;
   lastFrame: ComposerChip | null;

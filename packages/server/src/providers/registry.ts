@@ -5,6 +5,7 @@ import type { AppConfig } from "../config";
 import { createGptImage2Provider } from "./gptImage2";
 import { createHappyWanProvider } from "./happywan";
 import { createMockImageProvider, createMockVideoProvider } from "./mock";
+import { createNanoBanana3Provider } from "./nanoBanana3";
 import type { GenerationProvider } from "./types";
 import { createWan30Provider } from "./wan30";
 
@@ -16,6 +17,11 @@ export const HAPPY_WAN_PROVIDER = "happywan";
 
 /** 图片生成 provider（creationType=image 时使用） */
 export const IMAGE_PROVIDER = "gptImage2";
+export const NANO_BANANA_PROVIDER = "nanoBanana3";
+
+export function imageProviderForModel(model: string): string {
+  return model === "gemini-nano-banana-3" ? NANO_BANANA_PROVIDER : IMAGE_PROVIDER;
+}
 
 /** 按视频模型选择 provider；模型白名单由 API 路由与 Agent 会话入口校验 */
 export function videoProviderForModel(model: string): string {
@@ -39,15 +45,17 @@ export function createProviderRegistry(
 
   if (config.enableMockProvider) {
     logger?.warn(
-      "[providers] ENABLE_MOCK_PROVIDER=true：wan30/happywan/gptImage2 已替换为 mock 实现，不发起真实请求"
+      "[providers] ENABLE_MOCK_PROVIDER=true：wan30/happywan/gptImage2/nanoBanana3 已替换为 mock 实现，不发起真实请求"
     );
     providers.set(DEFAULT_PROVIDER, createMockVideoProvider());
     providers.set(HAPPY_WAN_PROVIDER, createMockVideoProvider(HAPPY_WAN_PROVIDER));
     providers.set(IMAGE_PROVIDER, createMockImageProvider());
+    providers.set(NANO_BANANA_PROVIDER, createMockImageProvider(NANO_BANANA_PROVIDER));
   } else {
     providers.set(DEFAULT_PROVIDER, createWan30Provider(config));
     providers.set(HAPPY_WAN_PROVIDER, createHappyWanProvider(config));
     providers.set(IMAGE_PROVIDER, createGptImage2Provider(config));
+    providers.set(NANO_BANANA_PROVIDER, createNanoBanana3Provider(config));
   }
 
   return {

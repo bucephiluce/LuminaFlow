@@ -13,6 +13,7 @@ export * from "./providers/types";
 export * from "./providers/wan30";
 export * from "./providers/happywan";
 export * from "./providers/gptImage2";
+export * from "./providers/nanoBanana3";
 export * from "./providers/mock";
 export * from "./providers/registry";
 export * from "./agent/sessions";

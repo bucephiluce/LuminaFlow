@@ -304,7 +304,7 @@ async function main(): Promise<void> {
     cancel: (name, tid) => providers.get(name).cancel?.(tid),
     signMedia: (key) => signUrl(key, MEDIA_SIGN_EXPIRES_S),
     markRunning: (id, tid) => markRunning(db, id, tid),
-    succeedTransfer: (id, key) => succeedTransfer(db, id, key),
+    succeedTransfer: (id, key, imagePaths) => succeedTransfer(db, id, key, imagePaths),
     failTask: (id, error) => failTask(db, id, error),
     markSubmitUnknown: (id, error) => markSubmitUnknown(db, id, error),
     saveImage: (userId, b64) => mediaStore.saveImage(userId, b64),

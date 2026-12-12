@@ -17,6 +17,7 @@ import {
   type GenerationsResponse,
   type GenMode,
   type GenerationTask,
+  type ImageAspectRatio,
   type ImageBackground,
   type ImageComplexity,
   type ImageOutputFormat,
@@ -26,10 +27,10 @@ import {
   type MediaType,
 } from "@luminaflow/contracts";
 import {
-  IMAGE_PROVIDER,
   dispatchGenerationTx,
   getQueueStats,
   getTaskById,
+  imageProviderForModel,
   isAssetKey,
   isOwnAssetKey,
   listTasks,
@@ -53,6 +54,12 @@ const IMAGE_MODELS = [
   "gpt-image-2.5-sunburst-vip",
   "gpt-image-2.5-web",
   "gpt-image-2-vip",
+  "gemini-nano-banana-3",
+] as const;
+const NANO_IMAGE_SIZES = ["1K", "2K", "4K", "8K"] as const;
+const NANO_ASPECT_RATIOS = [
+  "1:1", "1:4", "4:1", "1:8", "8:1", "2:3", "3:2",
+  "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9",
 ] as const;
 const IMAGE_QUALITIES: ImageQuality[] = ["low", "medium", "high", "xhigh", "max"];
 const IMAGE_COMPLEXITIES: ImageComplexity[] = ["low", "medium", "high"];
@@ -140,6 +147,11 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
             t.videoKey = t.videoPath;
             t.videoPath = signUrl(t.videoPath, 21600);
           }
+          if (t.imagePaths?.length) {
+            const keys = t.imagePaths.filter(isAssetKey);
+            t.imageKeys = keys;
+            t.imagePaths = keys.map((key) => signUrl(key, 21600));
+          }
         }
         const body: GenerationsResponse = {
           tasks,
@@ -199,6 +211,7 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
         const isHappyWan = HAPPY_WAN_MODELS.includes(
           model as (typeof HAPPY_WAN_MODELS)[number]
         );
+        const isNanoBanana = model === "gemini-nano-banana-3";
 
         // 生成模式（非法值按全能模式处理，其零素材提交等价于文生视频；图片类型恒为 reference）
         const mode: GenMode =
@@ -249,9 +262,10 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
               .code(400)
               .send({ error: "图片生成只支持参考图素材" });
           }
-          if (media.length > IMAGE_REF_LIMIT) {
+          const imageRefLimit = isNanoBanana ? 14 : IMAGE_REF_LIMIT;
+          if (media.length > imageRefLimit) {
             return reply.code(400).send({
-              error: `参考图最多 ${IMAGE_REF_LIMIT} 张（当前 ${media.length} 张）`,
+              error: `参考图最多 ${imageRefLimit} 张（当前 ${media.length} 张）`,
             });
           }
         }
@@ -304,8 +318,12 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
             .send({ error: "prompt 与素材至少填写一项" });
         }
 
-        // 图片质量非法值回落默认
-        const imageSize: ImageSize = parseImageSize(body.imageSize) ?? "1536x1024";
+        // 图片尺寸/质量按模型解析；Nano Banana 3 使用 1K-8K 档位
+        let imageSize: ImageSize = isNanoBanana
+          ? NANO_IMAGE_SIZES.includes(body.imageSize as (typeof NANO_IMAGE_SIZES)[number])
+            ? (body.imageSize as ImageSize)
+            : "1K"
+          : parseImageSize(body.imageSize) ?? "1536x1024";
         const supportsFiveQualities =
           model === "gpt-image-2.5-flare-vip" ||
           model === "gpt-image-2.5-sunburst-vip";
@@ -317,34 +335,53 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
             : "high";
 
         const isImage26 = model.startsWith("gpt-image-2.6-");
-        const supportedFormats: ImageOutputFormat[] =
-          model === "gpt-image-2.6-web"
+        const supportedFormats: ImageOutputFormat[] = isNanoBanana
+          ? ["jpeg", "png", "svg"]
+          : model === "gpt-image-2.6-web"
             ? ["png", "jpeg", "webp", "gif", "svg"]
             : isImage26
               ? ["png", "gif"]
               : ["png"];
-        const imageOutputFormat = (body.imageOutputFormat ?? "png") as ImageOutputFormat;
+        const imageOutputFormat = (body.imageOutputFormat ??
+          (isNanoBanana ? "jpeg" : "png")) as ImageOutputFormat;
         if (creationType === "image" && !supportedFormats.includes(imageOutputFormat)) {
           return reply.code(400).send({
             error: `当前模型不支持 ${imageOutputFormat.toUpperCase()}，可选：${supportedFormats.join("/")}`,
           });
         }
+        if (isNanoBanana && imageOutputFormat === "svg") imageSize = "1K";
         const requestedComplexity = body.imageComplexity as ImageComplexity | undefined;
+        const complexityOptions = isNanoBanana
+          ? (["minimal", "medium", "high"] as const)
+          : IMAGE_COMPLEXITIES.filter((value) => value !== "minimal");
         if (
           creationType === "image" &&
-          isImage26 &&
+          (isImage26 || isNanoBanana) &&
           requestedComplexity !== undefined &&
-          !IMAGE_COMPLEXITIES.includes(requestedComplexity)
+          !complexityOptions.includes(requestedComplexity as "medium")
         ) {
-          return reply.code(400).send({ error: "complexity 必须是 low/medium/high" });
+          return reply.code(400).send({
+            error: isNanoBanana
+              ? "thinkingLevel 必须是 minimal/medium/high"
+              : "complexity 必须是 low/medium/high",
+          });
         }
-        const imageComplexity = isImage26 ? (requestedComplexity ?? "high") : undefined;
+        const imageComplexity = isNanoBanana
+          ? (requestedComplexity ?? "medium")
+          : isImage26
+            ? (requestedComplexity ?? "high")
+            : undefined;
         const imageBackground = (body.imageBackground ?? "auto") as ImageBackground;
-        if (creationType === "image" && !["auto", "transparent"].includes(imageBackground)) {
-          return reply.code(400).send({ error: "background 必须是 auto/transparent" });
+        const backgroundOptions = isNanoBanana
+          ? ["auto", "transparent", "opaque"]
+          : ["auto", "transparent"];
+        if (creationType === "image" && !backgroundOptions.includes(imageBackground)) {
+          return reply.code(400).send({
+            error: `background 必须是 ${backgroundOptions.join("/")}`,
+          });
         }
         const supportsTransparent =
-          model.endsWith("-vip") || model === "gpt-image-2.5-web";
+          isNanoBanana || model.endsWith("-vip") || model === "gpt-image-2.5-web";
         if (
           creationType === "image" &&
           imageBackground === "transparent" &&
@@ -359,6 +396,26 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           imageOutputFormat === "svg"
         ) {
           return reply.code(400).send({ error: "2.6 Web 的 SVG 仅支持文生图，图生图请改用 GIF/PNG/JPEG/WebP" });
+        }
+
+        let imageAspectRatio: ImageAspectRatio | undefined;
+        let imageLayerCount: number | undefined;
+        if (creationType === "image" && isNanoBanana) {
+          imageAspectRatio = imageOutputFormat === "svg"
+            ? undefined
+            : NANO_ASPECT_RATIOS.includes(
+                  body.imageAspectRatio as (typeof NANO_ASPECT_RATIOS)[number]
+                )
+              ? (body.imageAspectRatio as ImageAspectRatio)
+              : "1:1";
+          const layers = Number(body.imageLayerCount ?? 0);
+          if (layers !== 0 && (!Number.isInteger(layers) || layers < 3 || layers > 6)) {
+            return reply.code(400).send({ error: "位图分层数量必须是 3-6 的整数" });
+          }
+          if (layers > 0 && imageOutputFormat === "svg") {
+            return reply.code(400).send({ error: "分层 SVG 与位图分层不能同时使用" });
+          }
+          imageLayerCount = layers > 0 ? layers : undefined;
         }
 
         let imageFrameCount: number | undefined;
@@ -462,13 +519,15 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
                 imageFrameCount,
                 imageFrameDurationMs,
                 imageBackground,
+                imageAspectRatio,
+                imageLayerCount,
               }
             : {}),
         };
 
         // provider 名经注册表校验（未注册即配置错误，registry.get 抛错 → 500 脱敏）
         const provider =
-          creationType === "image" ? IMAGE_PROVIDER : videoProviderForModel(model);
+          creationType === "image" ? imageProviderForModel(model) : videoProviderForModel(model);
         providers.get(provider);
 
         // 事务写 generation_records + outbox_events（不再直接入进程内队列）；

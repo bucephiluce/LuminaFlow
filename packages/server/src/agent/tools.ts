@@ -19,7 +19,7 @@ import type { AppConfig } from "../config";
 import type { DbPool } from "../db";
 import { isOwnAssetKey, type SignUrlFn } from "../oss";
 import {
-  IMAGE_PROVIDER,
+  imageProviderForModel,
   videoProviderForModel,
 } from "../providers/registry";
 import { dispatchGenerationTx } from "../outbox";
@@ -220,14 +220,20 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
           }
           return { type: "reference_image" as const, key };
         });
-        // 默认值链：item 指定 > 会话 prefs（比例+清晰度档换算 imageSize）> 系统默认
+        // 默认值链：item 指定 > 会话 prefs；Nano Banana 3 使用 1K-4K 档位（Agent 不默认开放 8K）
+        const isNanoBanana = deps.modelPrefs.imageModel === "gemini-nano-banana-3";
         const prefsSize = imageSizeOf(
           deps.modelPrefs.imageRatio,
           deps.modelPrefs.imageQuality
         ) as ImageSize | null;
-        // 白名单外参数容错回落（同 generations 路由语义）
-        const imageSize =
-          parseImageSize(item.imageSize) ?? prefsSize ?? "1536x1024";
+        const nanoSizes = ["1K", "2K", "4K"];
+        const imageSize = isNanoBanana
+          ? nanoSizes.includes(item.imageSize ?? "")
+            ? (item.imageSize as ImageSize)
+            : nanoSizes.includes(deps.modelPrefs.imageQuality ?? "")
+              ? (deps.modelPrefs.imageQuality as ImageSize)
+              : "1K"
+          : parseImageSize(item.imageSize) ?? prefsSize ?? "1536x1024";
         const supportsFiveQualities =
           deps.modelPrefs.imageModel === "gpt-image-2.5-flare-vip" ||
           deps.modelPrefs.imageModel === "gpt-image-2.5-sunburst-vip";
@@ -250,13 +256,24 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
           watermark: false,
           imageSize,
           imageQuality,
+          ...(isNanoBanana
+            ? {
+                imageOutputFormat: "jpeg" as const,
+                imageComplexity: "medium" as const,
+                imageBackground: "auto" as const,
+                imageAspectRatio:
+                  deps.modelPrefs.imageRatio && deps.modelPrefs.imageRatio !== "auto"
+                    ? (deps.modelPrefs.imageRatio as GenerationParams["imageAspectRatio"])
+                    : "1:1",
+              }
+            : {}),
         };
         const ids = await dispatchGenerationTx(db, {
           userId,
           conversationId: null, // Agent 任务不属于普通对话
           agentSessionId: sessionId,
           creationType: "image",
-          provider: IMAGE_PROVIDER,
+          provider: imageProviderForModel(params.model),
           params,
           count: 1,
         });

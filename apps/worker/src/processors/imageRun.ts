@@ -37,7 +37,7 @@ export interface ImageRunDeps {
   cancel(providerName: string, taskId: string): void;
   signMedia(key: string): string;
   markRunning(recordId: number, providerTaskId: string): Promise<boolean>;
-  succeedTransfer(recordId: number, key: string): Promise<boolean>;
+  succeedTransfer(recordId: number, key: string, imagePaths?: string[]): Promise<boolean>;
   failTask(recordId: number, error: string): Promise<boolean>;
   markSubmitUnknown(recordId: number, error: string): Promise<boolean>;
   saveImage(userId: number, b64: string): Promise<string>;
@@ -93,6 +93,20 @@ export function createImageRunProcessor(deps: ImageRunDeps) {
           try {
             return await deps.saveImage(task.userId, b64);
           } catch (err) {
+            throw new Error(`产物转存失败：${errMsg(err)}`);
+          }
+        },
+        onImagesReady: async (images: string[]): Promise<string[]> => {
+          const cur = await deps.getTask(recordId);
+          if (!cur || (cur.status !== "queued" && cur.status !== "running")) {
+            throw new Error("任务已删除，产物不再转存");
+          }
+          const keys: string[] = [];
+          try {
+            for (const image of images) keys.push(await deps.saveImage(task.userId, image));
+            return keys;
+          } catch (err) {
+            await Promise.all(keys.map((key) => deps.deleteObject(key).catch(() => {})));
             throw new Error(`产物转存失败：${errMsg(err)}`);
           }
         },
@@ -152,12 +166,19 @@ export function createImageRunProcessor(deps: ImageRunDeps) {
           return;
         }
 
-        // succeeded：imagePath 经 onImageReady 已落盘；imageBase64 是回调缺失兜底
-        let key = result.imagePath;
-        if (!key && result.imageBase64) {
+        // succeeded：单图/多图均先落 OSS；imageBase64/imagesBase64 是回调缺失兜底
+        const keys = result.imagePaths
+          ? [...result.imagePaths]
+          : result.imagePath
+            ? [result.imagePath]
+            : [];
+        const images = result.imagesBase64 ??
+          (result.imageBase64 ? [result.imageBase64] : []);
+        if (keys.length === 0 && images.length > 0) {
           try {
-            key = await deps.saveImage(task.userId, result.imageBase64);
+            for (const image of images) keys.push(await deps.saveImage(task.userId, image));
           } catch (err) {
+            await Promise.all(keys.map((key) => deps.deleteObject(key).catch(() => {})));
             const error = `产物转存失败：${errMsg(err)}`;
             if (await deps.failTask(recordId, error)) await deps.onTerminal?.(task, "failed");
             await deps.recordAttempt({ recordId, kind: "image.run", status: "failed", error });
@@ -165,6 +186,7 @@ export function createImageRunProcessor(deps: ImageRunDeps) {
             return;
           }
         }
+        const key = keys[0];
         if (!key) {
           const error = "任务成功但未返回产物";
           if (await deps.failTask(recordId, error)) await deps.onTerminal?.(task, "failed");
@@ -172,15 +194,15 @@ export function createImageRunProcessor(deps: ImageRunDeps) {
           await slot.releaseOnce();
           return;
         }
-        const ok = await deps.succeedTransfer(recordId, key);
+        const ok = await deps.succeedTransfer(recordId, key, keys);
         if (!ok) {
-          // 条件 UPDATE 0 行：任务已删/已终态——删孤儿对象
-          await deps.deleteObject(key).catch(() => {});
+          // 条件 UPDATE 0 行：任务已删/已终态——删除全部孤儿对象
+          await Promise.all(keys.map((item) => deps.deleteObject(item).catch(() => {})));
           await deps.recordAttempt({
             recordId,
             kind: "image.run",
             status: "succeeded",
-            meta: { key, orphaned: true },
+            meta: { key, keys, orphaned: true },
           });
           log.warn("[image.run] 任务已变更，已清理孤儿对象");
           await slot.releaseOnce();
@@ -190,9 +212,9 @@ export function createImageRunProcessor(deps: ImageRunDeps) {
           recordId,
           kind: "image.run",
           status: "succeeded",
-          meta: { key },
+          meta: { key, keys },
         });
-        log.info({ key }, "[image.run] 生成成功");
+        log.info({ key, count: keys.length }, "[image.run] 生成成功");
         await deps.onTerminal?.(task, "succeeded"); // succeedTransfer 已判赢（上面 ok=true）
         await slot.releaseOnce();
         return;

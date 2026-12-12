@@ -45,6 +45,9 @@ export interface TaskRow {
   image_frame_count?: number | null;
   image_frame_duration_ms?: number | null;
   image_background?: ImageBackground | null;
+  image_aspect_ratio?: GenerationParams["imageAspectRatio"] | null;
+  image_layer_count?: number | null;
+  image_assets?: string | string[] | null;
   video_path: string | null;
   error: string | null;
   created_at: Date | string;
@@ -94,10 +97,17 @@ export function rowToTask(row: TaskRow): GenerationTask {
             imageFrameCount: row.image_frame_count ?? undefined,
             imageFrameDurationMs: row.image_frame_duration_ms ?? undefined,
             imageBackground: row.image_background ?? "auto",
+            imageAspectRatio: row.image_aspect_ratio ?? undefined,
+            imageLayerCount: row.image_layer_count ?? undefined,
           }
         : {}),
     },
     videoPath: row.video_path ?? undefined,
+    imagePaths: row.image_assets
+      ? typeof row.image_assets === "string"
+        ? (JSON.parse(row.image_assets) as string[])
+        : row.image_assets
+      : undefined,
     error: row.error ?? undefined,
     createdAt: toMs(row.created_at),
     updatedAt: toMs(row.updated_at),
@@ -164,19 +174,27 @@ export async function removeTask(
 ): Promise<"deleted" | "not_found" | "active"> {
   const { id, userId } = input;
   const [rows] = await db.query(
-    "SELECT video_path, status FROM generation_records WHERE id = ? AND user_id = ?",
+    "SELECT video_path, image_assets, status FROM generation_records WHERE id = ? AND user_id = ?",
     [Number(id), userId]
   );
-  const row = (rows as { video_path: string | null; status: TaskStatus }[])[0];
+  const row = (rows as {
+    video_path: string | null;
+    image_assets?: string | string[] | null;
+    status: TaskStatus;
+  }[])[0];
   if (!row) return "not_found";
   if (row.status === "queued" || row.status === "running") return "active";
   await db.query(
     "DELETE FROM generation_records WHERE id = ? AND user_id = ?",
     [Number(id), userId]
   );
-  if (row.video_path?.startsWith("assets/")) {
-    // OSS 产物对象（assets/generated/...）
-    await oss.delete(row.video_path).catch(() => {});
+  const extraKeys = row.image_assets
+    ? typeof row.image_assets === "string"
+      ? (JSON.parse(row.image_assets) as string[])
+      : row.image_assets
+    : [];
+  for (const key of new Set([row.video_path, ...extraKeys])) {
+    if (key?.startsWith("assets/")) await oss.delete(key).catch(() => {});
   }
   return "deleted";
 }
@@ -272,13 +290,18 @@ export function failTask(
 export function succeedTransfer(
   db: DbPool,
   id: number,
-  videoPath: string
+  videoPath: string,
+  imagePaths?: string[]
 ): Promise<boolean> {
   return condUpdate(
     db,
-    `UPDATE generation_records SET status = 'succeeded', video_path = ?
-     WHERE id = ? AND status = 'running'`,
-    [videoPath, id]
+    imagePaths
+      ? `UPDATE generation_records
+         SET status = 'succeeded', video_path = ?, image_assets = ?
+         WHERE id = ? AND status = 'running'`
+      : `UPDATE generation_records SET status = 'succeeded', video_path = ?
+         WHERE id = ? AND status = 'running'`,
+    imagePaths ? [videoPath, JSON.stringify(imagePaths), id] : [videoPath, id]
   );
 }
 

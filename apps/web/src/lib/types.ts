@@ -8,6 +8,10 @@ export type CreationType = "video" | "image";
 
 /** 图片生成尺寸（gpt-image 系列已验证支持；auto 由模型自行判断） */
 export type ImageSize =
+  | "1K"
+  | "2K"
+  | "4K"
+  | "8K"
   | "1024x1024"
   | "1536x1024"
   | "1024x1536"
@@ -24,9 +28,9 @@ export type ImageQuality = "low" | "medium" | "high" | "xhigh" | "max";
 /** 图片输出格式（SVG 仅 2.6 Web 开放，VIP 不提供） */
 export type ImageOutputFormat = "png" | "jpeg" | "webp" | "gif" | "svg";
 /** GPT Image 2.6 出图前规划力度 */
-export type ImageComplexity = "low" | "medium" | "high";
-/** 图片背景（透明仅用于 PNG） */
-export type ImageBackground = "auto" | "transparent";
+export type ImageComplexity = "low" | "minimal" | "medium" | "high";
+/** 图片背景（透明仅用于 PNG；opaque 为 Nano Banana 3 显式不透明） */
+export type ImageBackground = "auto" | "transparent" | "opaque";
 
 /** 生成模式：文生视频 / 首尾帧 / 全能参考 */
 export type GenMode = "text" | "frames" | "reference";
@@ -67,6 +71,7 @@ export interface GenerationParams {
     | "wan3.0-video-prime"
     | "happywan"
     | "happywan-prime"
+    | "gemini-nano-banana-3"
     | "gpt-image-2.6-web"
     | "gpt-image-2.6-flare-vip"
     | "gpt-image-2.6-sunburst-vip"
@@ -89,6 +94,8 @@ export interface GenerationParams {
   imageFrameCount?: number;
   imageFrameDurationMs?: number;
   imageBackground?: ImageBackground;
+  imageAspectRatio?: string;
+  imageLayerCount?: number;
 }
 
 /** 一条生成任务记录 */
@@ -104,6 +111,8 @@ export interface GenerationTask {
   params: GenerationParams;
   videoPath?: string; // 产物 OSS key（assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png|jpg|webp|gif|svg>）；API 响应层签名后下发
   videoKey?: string; // 产物原始 OSS key（仅 GET /api/generations 响应层附带，供 /api/assets/download 代理下载用）
+  imagePaths?: string[]; // 多图产物签名 URL
+  imageKeys?: string[]; // 多图产物原始 OSS keys
   error?: string;
   createdAt: number;
   updatedAt: number;

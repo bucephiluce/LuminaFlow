@@ -277,3 +277,78 @@ test("Wan3.0 仍限制最长 30 秒并使用 wan30 provider", async () => {
   assert.equal(provider, "");
   await app.close();
 });
+
+
+test("Nano Banana 3 原生尺寸、思考级别、背景与三层拆解落库并分流", async () => {
+  const { db, connCalls } = makeDb();
+  let provider = "";
+  const app = await buildApp(depsWithDb(db, (name) => { provider = name; }));
+  const res = await app.inject(post({
+    model: "gemini-nano-banana-3",
+    imageSize: "4K",
+    imageAspectRatio: "21:9",
+    imageOutputFormat: "png",
+    imageComplexity: "minimal",
+    imageBackground: "opaque",
+    imageLayerCount: 3,
+  }));
+  assert.equal(res.statusCode, 201);
+  assert.equal(provider, "nanoBanana3");
+  const args = imageInsert(connCalls);
+  assert.equal(args[4], "nanoBanana3");
+  assert.equal(args[8], "gemini-nano-banana-3");
+  assert.deepEqual(args.slice(9, 12), ["4K", "high", -1]);
+  assert.deepEqual(args.slice(16, 23), ["png", "minimal", null, null, "opaque", "21:9", 3]);
+  await app.close();
+});
+
+test("Nano Banana 3 分层 SVG 固定 1K，拒绝 GIF 与位图分层混用", async () => {
+  const { db, connCalls } = makeDb();
+  const app = await buildApp(depsWithDb(db));
+  const svg = await app.inject(post({
+    model: "gemini-nano-banana-3",
+    imageSize: "8K",
+    imageAspectRatio: "16:9",
+    imageOutputFormat: "svg",
+  }));
+  assert.equal(svg.statusCode, 201);
+  const args = imageInsert(connCalls);
+  assert.equal(args[9], "1K");
+  assert.equal(args[16], "svg");
+  assert.equal(args[21], null);
+  assert.equal(args[22], null);
+
+  const gif = await app.inject(post({
+    model: "gemini-nano-banana-3",
+    imageOutputFormat: "gif",
+  }));
+  assert.equal(gif.statusCode, 400);
+  assert.match(gif.json().error, /不支持 GIF/);
+
+  const mixed = await app.inject(post({
+    model: "gemini-nano-banana-3",
+    imageOutputFormat: "svg",
+    imageLayerCount: 3,
+  }));
+  assert.equal(mixed.statusCode, 400);
+  assert.match(mixed.json().error, /不能同时使用/);
+  await app.close();
+});
+
+test("Nano Banana 3 允许 14 张参考图并拒绝第 15 张", async () => {
+  const { db } = makeDb();
+  const app = await buildApp(depsWithDb(db));
+  const mediaIds = Array.from({ length: 14 }, (_, i) => ({
+    type: "reference_image",
+    key: `assets/images/${TEST_USER.id}/nano-${i}.png`,
+  }));
+  const ok = await app.inject(post({ model: "gemini-nano-banana-3", mediaIds }));
+  assert.equal(ok.statusCode, 201);
+  const tooMany = await app.inject(post({
+    model: "gemini-nano-banana-3",
+    mediaIds: [...mediaIds, { type: "reference_image", key: `assets/images/${TEST_USER.id}/nano-14.png` }],
+  }));
+  assert.equal(tooMany.statusCode, 400);
+  assert.match(tooMany.json().error, /最多 14 张/);
+  await app.close();
+});

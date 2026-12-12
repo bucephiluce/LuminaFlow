@@ -30,7 +30,7 @@ import {
   dispatchGenerationTx,
   getOwnAgentSession,
   getTaskById,
-  IMAGE_PROVIDER,
+  imageProviderForModel,
   isAssetKey,
   isOwnAssetKey,
   isValidSkillSlug,
@@ -65,6 +65,7 @@ const IMAGE_MODELS = [
   "gpt-image-2.6-web",
   "gpt-image-2.6-flare-vip",
   "gpt-image-2.6-sunburst-vip",
+  "gemini-nano-banana-3",
 ];
 
 /** 确认动作 → 要求的当前 stage（不匹配 400） */
@@ -205,6 +206,11 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           if (t.videoPath && isAssetKey(t.videoPath)) {
             t.videoKey = t.videoPath;
             t.videoPath = signUrl(t.videoPath, 21600);
+          }
+          if (t.imagePaths?.length) {
+            const keys = t.imagePaths.filter(isAssetKey);
+            t.imageKeys = keys;
+            t.imagePaths = keys.map((key) => signUrl(key, 21600));
           }
         }
         return reply.send({
@@ -470,7 +476,7 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           conversationId: null,
           agentSessionId: id,
           creationType: "image",
-          provider: IMAGE_PROVIDER,
+          provider: imageProviderForModel(params.model),
           params,
           count: 1,
         });
@@ -624,12 +630,17 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
 
         // 先清理终态任务的 OSS 产物对象，再删记录与会话（级联删消息/工具留痕）
         const [rows] = await db.query(
-          "SELECT video_path FROM generation_records WHERE agent_session_id = ? AND video_path IS NOT NULL",
+          "SELECT video_path, image_assets FROM generation_records WHERE agent_session_id = ? AND video_path IS NOT NULL",
           [id]
         );
-        for (const row of rows as { video_path: string }[]) {
-          if (row.video_path.startsWith("assets/")) {
-            await oss.delete(row.video_path).catch(() => {});
+        for (const row of rows as { video_path: string; image_assets?: string | string[] | null }[]) {
+          const extra = row.image_assets
+            ? typeof row.image_assets === "string"
+              ? (JSON.parse(row.image_assets) as string[])
+              : row.image_assets
+            : [];
+          for (const key of new Set([row.video_path, ...extra])) {
+            if (key.startsWith("assets/")) await oss.delete(key).catch(() => {});
           }
         }
         await db.query(

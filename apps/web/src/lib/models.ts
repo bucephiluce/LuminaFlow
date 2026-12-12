@@ -16,9 +16,10 @@ export const MODELS = [
   { value: "happywan", label: "HappyWan", desc: "标准版 · 2-45 秒" },
 ] as const;
 
-/** 图片生成模型（LaoZhang gpt-image 系列，接口一致仅模型名不同；首个为默认） */
+/** 图片生成模型（LaoZhang；首个为默认） */
 export const IMAGE_MODELS = [
   { value: "gpt-image-2.6-web", label: "GPT Image 2.6 Web", desc: "默认 · 静态图/GIF/SVG" },
+  { value: "gemini-nano-banana-3", label: "Nano Banana 3", desc: "1K-8K · 透明/分层 SVG" },
   { value: "gpt-image-2.6-flare-vip", label: "GPT Image 2.6 Flare VIP", desc: "原生 4K · PNG/GIF" },
   { value: "gpt-image-2.6-sunburst-vip", label: "GPT Image 2.6 Sunburst VIP", desc: "精细编辑 · PNG/GIF" },
   { value: "gpt-image-2.5-flare-vip", label: "GPT Image 2.5 Flare VIP", desc: "五档质量" },

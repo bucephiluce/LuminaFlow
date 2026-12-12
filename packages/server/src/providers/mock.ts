@@ -75,14 +75,14 @@ export function createMockVideoProvider(name = "wan30"): GenerationProvider {
   };
 }
 
-export function createMockImageProvider(): GenerationProvider {
+export function createMockImageProvider(name = "gptImage2"): GenerationProvider {
   // submit 时注入的 onImageReady 回调（进程内；重启丢失后 poll 退化返回 imageBase64）
   const callbacks = new Map<string, (b64: string) => Promise<string>>();
   // 指定失败注入（taskId → 原因；见 FAIL_MARK 注释）
   const failures = new Map<string, string>();
 
   return {
-    name: "gptImage2", // 与真实实现同名，registry 整体替换
+    name, // 与真实实现同名，registry 整体替换
     label: "Mock 图片（验收用）",
 
     async submit(input: SubmitInput): Promise<SubmitResult> {

@@ -77,10 +77,19 @@ const VIP_GIF_SIZES = ["816x816", "1024x768", "768x1024"] as const;
 const supportsFiveImageQualities = (model: string) =>
   model === "gpt-image-2.5-flare-vip" || model === "gpt-image-2.5-sunburst-vip";
 const isImage26 = (model: string) => model.startsWith("gpt-image-2.6-");
+const isNanoBanana = (model: string) => model === "gemini-nano-banana-3";
+const NANO_IMAGE_SIZES = ["1K", "2K", "4K", "8K"] as const;
+const NANO_ASPECT_RATIOS = [
+  "1:1", "1:4", "4:1", "1:8", "8:1", "2:3", "3:2",
+  "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9",
+] as const;
+const NANO_THINKING_LEVELS = ["minimal", "medium", "high"] as const;
 const supportsTransparentImage = (model: string) =>
-  model.endsWith("-vip") || model === "gpt-image-2.5-web";
+  isNanoBanana(model) || model.endsWith("-vip") || model === "gpt-image-2.5-web";
 const imageFormatsOf = (model: string): (keyof typeof IMAGE_FORMAT_LABELS)[] =>
-  model === "gpt-image-2.6-web"
+  isNanoBanana(model)
+    ? ["jpeg", "png", "svg"]
+    : model === "gpt-image-2.6-web"
     ? ["png", "jpeg", "webp", "gif", "svg"]
     : isImage26(model)
       ? ["png", "gif"]
@@ -379,9 +388,11 @@ function buildInfoRows(task: GenerationTask): [string, string][] {
     return [
       ["模型", modelLabelOf(p.model)],
       ["尺寸", p.imageSize === "auto" ? "自动" : (p.imageSize ?? "-")],
-      ["质量", p.imageQuality ?? "-"],
+      ...(isNanoBanana(p.model) ? [] : [["质量", p.imageQuality ?? "-"] as [string, string]]),
       ["格式", (p.imageOutputFormat ?? "png").toUpperCase()],
-      ...(p.imageComplexity ? [["规划力度", p.imageComplexity] as [string, string]] : []),
+      ...(p.imageAspectRatio ? [["比例", p.imageAspectRatio] as [string, string]] : []),
+      ...(p.imageComplexity ? [[isNanoBanana(p.model) ? "思考级别" : "规划力度", p.imageComplexity] as [string, string]] : []),
+      ...(p.imageLayerCount ? [["位图分层", `${p.imageLayerCount} 层`] as [string, string]] : []),
       ...(p.imageBackground === "transparent" ? [["背景", "透明"] as [string, string]] : []),
       ...(p.imageFrameCount ? [["GIF 帧数", String(p.imageFrameCount)] as [string, string]] : []),
       ...(p.imageFrameDurationMs ? [["每帧时长", `${p.imageFrameDurationMs}ms`] as [string, string]] : []),
@@ -439,7 +450,7 @@ function TaskCard({
         "2:3": "aspect-[2/3]",
         "16:9": "aspect-video",
         "9:16": "aspect-[9/16]",
-      }[ratioOfImageSize(p.imageSize ?? "auto")]
+      }[p.imageAspectRatio ?? ratioOfImageSize(p.imageSize ?? "auto")]
     : {
         "16:9": "aspect-video",
         "9:16": "aspect-[9/16]",
@@ -448,6 +459,11 @@ function TaskCard({
         "3:4": "aspect-[3/4]",
       }[p.ratio as string];
   const aspectClass = ratioClass ?? "aspect-video";
+  const imagePaths = task.imagePaths?.length
+    ? task.imagePaths
+    : task.videoPath
+      ? [task.videoPath]
+      : [];
 
   const infoRows = buildInfoRows(task);
 
@@ -475,9 +491,12 @@ function TaskCard({
             <span className="text-faint/60">·</span>
             <span>{p.imageSize === "auto" ? "自动尺寸" : p.imageSize}</span>
             <span className="text-faint/60">·</span>
-            <span>质量 {p.imageQuality}</span>
+            <span>
+              {isNanoBanana(p.model) ? `思考 ${p.imageComplexity}` : `质量 ${p.imageQuality}`}
+            </span>
             <span className="text-faint/60">·</span>
             <span>{(p.imageOutputFormat ?? "png").toUpperCase()}</span>
+            {p.imageLayerCount ? <span>· {p.imageLayerCount} 层</span> : null}
           </>
         ) : (
           <>
@@ -543,13 +562,24 @@ function TaskCard({
       >
         {task.status === "succeeded" && task.videoPath ? (
           isImageTask ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={task.videoPath}
-              alt=""
-              loading="lazy"
-              className="h-full w-full object-contain bg-black"
-            />
+            <div className={`grid h-full w-full ${imagePaths.length > 1 ? "grid-cols-2" : ""}`}>
+              {imagePaths.map((url, index) => (
+                <div key={url} className="relative min-h-0 overflow-hidden bg-black">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={url}
+                    alt={`产物 ${index + 1}`}
+                    loading="lazy"
+                    className="h-full w-full object-contain"
+                  />
+                  {imagePaths.length > 1 && (
+                    <span className="absolute left-2 top-2 rounded-full bg-black/60 px-2 py-0.5 font-mono text-[10px] text-white">
+                      {index + 1}/{imagePaths.length}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
           ) : (
             <LazyVideo
               src={task.videoPath}
@@ -828,7 +858,14 @@ export default function Home() {
   const [imageBackground, setImageBackground] = useState<string>(
     snap?.imageBackground ?? "auto"
   );
+  const [imageAspectRatio, setImageAspectRatio] = useState<string>(
+    snap?.imageAspectRatio ?? "1:1"
+  );
+  const [imageLayerCount, setImageLayerCount] = useState(
+    snap?.imageLayerCount ?? 0
+  );
   const isImage = creationType === "image";
+  const imageRefLimit = isNanoBanana(model) ? 14 : 5;
   const isHappyWan = model.startsWith("happywan");
   const videoDurationMax = isHappyWan ? 45 : 30;
   const videoMediaLimits = isHappyWan
@@ -880,13 +917,29 @@ export default function Home() {
     const formats = imageFormatsOf(model);
     let nextFormat = formats.includes(imageOutputFormat as "png")
       ? imageOutputFormat
-      : "png";
+      : isNanoBanana(model)
+        ? "jpeg"
+        : "png";
     if (model === "gpt-image-2.6-web" && hasImageRefs && nextFormat === "svg") {
       nextFormat = "png";
     }
     if (nextFormat !== imageOutputFormat) setImageOutputFormat(nextFormat);
 
     let nextSize = imageSize;
+    if (isNanoBanana(model)) {
+      if (nextFormat === "svg" || !NANO_IMAGE_SIZES.includes(nextSize as "1K")) {
+        nextSize = "1K";
+      }
+      if (nextSize !== imageSize) setImageSize(nextSize);
+      if (!NANO_THINKING_LEVELS.includes(imageComplexity as "medium")) {
+        setImageComplexity("medium");
+      }
+      if (nextFormat === "svg" && imageLayerCount !== 0) setImageLayerCount(0);
+    } else {
+      if (NANO_IMAGE_SIZES.includes(imageSize as "1K")) setImageSize("1536x1024");
+      if (imageComplexity === "minimal") setImageComplexity("high");
+      if (imageLayerCount !== 0) setImageLayerCount(0);
+    }
     if (nextFormat === "gif") {
       if (model === "gpt-image-2.6-web" && nextSize === "auto") {
         nextSize = "1024x1024";
@@ -901,7 +954,11 @@ export default function Home() {
       if (imageFrameCount < 2) setImageFrameCount(2);
       else if (imageFrameCount > limit) setImageFrameCount(limit);
       if (imageBackground !== "auto") setImageBackground("auto");
-    } else if (imageBackground === "transparent" && (nextFormat !== "png" || !supportsTransparentImage(model))) {
+    } else if (
+      (imageBackground === "transparent" &&
+        (nextFormat !== "png" || !supportsTransparentImage(model))) ||
+      (imageBackground === "opaque" && !isNanoBanana(model))
+    ) {
       setImageBackground("auto");
     }
   }, [
@@ -911,6 +968,8 @@ export default function Home() {
     imageSize,
     imageFrameCount,
     imageBackground,
+    imageComplexity,
+    imageLayerCount,
     hasImageRefs,
   ]);
 
@@ -986,6 +1045,19 @@ export default function Home() {
   } | null>(null);
   // 视频详情弹窗（仅成功卡片可打开）
   const [detailTask, setDetailTask] = useState<GenerationTask | null>(null);
+  const [detailImageIndex, setDetailImageIndex] = useState(0);
+  const detailImagePaths = detailTask
+    ? detailTask.imagePaths?.length
+      ? detailTask.imagePaths
+      : detailTask.videoPath
+        ? [detailTask.videoPath]
+        : []
+    : [];
+  const detailImageUrl = detailImagePaths[detailImageIndex] ?? detailImagePaths[0];
+  const detailImageKey =
+    detailTask?.imageKeys?.[detailImageIndex] ??
+    detailTask?.imageKeys?.[0] ??
+    detailTask?.videoKey;
 
   // 详情弹窗 Esc 关闭
   useEffect(() => {
@@ -1495,7 +1567,7 @@ export default function Home() {
       for (const file of files) {
         if (
           kindFromMime(file.type) !== "image" ||
-          imgUsed + added >= 5 ||
+          imgUsed + added >= imageRefLimit ||
           file.size > MAX_MB.image * 1024 * 1024
         ) {
           skipped++;
@@ -1507,7 +1579,7 @@ export default function Home() {
         void uploadOne(file, chip, target);
       }
       if (skipped > 0) {
-        setSubmitError(`已跳过 ${skipped} 个文件（仅支持图片，参考图最多 5 张，单文件不超 ${MAX_MB.image}MB）`);
+        setSubmitError(`已跳过 ${skipped} 个文件（仅支持图片，参考图最多 ${imageRefLimit} 张，单文件不超 ${MAX_MB.image}MB）`);
       }
       return;
     }
@@ -1643,11 +1715,11 @@ export default function Home() {
           `已跳过 ${dropped} 个文档（文档与网页链接互斥，且文档最多 1 个）`
         );
       }
-      // 图片生成：参考图总数不超过 5 张
+      // 图片生成：参考图数量按模型限制（GPT 5 张，Nano Banana 3 14 张）
       if (isImage) {
-        const slots = Math.max(0, 5 - imgUsed);
+        const slots = Math.max(0, imageRefLimit - imgUsed);
         if (list.length > slots) {
-          setSubmitError(`参考图最多 5 张，已跳过 ${list.length - slots} 张`);
+          setSubmitError(`参考图最多 ${imageRefLimit} 张，已跳过 ${list.length - slots} 张`);
           list = list.slice(0, slots);
         }
       }
@@ -1753,6 +1825,8 @@ export default function Home() {
       imageFrameCount,
       imageFrameDurationMs,
       imageBackground,
+      imageAspectRatio,
+      imageLayerCount,
       refChips,
       firstFrame,
       lastFrame,
@@ -1791,6 +1865,8 @@ export default function Home() {
     imageFrameCount,
     imageFrameDurationMs,
     imageBackground,
+    imageAspectRatio,
+    imageLayerCount,
     refChips,
     firstFrame,
     lastFrame,
@@ -1824,6 +1900,8 @@ export default function Home() {
     setImageFrameCount(d?.imageFrameCount ?? 9);
     setImageFrameDurationMs(d?.imageFrameDurationMs ?? 200);
     setImageBackground(d?.imageBackground ?? "auto");
+    setImageAspectRatio(d?.imageAspectRatio ?? "1:1");
+    setImageLayerCount(d?.imageLayerCount ?? 0);
     setRefChips(d?.refChips ?? []);
     setFirstFrame(d?.firstFrame ?? null);
     setLastFrame(d?.lastFrame ?? null);
@@ -2082,6 +2160,8 @@ export default function Home() {
           imageFrameCount,
           imageFrameDurationMs,
           imageBackground,
+          imageAspectRatio,
+          imageLayerCount,
         }),
       });
       const data = await res.json();
@@ -2146,6 +2226,8 @@ export default function Home() {
     setImageFrameCount(p.imageFrameCount ?? 9);
     setImageFrameDurationMs(p.imageFrameDurationMs ?? 200);
     setImageBackground(p.imageBackground ?? "auto");
+    setImageAspectRatio(p.imageAspectRatio ?? "1:1");
+    setImageLayerCount(p.imageLayerCount ?? 0);
     setSmartDuration(p.duration === -1);
     if (p.duration !== -1) setDuration(p.duration);
     setAudio(p.audio);
@@ -2350,8 +2432,8 @@ export default function Home() {
         icon={<UploadIcon width={16} height={16} />}
         label="上传参考图"
         used={imgUsed}
-        limit={5}
-        desc="可多选 · 最多 5 张"
+        limit={imageRefLimit}
+        desc={`可多选 · 最多 ${imageRefLimit} 张`}
         onClick={() => pickFile({ target: "reference", kind: "image" })}
       />
       <div className="mx-2 my-1 border-t border-hairline" />
@@ -2591,7 +2673,7 @@ export default function Home() {
                       className="flex h-14 items-center gap-2 rounded-2xl border border-dashed border-hairline bg-surface px-4 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
                     >
                       <PlusIcon width={16} height={16} /> 参考图
-                      <span className="text-xs text-faint">{imgUsed}/5</span>
+                      <span className="text-xs text-faint">{imgUsed}/{imageRefLimit}</span>
                     </button>
                     {openPop === "uploadMedia" && (
                       <div className="absolute left-0 top-full z-40 mt-2">
@@ -2742,7 +2824,7 @@ export default function Home() {
               suppressContentEditableWarning
               data-placeholder={
                 isImage
-                  ? "描述你想生成的图片，可添加参考图并用「图1」「图2」引用（最多 5 张）"
+                  ? `描述你想生成的图片，可添加参考图并用「图1」「图2」引用（最多 ${imageRefLimit} 张）`
                   : mode === "reference"
                     ? "输入你的视频创作想法，可用「图1」「视频1」「音频1」引用素材"
                     : "输入你的内容…"
@@ -3002,7 +3084,7 @@ export default function Home() {
                 >
                   {isImage ? (
                     <>
-                      <RatioIcon ratio={ratioOfImageSize(imageSize)} />
+                      <RatioIcon ratio={isNanoBanana(model) ? imageAspectRatio : ratioOfImageSize(imageSize)} />
                       {imageSize === "auto" ? "自动" : imageSize}
                       <span className="mx-0.5 text-faint/50">·</span>
                       {imageQuality}
@@ -3141,7 +3223,45 @@ export default function Home() {
                       直接作为生成尺寸（size 参数）
                     </span>
                   </p>
-                  {isGif && model !== "gpt-image-2.6-web" ? (
+                  {isNanoBanana(model) ? (
+                    <div className="mb-4">
+                      <div className="mb-3 flex gap-1.5">
+                        {NANO_IMAGE_SIZES.map((size) => (
+                          <button
+                            key={size}
+                            disabled={imageOutputFormat === "svg" && size !== "1K"}
+                            onClick={() => setImageSize(size)}
+                            className={`flex-1 rounded-full border py-1.5 font-mono text-xs transition disabled:opacity-40 ${
+                              imageSize === size
+                                ? "border-accent bg-accent-soft text-accent"
+                                : "border-hairline text-muted hover:border-faint"
+                            }`}
+                          >
+                            {size}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="grid max-w-2xl grid-cols-7 gap-1.5">
+                        {NANO_ASPECT_RATIOS.map((value) => (
+                          <button
+                            key={value}
+                            disabled={imageOutputFormat === "svg"}
+                            onClick={() => setImageAspectRatio(value)}
+                            className={`rounded-lg border py-1.5 font-mono text-xs transition disabled:opacity-40 ${
+                              imageAspectRatio === value
+                                ? "border-accent bg-accent-soft text-accent"
+                                : "border-hairline text-muted hover:border-faint"
+                            }`}
+                          >
+                            {value}
+                          </button>
+                        ))}
+                      </div>
+                      {imageOutputFormat === "svg" && (
+                        <p className="mt-2 text-xs text-faint">分层 SVG 固定按 1K 计费，构图由提示词决定</p>
+                      )}
+                    </div>
+                  ) : isGif && model !== "gpt-image-2.6-web" ? (
                     <div className="mb-4 flex gap-1.5">
                       {VIP_GIF_SIZES.map((size) => (
                         <button
@@ -3200,23 +3320,27 @@ export default function Home() {
                       )}
                     </div>
                   )}
-                  <GradientDash />
-                  <p className="mb-2 text-xs font-medium text-muted">选择质量</p>
-                  <div className="mb-4 flex gap-1.5">
-                    {imageQualityOptions.map((q) => (
-                      <button
-                        key={q}
-                        onClick={() => setImageQuality(q)}
-                        className={`flex-1 rounded-full border py-1.5 text-xs transition ${
-                          imageQuality === q
-                            ? "border-accent bg-accent-soft text-accent"
-                            : "border-hairline text-muted hover:border-faint"
-                        }`}
-                      >
-                        {q}
-                      </button>
-                    ))}
-                  </div>
+                  {!isNanoBanana(model) && (
+                    <>
+                      <GradientDash />
+                      <p className="mb-2 text-xs font-medium text-muted">选择质量</p>
+                      <div className="mb-4 flex gap-1.5">
+                        {imageQualityOptions.map((q) => (
+                          <button
+                            key={q}
+                            onClick={() => setImageQuality(q)}
+                            className={`flex-1 rounded-full border py-1.5 text-xs transition ${
+                              imageQuality === q
+                                ? "border-accent bg-accent-soft text-accent"
+                                : "border-hairline text-muted hover:border-faint"
+                            }`}
+                          >
+                            {q}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
                   <GradientDash />
                   <p className="mb-2 text-xs font-medium text-muted">输出格式</p>
                   <div className="mb-4 flex gap-1.5">
@@ -3240,15 +3364,17 @@ export default function Home() {
                       );
                     })}
                   </div>
-                  {isImage26(model) && (
+                  {(isImage26(model) || isNanoBanana(model)) && (
                     <>
                       <GradientDash />
                       <p className="mb-2 text-xs font-medium text-muted">
-                        规划力度
-                        <span className="ml-1.5 font-normal text-faint">complexity（独立于质量）</span>
+                        {isNanoBanana(model) ? "思考级别" : "规划力度"}
+                        <span className="ml-1.5 font-normal text-faint">
+                          {isNanoBanana(model) ? "thinkingLevel（不影响价格）" : "complexity（独立于质量）"}
+                        </span>
                       </p>
                       <div className="mb-4 flex gap-1.5">
-                        {IMAGE_COMPLEXITIES.map((value) => (
+                        {(isNanoBanana(model) ? NANO_THINKING_LEVELS : IMAGE_COMPLEXITIES).map((value) => (
                           <button
                             key={value}
                             onClick={() => setImageComplexity(value)}
@@ -3269,7 +3395,10 @@ export default function Home() {
                       <GradientDash />
                       <p className="mb-2 text-xs font-medium text-muted">图片背景</p>
                       <div className="mb-4 flex gap-1.5">
-                        {(["auto", "transparent"] as const).map((value) => (
+                        {(isNanoBanana(model)
+                          ? (["auto", "transparent", "opaque"] as const)
+                          : (["auto", "transparent"] as const)
+                        ).map((value) => (
                           <button
                             key={value}
                             onClick={() => setImageBackground(value)}
@@ -3279,10 +3408,34 @@ export default function Home() {
                                 : "border-hairline text-muted hover:border-faint"
                             }`}
                           >
-                            {value === "auto" ? "默认" : "透明背景"}
+                            {value === "auto" ? "默认" : value === "opaque" ? "不透明" : "透明背景"}
                           </button>
                         ))}
                       </div>
+                    </>
+                  )}
+                  {isNanoBanana(model) && imageOutputFormat !== "svg" && (
+                    <>
+                      <GradientDash />
+                      <p className="mb-2 text-xs font-medium text-muted">位图分层</p>
+                      <div className="mb-2 flex gap-1.5">
+                        {[0, 3, 4, 5, 6].map((value) => (
+                          <button
+                            key={value}
+                            onClick={() => setImageLayerCount(value)}
+                            className={`flex-1 rounded-full border py-1.5 text-xs transition ${
+                              imageLayerCount === value
+                                ? "border-accent bg-accent-soft text-accent"
+                                : "border-hairline text-muted hover:border-faint"
+                            }`}
+                          >
+                            {value === 0 ? "关闭" : `${value} 层`}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="mb-4 text-xs text-faint">
+                        返回 1 张重绘背景 + 透明 PNG 图层；每张都计费，非矢量分层
+                      </p>
                     </>
                   )}
                   {isGif && (
@@ -3524,6 +3677,7 @@ export default function Home() {
                   onPlay={(task) => {
                     // 打开详情弹窗前暂停页面上所有视频，只让弹窗里的播放
                     document.querySelectorAll("video").forEach((v) => v.pause());
+                    setDetailImageIndex(0);
                     setDetailTask(task);
                   }}
                 />
@@ -3604,14 +3758,33 @@ export default function Home() {
                 <CloseIcon width={14} height={14} />
               </button>
               {/* 左：大产物预览 */}
-              <div className="flex flex-1 items-center justify-center bg-black">
+              <div className="flex flex-1 flex-col items-center justify-center bg-black">
                 {detailTask.creationType === "image" ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={detailTask.videoPath}
-                    alt=""
-                    className="max-h-[88vh] w-full object-contain"
-                  />
+                  <>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={detailImageUrl}
+                      alt=""
+                      className="max-h-[80vh] w-full flex-1 object-contain"
+                    />
+                    {detailImagePaths.length > 1 && (
+                      <div className="flex w-full gap-2 overflow-x-auto p-3">
+                        {detailImagePaths.map((url, index) => (
+                          <button
+                            key={url}
+                            onClick={() => setDetailImageIndex(index)}
+                            className={`relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border ${
+                              detailImageIndex === index ? "border-accent" : "border-transparent"
+                            }`}
+                            title={`查看产物 ${index + 1}`}
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src={url} alt="" className="h-full w-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <video
                     src={detailTask.videoPath}
@@ -3652,8 +3825,12 @@ export default function Home() {
                   <button
                     onClick={() =>
                       downloadAsset(
-                        detailTask.videoKey!,
-                        `${detailTask.id}.${detailTask.creationType === "image" ? "png" : "mp4"}`
+                        detailImageKey!,
+                        `${detailTask.id}-${detailImageIndex + 1}.${
+                          detailTask.creationType === "image"
+                            ? (detailImageKey!.split(".").pop() ?? "png")
+                            : "mp4"
+                        }`
                       )
                     }
                     className={`${pillCls} flex-1 justify-center text-xs`}

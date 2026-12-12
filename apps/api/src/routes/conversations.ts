@@ -191,12 +191,17 @@ export function conversationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
 
         // 先取该对话所有产物的 OSS key 并删除对象
         const [rows] = await db.query(
-          "SELECT video_path FROM generation_records WHERE conversation_id = ? AND video_path IS NOT NULL",
+          "SELECT video_path, image_assets FROM generation_records WHERE conversation_id = ? AND video_path IS NOT NULL",
           [id]
         );
-        for (const row of rows as { video_path: string }[]) {
-          if (row.video_path.startsWith("assets/")) {
-            await oss.delete(row.video_path).catch(() => {});
+        for (const row of rows as { video_path: string; image_assets?: string | string[] | null }[]) {
+          const extra = row.image_assets
+            ? typeof row.image_assets === "string"
+              ? (JSON.parse(row.image_assets) as string[])
+              : row.image_assets
+            : [];
+          for (const key of new Set([row.video_path, ...extra])) {
+            if (key.startsWith("assets/")) await oss.delete(key).catch(() => {});
           }
         }
         // generation_records 有 ON DELETE CASCADE，随对话一并删除

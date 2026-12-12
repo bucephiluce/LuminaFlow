@@ -26,6 +26,10 @@ export type CreationType = "video" | "image";
 
 /** 图片生成尺寸（gpt-image 系列已验证支持；auto 由模型自行判断） */
 export type ImageSize =
+  | "1K"
+  | "2K"
+  | "4K"
+  | "8K"
   | "1024x1024"
   | "1536x1024"
   | "1024x1536"
@@ -42,9 +46,13 @@ export type ImageQuality = "low" | "medium" | "high" | "xhigh" | "max";
 /** 图片输出格式（SVG 仅 2.6 Web 开放，VIP 不提供） */
 export type ImageOutputFormat = "png" | "jpeg" | "webp" | "gif" | "svg";
 /** GPT Image 2.6 出图前规划力度 */
-export type ImageComplexity = "low" | "medium" | "high";
-/** 图片背景（透明仅用于 PNG） */
-export type ImageBackground = "auto" | "transparent";
+export type ImageComplexity = "low" | "minimal" | "medium" | "high";
+/** 图片背景（透明仅用于 PNG；opaque 为 Nano Banana 3 显式不透明） */
+export type ImageBackground = "auto" | "transparent" | "opaque";
+/** Nano Banana 3 原生比例 */
+export type ImageAspectRatio =
+  | "1:1" | "1:4" | "4:1" | "1:8" | "8:1" | "2:3" | "3:2"
+  | "3:4" | "4:3" | "4:5" | "5:4" | "9:16" | "16:9" | "21:9";
 
 /** 生成模式：文生视频 / 首尾帧 / 全能参考 */
 export type GenMode = "text" | "frames" | "reference";
@@ -85,6 +93,7 @@ export interface GenerationParams {
     | "wan3.0-video-prime"
     | "happywan"
     | "happywan-prime"
+    | "gemini-nano-banana-3"
     | "gpt-image-2.6-web"
     | "gpt-image-2.6-flare-vip"
     | "gpt-image-2.6-sunburst-vip"
@@ -107,6 +116,9 @@ export interface GenerationParams {
   imageFrameCount?: number;
   imageFrameDurationMs?: number;
   imageBackground?: ImageBackground;
+  /** Nano Banana 3 原生比例与位图分层数量（3-6；缺省不分层） */
+  imageAspectRatio?: ImageAspectRatio;
+  imageLayerCount?: number;
 }
 
 /** 一条生成任务记录 */
@@ -123,6 +135,8 @@ export interface GenerationTask {
   params: GenerationParams;
   videoPath?: string; // 产物 OSS key（assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png|jpg|webp|gif|svg>）；API 响应层签名后下发
   videoKey?: string; // 产物原始 OSS key（仅 GET /api/generations 响应层附带，供 /api/assets/download 代理下载用）
+  imagePaths?: string[]; // 多图产物（内部为 OSS keys，API 响应层现签）
+  imageKeys?: string[]; // 多图产物原始 OSS keys（API 响应层附带，供逐张下载）
   error?: string;
   createdAt: number;
   updatedAt: number;
@@ -210,6 +224,7 @@ const ModelSchema = Type.Union([
   Type.Literal("wan3.0-video-prime"),
   Type.Literal("happywan"),
   Type.Literal("happywan-prime"),
+  Type.Literal("gemini-nano-banana-3"),
   Type.Literal("gpt-image-2.6-web"),
   Type.Literal("gpt-image-2.6-flare-vip"),
   Type.Literal("gpt-image-2.6-sunburst-vip"),
@@ -251,12 +266,21 @@ const ImageOutputFormatSchema = Type.Union([
 ]);
 const ImageComplexitySchema = Type.Union([
   Type.Literal("low"),
+  Type.Literal("minimal"),
   Type.Literal("medium"),
   Type.Literal("high"),
 ]);
 const ImageBackgroundSchema = Type.Union([
   Type.Literal("auto"),
   Type.Literal("transparent"),
+  Type.Literal("opaque"),
+]);
+const ImageAspectRatioSchema = Type.Union([
+  Type.Literal("1:1"), Type.Literal("1:4"), Type.Literal("4:1"),
+  Type.Literal("1:8"), Type.Literal("8:1"), Type.Literal("2:3"),
+  Type.Literal("3:2"), Type.Literal("3:4"), Type.Literal("4:3"),
+  Type.Literal("4:5"), Type.Literal("5:4"), Type.Literal("9:16"),
+  Type.Literal("16:9"), Type.Literal("21:9"),
 ]);
 
 /** 图片尺寸：auto 或任意 WxH（服务端再做 16 倍数/像素区间等硬性约束校验） */
@@ -281,6 +305,8 @@ const GenerationParamsSchema = Type.Object({
   imageFrameCount: Type.Optional(Type.Number()),
   imageFrameDurationMs: Type.Optional(Type.Number()),
   imageBackground: Type.Optional(ImageBackgroundSchema),
+  imageAspectRatio: Type.Optional(ImageAspectRatioSchema),
+  imageLayerCount: Type.Optional(Type.Number()),
 });
 
 const GenerationTaskSchema = Type.Object({
@@ -297,6 +323,8 @@ const GenerationTaskSchema = Type.Object({
   params: GenerationParamsSchema,
   videoPath: Type.Optional(Type.String()),
   videoKey: Type.Optional(Type.String()),
+  imagePaths: Type.Optional(Type.Array(Type.String())),
+  imageKeys: Type.Optional(Type.Array(Type.String())),
   error: Type.Optional(Type.String()),
   createdAt: Type.Number(),
   updatedAt: Type.Number(),
@@ -442,6 +470,8 @@ export const CreateGenerationBodySchema = Type.Object({
   imageFrameCount: Type.Optional(Type.Number()),
   imageFrameDurationMs: Type.Optional(Type.Number()),
   imageBackground: Type.Optional(Type.String()),
+  imageAspectRatio: Type.Optional(Type.String()),
+  imageLayerCount: Type.Optional(Type.Number()),
 });
 export type CreateGenerationBody = Static<typeof CreateGenerationBodySchema>;
 

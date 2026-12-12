@@ -56,8 +56,9 @@ export async function dispatchGenerationTx(
          (conversation_id, agent_session_id, user_id, creation_type, provider, mode, prompt, media,
           model, ratio, resolution, duration, audio, prompt_extend, watermark, seed,
           image_output_format, image_complexity, image_frame_count,
-          image_frame_duration_ms, image_background, status)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued')`,
+          image_frame_duration_ms, image_background, image_aspect_ratio,
+          image_layer_count, status)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued')`,
         [
           conversationId,
           agentSessionId ?? null,
@@ -83,6 +84,8 @@ export async function dispatchGenerationTx(
           isImage ? (params.imageFrameCount ?? null) : null,
           isImage ? (params.imageFrameDurationMs ?? null) : null,
           isImage ? (params.imageBackground ?? "auto") : null,
+          isImage ? (params.imageAspectRatio ?? null) : null,
+          isImage ? (params.imageLayerCount ?? null) : null,
         ]
       );
       const recordId = (r as { insertId: number }).insertId;

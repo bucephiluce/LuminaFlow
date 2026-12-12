@@ -15,7 +15,7 @@ function makeDeps(over: Partial<ImageRunDeps> = {}) {
   const acquire = spy(async () => true);
   const release = spy(async () => {});
   const markRunning = spy(async () => true);
-  const succeedTransfer = spy<[number, string], Promise<boolean>>(async () => true);
+  const succeedTransfer = spy<[number, string, string[]?], Promise<boolean>>(async () => true);
   const failTask = spy<[number, string], Promise<boolean>>(async () => true);
   const markSubmitUnknown = spy<[number, string], Promise<boolean>>(async () => true);
   const saveImage = spy(async () => "assets/generated/images/7/abc.png");
@@ -106,7 +106,11 @@ test("poll 结局 succeeded + imagePath：置 succeeded 并释放槽恰好一次
   const { deps, succeedTransfer, release } = makeDeps();
   const { job } = fakeJob({ recordId: 1 });
   await createImageRunProcessor(deps)(job);
-  assert.deepEqual(succeedTransfer.calls[0], [1, "assets/generated/images/7/abc.png"]);
+  assert.deepEqual(succeedTransfer.calls[0], [
+    1,
+    "assets/generated/images/7/abc.png",
+    ["assets/generated/images/7/abc.png"],
+  ]);
   assert.equal(release.calls.length, 1);
 });
 
@@ -117,5 +121,40 @@ test("succeedTransfer 0 行（任务已删）：删除已落盘的孤儿对象",
   const { job } = fakeJob({ recordId: 1 });
   await createImageRunProcessor(deps)(job);
   assert.deepEqual(deleteObject.calls[0], ["assets/generated/images/7/abc.png"]);
+  assert.equal(release.calls.length, 1);
+});
+
+
+test("poll 多图结局：主产物与全部分层一起落库", async () => {
+  const keys = [
+    "assets/generated/images/7/layer-1.jpg",
+    "assets/generated/images/7/layer-2.png",
+    "assets/generated/images/7/layer-3.png",
+  ];
+  const { deps, succeedTransfer, release } = makeDeps({
+    poll: async () => ({ status: "succeeded", imagePaths: keys }),
+  });
+  const { job } = fakeJob({ recordId: 1 });
+  await createImageRunProcessor(deps)(job);
+  assert.deepEqual(succeedTransfer.calls[0], [1, keys[0], keys]);
+  assert.equal(release.calls.length, 1);
+});
+
+test("多图转存中途失败：清理已保存图层并判死", async () => {
+  const deleted: string[] = [];
+  let saves = 0;
+  const { deps, failTask, release } = makeDeps({
+    poll: async () => ({ status: "succeeded", imagesBase64: ["one", "two", "three"] }),
+    saveImage: async () => {
+      saves++;
+      if (saves === 2) throw new Error("OSS 写入失败");
+      return "assets/generated/images/7/layer-1.png";
+    },
+    deleteObject: async (key) => { deleted.push(key); },
+  });
+  const { job } = fakeJob({ recordId: 1 });
+  await createImageRunProcessor(deps)(job);
+  assert.deepEqual(deleted, ["assets/generated/images/7/layer-1.png"]);
+  assert.equal(failTask.calls.length, 1);
   assert.equal(release.calls.length, 1);
 });
