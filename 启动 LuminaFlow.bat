@@ -21,8 +21,7 @@ if not exist .env (
 )
 
 echo 正在启动 LuminaFlow（web + api + worker）...
-echo 浏览器将自动打开 http://localhost:3000
+echo 服务健康检查通过后将自动打开 http://localhost:3000
 echo 关闭本窗口即可停止服务。
-start "" cmd /c "timeout /t 8 /nobreak >nul & start """" http://localhost:3000"
 call pnpm dev
 pause

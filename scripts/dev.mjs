@@ -19,6 +19,13 @@ import { fileURLToPath } from "node:url";
 const MAX_RESTARTS = 5;
 const STABLE_MS = 60_000;
 const PORTS = [3000, 3001, 3002];
+const READY_TIMEOUT_MS = 120_000;
+const APP_URL = "http://localhost:3000";
+const HEALTH_TARGETS = [
+  { name: "api", url: "http://127.0.0.1:3001/api/health" },
+  { name: "worker", url: "http://127.0.0.1:3002/health" },
+  { name: "web", url: "http://127.0.0.1:3000/" },
+];
 
 /** 仓库根绝对路径（匹配进程命令行时锚定用，防误杀其他项目进程） */
 const REPO_ROOT = path.resolve(
@@ -207,6 +214,62 @@ function stopAll(code) {
   process.exit(code);
 }
 
+/** 等服务真正可用，而不是仅确认子进程已经拉起。 */
+async function waitForHealthy({ name, url }) {
+  const deadline = Date.now() + READY_TIMEOUT_MS;
+  let lastError = "尚未响应";
+  while (!stopping && Date.now() < deadline) {
+    try {
+      const response = await fetch(url, {
+        redirect: "follow",
+        signal: AbortSignal.timeout(5000),
+      });
+      await response.text(); // 消费响应体，避免连接资源残留
+      if (response.ok) {
+        console.log(`[dev] ${name} 健康检查通过（${url}）`);
+        return true;
+      }
+      lastError = `HTTP ${response.status}`;
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  if (!stopping) {
+    console.error(
+      `[dev] ${name} 健康检查未在 ${READY_TIMEOUT_MS / 1000}s 内通过（${lastError}），不自动打开浏览器`
+    );
+  }
+  return false;
+}
+
+function openBrowser(url) {
+  // Windows 经 cmd start 立即返回；macOS/Linux 使用对应的系统 opener。
+  const child =
+    process.platform === "win32"
+      ? spawn(`start "" "${url}"`, {
+          shell: true,
+          detached: true,
+          stdio: "ignore",
+        })
+      : spawn(process.platform === "darwin" ? "open" : "xdg-open", [url], {
+          detached: true,
+          stdio: "ignore",
+        });
+  child.on("error", (error) => {
+    console.error(`[dev] 浏览器自动打开失败：${error.message}，请手动访问 ${url}`);
+  });
+  child.unref();
+}
+
+async function openBrowserWhenReady() {
+  console.log("[dev] 等待 api、worker、web 健康检查通过后自动打开浏览器...");
+  const results = await Promise.all(HEALTH_TARGETS.map(waitForHealthy));
+  if (stopping || !results.every(Boolean)) return;
+  console.log(`[dev] 全部服务已就绪，打开 ${APP_URL}`);
+  openBrowser(APP_URL);
+}
+
 // Windows 下 pnpm 是 .cmd，spawn 必须走 shell（Node 安全限制），否则报 EINVAL
 function start({ name, cmd }, state) {
   const child = spawn(cmd, { stdio: "inherit", shell: true });
@@ -239,6 +302,7 @@ function start({ name, cmd }, state) {
 }
 
 for (const p of processes) start(p, { restarts: 0, startedAt: Date.now() });
+void openBrowserWhenReady();
 
 // 退出时由控制台关闭连带终止子进程（stdio inherit + shell 场景下 kill 信号不可靠，
 // 且子进程都是监听端口的常驻服务，随窗口关闭即释放）。
