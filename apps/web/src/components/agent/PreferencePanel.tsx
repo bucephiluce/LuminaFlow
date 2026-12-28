@@ -310,7 +310,10 @@ export default function PreferencePanel({
                   <div>
                     <p className="mb-2 text-xs font-medium text-muted">清晰度</p>
                     <PillGroup
-                      options={VIDEO_RESOLUTIONS.map((r) => ({
+                      options={(prefs.videoModel?.startsWith("kling/")
+                        ? ["480P", "1080P"]
+                        : VIDEO_RESOLUTIONS
+                      ).map((r) => ({
                         value: r as string,
                         label: r,
                       }))}
@@ -327,7 +330,18 @@ export default function PreferencePanel({
                         desc: m.desc,
                       }))}
                       value={prefs.videoModel}
-                      onChange={(v) => onChange({ ...prefs, videoModel: v })}
+                      onChange={(v) =>
+                        onChange({
+                          ...prefs,
+                          videoModel: v,
+                          videoResolution: v.startsWith("kling/")
+                            ? prefs.videoResolution === "480P" ||
+                              prefs.videoResolution === "1080P"
+                              ? prefs.videoResolution
+                              : "1080P"
+                            : prefs.videoResolution,
+                        })
+                      }
                     />
                   </div>
                 </>

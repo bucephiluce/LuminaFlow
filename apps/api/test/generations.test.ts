@@ -366,3 +366,129 @@ test("视频未指定模型时默认 HappyWan Prime 并路由 happywan", async (
   assert.equal(args[8], "happywan-prime");
   await app.close();
 });
+
+
+const KLING_MODEL = "kling/kling-v4.5-preview-video-generation";
+
+test("Kling 4.5 文生视频：零素材 reference 归一为 text、固定有声并路由 kling", async () => {
+  const { db, connCalls } = makeDb();
+  let provider = "";
+  const app = await buildApp(depsWithDb(db, (name) => { provider = name; }));
+  const res = await app.inject(
+    post({
+      creationType: "video",
+      model: KLING_MODEL,
+      mode: "reference",
+      prompt: "小猫在月光下奔跑",
+      ratio: "21:9",
+      resolution: "480P",
+      duration: 45,
+      audio: false,
+      promptExtend: true,
+      seed: 123,
+      watermark: true,
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  assert.equal(provider, "kling");
+  const args = imageInsert(connCalls);
+  assert.equal(args[4], "kling");
+  assert.equal(args[5], "text");
+  assert.equal(args[7], "[]");
+  assert.equal(args[8], KLING_MODEL);
+  assert.equal(args[9], "21:9");
+  assert.equal(args[10], "480P");
+  assert.equal(args[11], 45);
+  assert.equal(args[12], 1); // Kling 固定有声
+  assert.equal(args[13], 0); // 不支持智能改写
+  assert.equal(args[14], 1); // 水印透传
+  assert.equal(args[15], null); // 不传 seed
+  await app.close();
+});
+
+test("Kling 4.5 首尾帧：仅首帧可建，缺省分辨率回落 1080P、缺省时长回落 5 秒", async () => {
+  const { db, connCalls } = makeDb();
+  const app = await buildApp(depsWithDb(db));
+  const res = await app.inject(
+    post({
+      creationType: "video",
+      model: KLING_MODEL,
+      mode: "frames",
+      prompt: "让画面动起来",
+      mediaIds: [{ type: "first_frame", key: `assets/images/${TEST_USER.id}/first.png` }],
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  const args = imageInsert(connCalls);
+  assert.equal(args[5], "frames");
+  assert.deepEqual(JSON.parse(String(args[7])), [
+    { type: "first_frame", key: `assets/images/${TEST_USER.id}/first.png` },
+  ]);
+  assert.equal(args[10], "1080P");
+  assert.equal(args[11], 5);
+  await app.close();
+});
+
+test("Kling 4.5 不支持的分辨率/时长/参考模式/素材组合返回 400", async () => {
+  const { db } = makeDb();
+  const app = await buildApp(depsWithDb(db));
+  const base = { creationType: "video", model: KLING_MODEL, prompt: "测试" };
+  const frame = (type: string, name: string) => ({
+    type,
+    key: `assets/images/${TEST_USER.id}/${name}.png`,
+  });
+
+  const badDur1 = await app.inject(post({ ...base, duration: -1 }));
+  assert.equal(badDur1.statusCode, 400);
+  assert.match(badDur1.json().error, /3-45/);
+  const badDur2 = await app.inject(post({ ...base, duration: 2 }));
+  assert.equal(badDur2.statusCode, 400);
+  assert.match(badDur2.json().error, /3-45/);
+  const badDur3 = await app.inject(post({ ...base, duration: 46 }));
+  assert.equal(badDur3.statusCode, 400);
+
+  const badRes = await app.inject(post({ ...base, duration: 5, resolution: "720P" }));
+  assert.equal(badRes.statusCode, 400);
+  assert.match(badRes.json().error, /480P/);
+
+  const refMode = await app.inject(
+    post({
+      ...base,
+      duration: 5,
+      mode: "reference",
+      mediaIds: [frame("reference_image", "ref")],
+    })
+  );
+  assert.equal(refMode.statusCode, 400);
+  assert.match(refMode.json().error, /不支持全能参考/);
+
+  const onlyLast = await app.inject(
+    post({
+      ...base,
+      duration: 5,
+      mode: "frames",
+      mediaIds: [frame("last_frame", "last")],
+    })
+  );
+  assert.equal(onlyLast.statusCode, 400);
+  assert.match(onlyLast.json().error, /首帧/);
+
+  const twoFirst = await app.inject(
+    post({
+      ...base,
+      duration: 5,
+      mode: "frames",
+      mediaIds: [frame("first_frame", "f1"), frame("first_frame", "f2")],
+    })
+  );
+  assert.equal(twoFirst.statusCode, 400);
+  assert.match(twoFirst.json().error, /各最多 1 张/);
+
+  const noPrompt = await app.inject(
+    post({ ...base, prompt: "", duration: 5, mode: "text", mediaIds: [] })
+  );
+  assert.equal(noPrompt.statusCode, 400);
+  assert.match(noPrompt.json().error, /提示词/);
+
+  await app.close();
+});

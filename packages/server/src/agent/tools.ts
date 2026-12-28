@@ -349,14 +349,30 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
           const prompt = item.prompt.trim();
           if (!prompt) throw new Error("prompt 不能为空");
           if (prompt.length > 20000) throw new Error("prompt 不能超过 20000 字符");
+          const videoModel = deps.modelPrefs.videoModel;
+          const isKling = videoModel.startsWith("kling/");
+          const refKeys = item.referenceAssetKeys ?? [];
+          // Kling 4.5 无全能参考：参考图按首帧（第 1 张）/尾帧（第 2 张）映射
+          if (isKling && refKeys.length > 2) {
+            throw new Error(
+              `Kling 4.5 仅支持文生/首帧/首尾帧，参考图最多 2 张（当前 ${refKeys.length} 张），请精简后再创建`
+            );
+          }
           // 参考资产逐个过归属校验（同 generations 路由 mediaIds 处理），转 MediaRef
-          const media: MediaRef[] = (item.referenceAssetKeys ?? []).map((key) => {
+          const media: MediaRef[] = refKeys.map((key, i) => {
             if (!isOwnAssetKey(key, userId)) {
               throw new Error(`非法的素材 key：${key}`);
             }
-            return { type: "reference_image" as const, key };
+            return {
+              type: isKling
+                ? i === 0
+                  ? ("first_frame" as const)
+                  : ("last_frame" as const)
+                : ("reference_image" as const),
+              key,
+            };
           });
-          // 默认值链：item 指定 > 会话 prefs > 系统默认（16:9 / 720P）
+          // 默认值链：item 指定 > 会话 prefs > 系统默认（16:9 / 720P；Kling 1080P / 5 秒）
           const ratio = VIDEO_RATIOS.includes(item.ratio as (typeof VIDEO_RATIOS)[number])
             ? (item.ratio as GenerationParams["ratio"])
             : VIDEO_RATIOS.includes(
@@ -364,7 +380,7 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
                 )
               ? (deps.modelPrefs.videoRatio as GenerationParams["ratio"])
               : "16:9";
-          const resolution = VIDEO_RESOLUTIONS.includes(
+          const rawResolution = VIDEO_RESOLUTIONS.includes(
             item.resolution as (typeof VIDEO_RESOLUTIONS)[number]
           )
             ? (item.resolution as GenerationParams["resolution"])
@@ -372,25 +388,41 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
                   deps.modelPrefs.videoResolution as (typeof VIDEO_RESOLUTIONS)[number]
                 )
               ? (deps.modelPrefs.videoResolution as GenerationParams["resolution"])
-              : "720P"; // 自动时视频默认 720P
+              : undefined;
+          const resolution: GenerationParams["resolution"] = isKling
+            ? rawResolution === "480P" || rawResolution === "1080P"
+              ? rawResolution
+              : "1080P"
+            : (rawResolution ?? "720P"); // 自动时视频默认 720P（Kling 不支持 720P，默认 1080P）
           // 时长容错：Wan3.0 为 2-30 秒，HappyWan 为 2-45 秒；非法回落智能时长
+          // Kling 4.5 为 3-45 整数秒且无智能时长，非法/未指定回落 5 秒
           const d = item.duration;
-          const maxDuration = deps.modelPrefs.videoModel.startsWith("happywan") ? 45 : 30;
-          const duration =
-            d !== undefined &&
-            Number.isInteger(d) &&
-            ((d >= 2 && d <= maxDuration) || d === -1)
+          const maxDuration =
+            isKling || videoModel.startsWith("happywan") ? 45 : 30;
+          const duration = isKling
+            ? d !== undefined && Number.isInteger(d) && d >= 3 && d <= maxDuration
+              ? d
+              : 5
+            : d !== undefined &&
+                Number.isInteger(d) &&
+                ((d >= 2 && d <= maxDuration) || d === -1)
               ? d
               : -1;
           const params: GenerationParams = {
-            mode: media.length > 0 ? "reference" : "text",
+            mode: isKling
+              ? media.length > 0
+                ? "frames"
+                : "text"
+              : media.length > 0
+                ? "reference"
+                : "text",
             prompt,
             media,
-            model: deps.modelPrefs.videoModel,
+            model: videoModel,
             resolution,
             ratio,
             duration,
-            audio: item.audio ?? true,
+            audio: isKling ? true : (item.audio ?? true),
             promptExtend: false,
             watermark: false,
           };
@@ -420,11 +452,11 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
                 .array(z.string())
                 .max(10)
                 .optional()
-                .describe("参考图片的 OSS key 列表（须属当前用户）"),
+                .describe("参考图片的 OSS key 列表（须属当前用户；Kling 4.5 最多 2 张，按顺序作首帧/尾帧，不传为文生视频）"),
               ratio: z.string().optional().describe("比例：16:9/9:16/1:1/4:3/3:4/21:9/adaptive"),
-              resolution: z.string().optional().describe("清晰度：480P/720P/1080P"),
-              duration: z.number().optional().describe("时长秒数 2-30（HappyWan 为 2-45），或 -1 智能时长"),
-              audio: z.boolean().optional().describe("是否含音轨，默认 true"),
+              resolution: z.string().optional().describe("清晰度：480P/720P/1080P（Kling 4.5 仅 480P/1080P）"),
+              duration: z.number().optional().describe("时长秒数 2-30（HappyWan 为 2-45），或 -1 智能时长；Kling 4.5 仅 3-45 整数秒"),
+              audio: z.boolean().optional().describe("是否含音轨，默认 true（Kling 4.5 固定有声）"),
             })
           )
           .min(1)
@@ -554,11 +586,11 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
               referenceAssetKeys: z
                 .array(z.string())
                 .max(10)
-                .describe("参考图片的 OSS key 列表（须属当前用户）"),
+                .describe("参考图片的 OSS key 列表（须属当前用户；Kling 4.5 最多 2 张作首帧/尾帧，纯文生镜头传空数组）"),
               ratio: z.string().optional().describe("比例：16:9/9:16/1:1/4:3/3:4/21:9/adaptive"),
-              resolution: z.string().optional().describe("清晰度：480P/720P/1080P"),
-              duration: z.number().optional().describe("时长秒数 2-30（HappyWan 为 2-45），或 -1 智能时长"),
-              audio: z.boolean().optional().describe("是否含音轨，默认 true"),
+              resolution: z.string().optional().describe("清晰度：480P/720P/1080P（Kling 4.5 仅 480P/1080P）"),
+              duration: z.number().optional().describe("时长秒数 2-30（HappyWan 为 2-45），或 -1 智能时长；Kling 4.5 仅 3-45 整数秒"),
+              audio: z.boolean().optional().describe("是否含音轨，默认 true（Kling 4.5 固定有声）"),
             })
           )
           .min(1)

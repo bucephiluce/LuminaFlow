@@ -12,6 +12,7 @@ export * from "./logger";
 export * from "./providers/types";
 export * from "./providers/wan30";
 export * from "./providers/happywan";
+export * from "./providers/kling";
 export * from "./providers/gptImage2";
 export * from "./providers/nanoBanana3";
 export * from "./providers/mock";

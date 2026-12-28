@@ -486,3 +486,98 @@ test("create_video_tasks 默认值链：prefs 命中 > 系统默认；自动时�
   assert.equal(args[9], "16:9");
   assert.equal(args[10], "720P");
 });
+
+
+test("create_video_tasks：Kling 4.5 映射首帧/尾帧并收敛清晰度、时长与固定有声", async () => {
+  const { db, connCalls } = makeFakeDb();
+  const tools = buildAgentTools(
+    makeDeps({
+      db,
+      modelPrefs: { imageModel: "gpt-image-2-vip", videoModel: "kling/kling-v4.5-preview-video-generation" },
+    })
+  );
+  const out = JSON.parse(
+    (await findTool(tools, "create_video_tasks").invoke({
+      items: [
+        {
+          prompt: "首帧镜头",
+          referenceAssetKeys: ["assets/images/7/a.png"],
+          resolution: "720P",
+          duration: -1,
+          audio: false,
+        },
+        {
+          prompt: "首尾帧镜头",
+          referenceAssetKeys: ["assets/images/7/a.png", "assets/images/7/b.png"],
+          resolution: "480P",
+          duration: 45,
+          ratio: "21:9",
+        },
+        { prompt: "纯文生镜头", resolution: "1080P", duration: 10 },
+      ],
+    })) as string
+  );
+  assert.equal(out.recordIds.length, 3);
+  const inserts = connCalls.filter((c) => c.sql.includes("INSERT INTO generation_records"));
+  assert.equal(inserts.length, 3);
+
+  const a1 = inserts[0].args as unknown[];
+  assert.equal(a1[4], "kling");
+  assert.equal(a1[5], "frames");
+  assert.deepEqual(JSON.parse(a1[7] as string), [
+    { type: "first_frame", key: "assets/images/7/a.png" },
+  ]);
+  assert.equal(a1[10], "1080P"); // 720P 非法 → Kling 默认 1080P
+  assert.equal(a1[11], 5); // -1 非法 → Kling 默认 5 秒
+  assert.equal(a1[12], 1); // 固定有声
+
+  const a2 = inserts[1].args as unknown[];
+  assert.deepEqual(JSON.parse(a2[7] as string), [
+    { type: "first_frame", key: "assets/images/7/a.png" },
+    { type: "last_frame", key: "assets/images/7/b.png" },
+  ]);
+  assert.equal(a2[9], "21:9");
+  assert.equal(a2[10], "480P");
+  assert.equal(a2[11], 45);
+
+  const a3 = inserts[2].args as unknown[];
+  assert.equal(a3[5], "text");
+  assert.equal(a3[7], "[]");
+  assert.equal(a3[10], "1080P");
+  assert.equal(a3[11], 10);
+});
+
+test("create_video_tasks：Kling 4.5 参考图超过 2 张报错不落任务，prefs 480P 可被采纳", async () => {
+  const { db, poolCalls, connCalls } = makeFakeDb();
+  const tools = buildAgentTools(
+    makeDeps({
+      db,
+      modelPrefs: {
+        imageModel: "gpt-image-2-vip",
+        videoModel: "kling/kling-v4.5-preview-video-generation",
+        videoResolution: "480P",
+      },
+    })
+  );
+  const tooMany = JSON.parse(
+    (await findTool(tools, "create_video_tasks").invoke({
+      items: [
+        {
+          prompt: "三图参考",
+          referenceAssetKeys: ["assets/images/7/a.png", "assets/images/7/b.png", "assets/images/7/c.png"],
+        },
+      ],
+    })) as string
+  );
+  assert.match(tooMany.error, /最多 2 张/);
+  assert.equal(connCalls.filter((c) => c.sql.includes("INSERT INTO generation_records")).length, 0);
+  assert.equal(lastToolCallRecord(poolCalls)[5], "failed");
+
+  await findTool(tools, "create_video_tasks").invoke({
+    items: [{ prompt: "用偏好清晰度" }],
+  });
+  const args = connCalls.find((c) => c.sql.includes("INSERT INTO generation_records"))!
+    .args as unknown[];
+  assert.equal(args[10], "480P");
+  assert.equal(args[11], 5);
+});

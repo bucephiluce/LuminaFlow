@@ -1274,3 +1274,62 @@ test("SSE stream：Redis 订阅失败 → error 事件并结束（前端降级�
   assert.equal(sub.disconnected, true);
   await app.close();
 });
+
+
+test("创建会话：接受 Kling 4.5 视频模型偏好", async () => {
+  const { db } = makeDb(defaultOnQuery());
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions", {
+      modelPrefs: { videoModel: "kling/kling-v4.5-preview-video-generation", videoResolution: "480P" },
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  await app.close();
+});
+
+test("regenerate-video：Kling 任务按 kling 分流并校验 3-45 秒整数时长", async () => {
+  const { db, connCalls } = makeDb(
+    regenVideoOnQuery(
+      videoTaskRow({
+        provider: "kling",
+        model: "kling/kling-v4.5-preview-video-generation",
+        mode: "text",
+        media: "[]",
+        resolution: "480P",
+        ratio: "21:9",
+        duration: 40,
+      })
+    )
+  );
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/regenerate-video", { recordId: 88, prompt: "改成分镜长镜头" })
+  );
+  assert.equal(res.statusCode, 201);
+  const insert = connCalls.find((c) => c.sql.includes("INSERT INTO generation_records"))!;
+  const a = insert.args as unknown[];
+  assert.equal(a[4], "kling");
+  assert.equal(a[5], "text");
+  assert.equal(a[8], "kling/kling-v4.5-preview-video-generation");
+  assert.equal(a[9], "21:9");
+  assert.equal(a[10], "480P");
+  assert.equal(a[11], 40);
+  await app.close();
+
+  const { db: db2 } = makeDb(
+    regenVideoOnQuery(
+      videoTaskRow({
+        model: "kling/kling-v4.5-preview-video-generation",
+        duration: -1,
+      })
+    )
+  );
+  const app2 = await buildApp(makeDeps({ db: db2 }));
+  const bad = await app2.inject(
+    authedPost("/api/agent/sessions/11/regenerate-video", { recordId: 88, prompt: "x" })
+  );
+  assert.equal(bad.statusCode, 400);
+  assert.match(bad.json().error, /时长参数非法/);
+  await app2.close();
+});

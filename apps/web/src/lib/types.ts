@@ -71,6 +71,7 @@ export interface GenerationParams {
     | "wan3.0-video-prime"
     | "happywan"
     | "happywan-prime"
+    | "kling/kling-v4.5-preview-video-generation"
     | "gemini-nano-banana-3"
     | "gpt-image-2.6-web"
     | "gpt-image-2.6-flare-vip"
@@ -80,8 +81,8 @@ export interface GenerationParams {
     | "gpt-image-2.5-web"
     | "gpt-image-2-vip"; // 视频标准版/高速版；gpt-image-* 为图片生成（LaoZhang，接口一致仅模型名不同）
   resolution: "480P" | "720P" | "1080P";
-  ratio: "adaptive" | "16:9" | "21:9" | "9:16" | "1:1" | "4:3" | "3:4"; // Wan3.0 的 21:9 由 provider 变通，HappyWan 原生支持
-  duration: number; // Wan3.0 2-30 秒，HappyWan 2-45 秒，-1 为智能时长
+  ratio: "adaptive" | "16:9" | "21:9" | "9:16" | "1:1" | "4:3" | "3:4"; // Wan3.0 的 21:9 由 provider 变通，HappyWan/Kling 原生支持
+  duration: number; // Wan3.0 2-30 秒、HappyWan 2-45 秒（-1 智能时长），Kling 4.5 为 3-45 秒整数
   audio: boolean; // 是否含音轨
   promptExtend: boolean; // 智能改写
   watermark: boolean;

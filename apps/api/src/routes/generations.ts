@@ -43,7 +43,13 @@ import type { AppDeps } from "../deps";
 const RESOLUTIONS = ["480P", "720P", "1080P"] as const;
 const RATIOS = ["adaptive", "16:9", "21:9", "9:16", "1:1", "4:3", "3:4"] as const;
 const HAPPY_WAN_MODELS = ["happywan", "happywan-prime"] as const;
-const MODELS = ["happywan-prime", "happywan", "wan3.0-video-prime", "wan3.0-video"] as const;
+const MODELS = [
+  "happywan-prime",
+  "happywan",
+  "wan3.0-video-prime",
+  "wan3.0-video",
+  "kling/kling-v4.5-preview-video-generation",
+] as const;
 const MODES: GenMode[] = ["text", "frames", "reference"];
 // 图片生成（LaoZhang gpt-image 系列）白名单，首个为默认模型
 const IMAGE_MODELS = [
@@ -211,10 +217,11 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
         const isHappyWan = HAPPY_WAN_MODELS.includes(
           model as (typeof HAPPY_WAN_MODELS)[number]
         );
+        const isKling = model.startsWith("kling/");
         const isNanoBanana = model === "gemini-nano-banana-3";
 
         // 生成模式（非法值按全能模式处理，其零素材提交等价于文生视频；图片类型恒为 reference）
-        const mode: GenMode =
+        let mode: GenMode =
           creationType === "image"
             ? "reference"
             : MODES.includes(body.mode as GenMode)
@@ -283,8 +290,24 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
               .code(400)
               .send({ error: "首尾帧模式必须上传首帧图片" });
           }
+          if (
+            types.filter((t) => t === "first_frame").length > 1 ||
+            types.filter((t) => t === "last_frame").length > 1
+          ) {
+            return reply.code(400).send({ error: "首帧与尾帧各最多 1 张" });
+          }
         }
         if (creationType === "video" && mode === "reference") {
+          // Kling 4.5 无全能参考：零素材归一为文生视频，带参考素材直接拒绝
+          if (isKling) {
+            if (media.length === 0) {
+              mode = "text";
+            } else {
+              return reply.code(400).send({
+                error: "Kling 4.5 不支持全能参考模式，请使用文生视频或首尾帧模式（首帧/尾帧）",
+              });
+            }
+          }
           if (types.some((t) => !REF_TYPES.includes(t))) {
             return reply.code(400).send({
               error: "全能参考模式只能使用参考图/参考视频/参考音频/文档/网页链接",
@@ -313,9 +336,12 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           }
         }
         if (!prompt && media.length === 0) {
-          return reply
-            .code(400)
-            .send({ error: "prompt 与素材至少填写一项" });
+          return reply.code(400).send({
+            error:
+              mode === "text"
+                ? "文生视频模式必须填写提示词"
+                : "prompt 与素材至少填写一项",
+          });
         }
 
         // 图片尺寸/质量按模型解析；Nano Banana 3 使用 1K-8K 档位
@@ -453,19 +479,48 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
             });
           }
         }
-        const resolution = RESOLUTIONS.includes(
+        let resolution: GenerationParams["resolution"] = RESOLUTIONS.includes(
           body.resolution as (typeof RESOLUTIONS)[number]
         )
           ? (body.resolution as GenerationParams["resolution"])
           : "720P";
+        if (creationType === "video" && isKling) {
+          if (
+            body.resolution === undefined ||
+            body.resolution === null ||
+            body.resolution === ""
+          ) {
+            resolution = "1080P";
+          } else if (body.resolution !== "480P" && body.resolution !== "1080P") {
+            return reply.code(400).send({
+              error: "Kling 4.5 分辨率仅支持 480P（样片）/ 1080P（正片）",
+            });
+          }
+        }
         const ratio = RATIOS.includes(body.ratio as (typeof RATIOS)[number])
           ? (body.ratio as GenerationParams["ratio"])
           : "16:9";
 
         // 时长仅视频有效；图片任务占位 -1（列 NOT NULL，无语义）
-        const duration = creationType === "image" ? -1 : Number(body.duration);
-        const maxDuration = isHappyWan ? 45 : 30;
-        if (
+        // Kling 4.5 仅支持 3-45 整数秒（无 -1 智能时长），未指定时默认 5 秒
+        const duration =
+          creationType === "image"
+            ? -1
+            : isKling && body.duration === undefined
+              ? 5
+              : Number(body.duration);
+        const maxDuration = isHappyWan || isKling ? 45 : 30;
+        if (creationType === "video" && isKling) {
+          if (
+            !Number.isInteger(duration) ||
+            duration < 3 ||
+            duration > maxDuration
+          ) {
+            return reply.code(400).send({
+              error: "Kling 4.5 duration 必须是 3-45 的整数（不支持智能时长）",
+            });
+          }
+        } else if (
           creationType === "video" &&
           (!Number.isInteger(duration) ||
             duration === 0 ||
@@ -503,13 +558,18 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           audio:
             creationType === "image"
               ? false
-              : body.audio === undefined
+              : isKling
                 ? true
-                : Boolean(body.audio),
+                : body.audio === undefined
+                  ? true
+                  : Boolean(body.audio),
           promptExtend:
-            creationType === "video" && !isHappyWan && Boolean(body.promptExtend),
+            creationType === "video" &&
+            !isHappyWan &&
+            !isKling &&
+            Boolean(body.promptExtend),
           watermark: creationType === "video" && Boolean(body.watermark),
-          seed: isHappyWan ? undefined : seed,
+          seed: isHappyWan || isKling ? undefined : seed,
           ...(creationType === "image"
             ? {
                 imageSize,

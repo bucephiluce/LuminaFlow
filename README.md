@@ -17,7 +17,7 @@
 | 业务／交付问题 | 项目中的实现 | 对应能力 |
 | --- | --- | --- |
 | 创作需求需要多轮澄清，关键步骤不能直接由模型擅自执行 | **8 态 Agent 状态机 + 10 个工具 + 结构化人工确认**；状态推进由 Worker 确定性处理，不信任 LLM 文本 | 需求分析、业务流程设计、人机协同 |
-| 图片与视频模型协议不同，后续还要扩展供应商 | **Provider 抽象 + 注册表**，接入 Wan3.0、HappyWan、GPT Image 系列与 Nano Banana 3，并提供 Mock Provider | 技术选型、系统集成、扩展设计 |
+| 图片与视频模型协议不同，后续还要扩展供应商 | **Provider 抽象 + 注册表**，接入 Wan3.0、HappyWan、Kling 4.5 Preview、GPT Image 系列与 Nano Banana 3，并提供 Mock Provider | 技术选型、系统集成、扩展设计 |
 | 生成任务耗时长，可能遇到超时、崩溃、重复投递和重复计费 | **MySQL 事务发件箱 + BullMQ + 条件更新 + 确定性 Job ID + 启动恢复**；未知提交状态转人工重试，不盲目重复计费 | 稳定性设计、成本意识、异常处理 |
 | 素材和生成产物涉及用户数据与访问权限 | OSS 按用户隔离目录、资产归属校验、签名 URL、浏览器直传；关键操作留痕 | 数据边界、安全设计、问题追踪 |
 | 开发、验收和部署需要可重复 | pnpm monorepo、统一环境变量、版本化数据库迁移、健康检查、三进程启动与 Mock 验收 | 部署交付、环境治理、可维护性 |
@@ -85,11 +85,12 @@ pnpm monorepo（pnpm@11.21.0 固定，Node >= 24，TypeScript strict），三个
 - 登录认证：用户名/密码登录（httpOnly 会话 cookie，7 天，生产环境 secure），未登录访问一律跳转 /login（API 返回 401）；**登录防爆破限流**（IP+username 连续失败 5 次锁 15 分钟，Redis 计数、跨实例共享；Redis 不可用时登录接口 fail-closed 返回 503）；**注册接口默认关闭**（`OPEN_REGISTER`）
 - 左侧固定窄导航（✨ 生成 / 🗂 资产）+ 生成页内**二级对话栏**（w-56，可收起）：「开启创作」+「新对话」按钮 + 最近对话列表（封面小图 + 标题，点击切换，悬停删除，底部退出登录）
 - 对话体系：生成记录按对话分组；默认进入「默认创作」；对话仍叫「新对话」时自动用首条 prompt 前 6 字命名，封面自动取最新成功记录
-- 创作类型（工具栏切换）：**视频生成**（默认 HappyWan-Prime 优速版 happywan-prime / 16:9，可选 HappyWan 标准版 happywan、Wan3.0-Video-Prime 高速版与 Wan3.0-Video 标准版；HappyWan 与 Wan3.0 共用百炼 key）/ **图片生成**（默认 GPT Image 2.6 Web，$0.03/次；可选 Nano Banana 3、2.6 Flare/Sunburst VIP、2.5 三线路、上一代 GPT Image 2 VIP）
-- 视频生成两种模式（工具栏切换，对应 Wan3.0 / HappyWan 多模态输入的互斥规则）：
-  - **全能模式**：Wan3.0 参考图 ≤10、参考视频 ≤5、参考音频 ≤5、文档 `file` ≤1、网页链接 `link` ≤1（file 与 link 互斥）；HappyWan 参考图 ≤50、参考视频 ≤10、参考音频 ≤10，不支持文档/网页链接。prompt 中可用「图1」「视频1」「音频1」按同类素材顺序引用（@ 按钮或输入 @ 触发，输入框内内嵌缩略图渲染）；**零素材只填 prompt 也可提交（即文生视频）**
-  - **首尾帧**：首帧图必传 + 尾帧图可选
-  - **参数差异**：Wan3.0 时长 2-30 秒，21:9 走 `adaptive` + prompt 声明，支持智能改写与 seed；HappyWan 时长 2-45 秒、原生 21:9，提交固定 `reference_task_type=auto`，不传智能改写与 seed。两者均支持 480P/720P/1080P、声音、水印与 -1 智能时长
+- 创作类型（工具栏切换）：**视频生成**（默认 HappyWan-Prime 优速版 happywan-prime / 16:9，可选 HappyWan 标准版 happywan、Wan3.0-Video-Prime 高速版与 Wan3.0-Video 标准版、Kling 4.5 Preview `kling/kling-v4.5-preview-video-generation`；三者均共用百炼 key）/ **图片生成**（默认 GPT Image 2.6 Web，$0.03/次；可选 Nano Banana 3、2.6 Flare/Sunburst VIP、2.5 三线路、上一代 GPT Image 2 VIP）
+- 视频生成模式（工具栏切换；Wan3.0 / HappyWan 为全能模式+首尾帧，Kling 4.5 为文生视频+首尾帧）：
+  - **全能模式**（仅 Wan3.0 / HappyWan）：Wan3.0 参考图 ≤10、参考视频 ≤5、参考音频 ≤5、文档 `file` ≤1、网页链接 `link` ≤1（file 与 link 互斥）；HappyWan 参考图 ≤50、参考视频 ≤10、参考音频 ≤10，不支持文档/网页链接。prompt 中可用「图1」「视频1」「音频1」按同类素材顺序引用（@ 按钮或输入 @ 触发，输入框内内嵌缩略图渲染）；**零素材只填 prompt 也可提交（即文生视频）**
+  - **文生视频**（Kling 4.5 单列模式；切到 Kling 时自动从全能模式切到文生视频并保留原素材草稿）：纯提示词生成，必须填 prompt
+  - **首尾帧**：首帧图必传 + 尾帧图可选（Kling 4.5 仅传首帧即首帧生视频，首帧+尾帧为双帧生视频）
+  - **参数差异**：Wan3.0 时长 2-30 秒，21:9 走 `adaptive` + prompt 声明，支持智能改写与 seed；HappyWan 时长 2-45 秒、原生 21:9，提交固定 `reference_task_type=auto`，不传智能改写与 seed；两者均支持 480P/720P/1080P、声音、水印与 -1 智能时长。**Kling 4.5** 时长 3-45 秒整数（**不支持 -1 智能时长**）、原生支持 21:9/16:9/9:16/1:1/4:3/3:4，分辨率仅 **480P（样片）/ 1080P（正片）**（默认 1080P，不支持 720P），**固定有声**（无声音开关），不支持智能改写与 seed，支持水印
 - 图片生成：默认模型 gpt-image-2.6-web；format 弹层尺寸区为 **1K/2K/4K 三排 × 10 比例共 30 档分辨率直选**（另有「自动 auto」，默认 1536×1024），**选中值直接作为 API 的 size 参数提交**、数量 1-4；两个 2.5 VIP 支持 low/medium/high/xhigh/max 五档质量（默认 high），其他图片线路为 low/medium/high；2.6 新增 **complexity（low/medium/high，默认 high）**、输出格式与 GIF 帧数/每帧时长：2.6 Web 支持 PNG/JPEG/WebP/GIF/SVG，2.6 VIP 支持 PNG/GIF（不支持 xhigh/max/SVG）；VIP 与 2.5 Web 的 PNG 可选透明背景（2.5 三线路均已实测）；**参考图 ≤5 张（有参考图走图生图 /images/edits，无则文生图 /images/generations）**，prompt 中可用「图1」~「图5」按参考图顺序引用（@ 按钮或键入 @ 触发，**multipart 中 image 文件顺序与编号一致：图1=第 1 张参考图**）；2.6 Web 文生图支持 GIF/SVG，图生图编辑支持 GIF（SVG 编辑上游明确拒绝），VIP GIF 尺寸限 816×816、1024×768、768×1024
 - **Nano Banana 3**：模型 `gemini-nano-banana-3`，使用 LaoZhang `default` 分组与 Gemini 原生 `generateContent`；支持 1K/2K/4K/8K、14 种比例、最多 14 张参考图、minimal/medium/high 思考级别、透明/不透明背景、3-6 层位图拆解与分层 SVG。SVG 保存可编辑 SVG + PNG 预览；位图分层保存重绘背景 + 全部透明 PNG 图层，卡片与详情支持多产物查看和逐张下载。默认 JPEG，**不提供 GIF 选项**（实测 GIF 请求 HTTP 200 但无图片）
 - 素材体系（自有阿里云 OSS，按用户隔离目录）：上传为**浏览器直连 OSS**（POST Policy 直传，文件流量不过服务器）：前端取 `/api/uploads/policy` 凭证后经签名 multipart POST 直传 bucket，完成后 `/api/uploads/complete` 登记；芯片带上传进度、可删除取消、并发上限 3（key 规则 `assets/<images|videos|audios|docs>/<userId>/<原名>-<yyyymmdd>-<随机8位>.<ext>`，前端按 policy 的 maxMB 预检大小）；预览签名 URL 1 小时、提交生成时现签 6 小时（签名结果带缓存 + 300s 窗口对齐，轮询期间与跨实例 URL 稳定）；可从资产库复用素材不重复上传；任务记录的 media 只存 OSS key；生成产物上传 `assets/generated/<videos|images>/<userId>/`，DB 只存 key、响应层现签 6 小时签名 URL
@@ -110,6 +111,14 @@ pnpm monorepo（pnpm@11.21.0 固定，Node >= 24，TypeScript strict），三个
 - **透明背景提示词**：选择透明 PNG 后，不要在提示词中写「棋盘格 / checkerboard」或白色、黑色、纯色背景；要确保不透明可选择「不透明」。
 - **耗时与文件大小**：普通 1K 约 7-13 秒，分层约 35-60 秒，分层 SVG 约 20-80 秒；8K 响应可能达 60-75MB，客户端与代理需保留 300 秒超时和足够带宽。
 - **内容标识**：Google 官方渠道输出带 SynthID 水印和 C2PA 内容凭证。
+
+### Kling 4.5 Preview 使用注意
+
+- **价格与计费**：480P 样片 0.4 元/秒、1080P 正片 1.5 元/秒，按成功生成的视频时长计费（仅生成阶段计费，参数校验失败/审核失败不产出视频不计费）；480P 样片与 1080P 正片分别计费。当前接入单次生成 480P/1080P，未接入「样片转正片」接口。固定生成有声视频。
+- **分辨率参数映射**：4.5 分辨率走 `parameters.resolution`（`"480p"`/`"1080p"` 小写，provider 由 `480P`/`1080P` 转换），不能传 `mode: "std"`（上游明确报错改用 `resolution`），也不支持 `4k`/`720p`；provider 不传 `mode` 字段。
+- **参数异步校验**：非法参数（如 duration 超界、非法 aspect_ratio）在 `submit` 时也返回 HTTP 200 + `task_id`（PENDING），约 0.5s 后由 `poll` 返回 `FAILED` + `InvalidParameter`；本地任务判 `failed` 并把上游 message 展示在卡片上。
+- **素材与图像限制**：`input.media.type` 仅支持 `first_frame` / `last_frame`（各最多 1 张），不支持 `refer` / `middle_frame` / `reference_image` / 主体 / 视频输入，也不传 `shot_type` / `multi_prompt` / `negative_prompt`。帧图要求 JPG/JPEG/PNG、宽和高 ≥300px、宽高比 2:5~5:2、≤30MB（未做前端预检，不符合时由上游报错展示）。输入内容需过可灵风控——实测人像生成图触发了 `Failure to pass the risk control system` 判 failed，纯风景图正常通过。
+- **限流与耗时**：上游 RPS 5、并发 10（同一百炼 API Key 下可灵图像和视频模型共享最多 10 个并发额度，走统一的 `VIDEO_PROVIDER_MAX_INFLIGHT` 信号量兜底）；实测 3 秒 480P 文生/首帧端到端约 2 分钟完成。
 
 ## 技术栈
 
@@ -135,7 +144,7 @@ cp .env.example .env   # .env.example 入库（占位符 + 中文说明）；.en
 | `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_USER` / `MYSQL_PASSWORD` / `MYSQL_DATABASE` | MySQL 连接信息 | 必填（port 默认 3306） |
 | `REDIS_HOST` / `REDIS_PORT` / `REDIS_USERNAME` / `REDIS_PASSWORD` / `REDIS_TLS` / `REDIS_KEY_PREFIX` | Redis 连接与键前缀 | host/password 必填；port 6379；前缀 `luminaflow` |
 | `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET` / `OSS_REGION` / `OSS_BUCKET` | 自有 OSS 凭据与 Bucket | 必填 |
-| `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` | 阿里云百炼 Wan3.0 / HappyWan（共用同一 key） | 必填（mock 模式除外） |
+| `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` | 阿里云百炼 Wan3.0 / HappyWan / Kling（共用同一 key） | 必填（mock 模式除外） |
 | `LAOZHANG_API_KEY` / `LAOZHANG_BASE_URL` | LaoZhang gpt-image 系列 / Nano Banana 3（令牌使用 `default` 分组） | 必填（mock 模式除外） |
 | `ENABLE_MOCK_PROVIDER` | true 时 provider 替换为 mock（不发起真实计费请求，验收/测试用），两个模型 key 可缺省 | `false` |
 | `SESSION_SECRET` | 会话 HMAC 签名密钥（64 位随机 hex） | 必填 |
@@ -258,9 +267,9 @@ workflow_definitions 1 ──── n workflow_runs 1 ──── n workflow_st
 | mode | VARCHAR(16) NOT NULL | 生成模式（reference/frames/text） |
 | prompt | MEDIUMTEXT NULL | 提示词 |
 | media | JSON NULL | 素材数组（存 OSS key / link url，不存临时 URL） |
-| model | VARCHAR(64) NOT NULL | 模型（wan3.0-video / -prime、happywan / -prime、gpt-image 系列、gemini-nano-banana-3） |
+| model | VARCHAR(64) NOT NULL | 模型（wan3.0-video / -prime、happywan / -prime、kling/kling-v4.5-preview-video-generation、gpt-image 系列、gemini-nano-banana-3） |
 | ratio / resolution | VARCHAR(16) / VARCHAR(8) | 宽高比 / 分辨率（**图片任务复用这两列存 imageSize / imageQuality**，免表结构变更） |
-| duration | INT NOT NULL | 时长（Wan3.0 2-30，HappyWan 2-45，-1 智能） |
+| duration | INT NOT NULL | 时长（Wan3.0 2-30、HappyWan 2-45 且 -1 智能；Kling 4.5 为 3-45 整数） |
 | audio / prompt_extend / watermark | TINYINT(1) | 声音 / 智能改写 / 水印 |
 | seed | INT NULL | 随机种子 |
 | image_output_format / image_complexity | VARCHAR(16) NULL | 图片输出格式（png/jpeg/webp/gif/svg）/ 2.6 规划力度（0004 新增） |
@@ -423,7 +432,7 @@ scripts/
 
 ## 测试与验收
 
-- 单测 **247 个**（packages/server 90 / apps/api 78 / apps/worker 79，共 25 个测试文件）：`pnpm test`，node:test + tsx，**不依赖真实 DB/Redis/OSS/模型/LLM**（fake 依赖注入）。
+- 单测 **259 个**（packages/server 97 / apps/api 83 / apps/worker 79，共 26 个测试文件）：`pnpm test`，node:test + tsx，**不依赖真实 DB/Redis/OSS/模型/LLM**（fake 依赖注入）。
 - `pnpm build` + `pnpm lint` + `pnpm typecheck` 必须零错误。
 - 集成验证用 Mock Provider：`.env` 设 `ENABLE_MOCK_PROVIDER=true`，provider 替换为 mock，不发起真实计费请求。
 - 旧 `scripts/test-prompt-text.mjs` 保留可用（prompt 提取纯函数单测）。
@@ -437,10 +446,10 @@ scripts/
 
 ## 已知限制
 
-- **真实供应商验证范围**：HappyWan 标准版已实测 480P/2 秒成功，Prime 已经用户真实生成验证；Nano Banana 3 已实测分层 SVG（SVG+PNG）、3 层位图（JPEG 背景+2 张透明 PNG）及 GIF 空响应。Wan3.0 / LaoZhang GPT Image 上线前仍需按实际线路小流量验证
+- **真实供应商验证范围**：HappyWan 标准版已实测 480P/2 秒成功，Prime 已经用户真实生成验证；Kling 4.5 Preview 已实测 480P/3 秒文生视频与首帧生视频成功（API → outbox → BullMQ → submit/poll → 转存 OSS → 签名 GET 播放），并验证风控失败原因透传及参数 400 拦截；Nano Banana 3 已实测分层 SVG（SVG+PNG）、3 层位图（JPEG 背景+2 张透明 PNG）及 GIF 空响应。Wan3.0 / LaoZhang GPT Image 上线前仍需按实际线路小流量验证
 - **行为变更**：同步图片请求被 worker 重启/崩溃中断后，任务转 `submit_unknown` 等人工重试（旧版是自动重新入队重提、会重新计费）；submit_unknown 不自动处理
 - running 视频任务兜底：超 30 分钟未完成或连续 20 次轮询失败自动置 failed（释放并发槽）
-- Wan3.0 的 21:9 为变通实现：UI/DB 记 21:9，submit 时转 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（见 `packages/server/src/providers/wan30.ts`）；HappyWan 原生支持 21:9，直接透传
+- Wan3.0 的 21:9 为变通实现：UI/DB 记 21:9，submit 时转 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（见 `packages/server/src/providers/wan30.ts`）；HappyWan 与 Kling 4.5 原生支持 21:9，直接透传
 - 会话 cookie 为自签 HMAC（无服务端会话表），签发后到期前无法单独吊销；改 SESSION_SECRET 可全部失效
 - 注册接口 `POST /api/auth/register` 默认关闭（`OPEN_REGISTER`，预留未暴露 UI）
 - **登录限流 fail-closed**：Redis 不可用时登录接口返回 503（宁可短暂不可用，也不放开防爆破）

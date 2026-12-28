@@ -56,6 +56,7 @@ const VIDEO_MODELS = [
   "wan3.0-video-prime",
   "happywan",
   "happywan-prime",
+  "kling/kling-v4.5-preview-video-generation",
 ];
 const IMAGE_MODELS = [
   "gpt-image-2-vip",
@@ -550,15 +551,17 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
         // 参数沿用原任务（模型/参考图/seed 等），只换提示词；
         // 时长/比例/清晰度按 generations 路由口径兜底校验（数据来自本库，正常必合法）
         const p = origin.params;
+        const isKling = p.model.startsWith("kling/");
         const duration = p.duration;
-        const maxDuration = p.model.startsWith("happywan") ? 45 : 30;
-        if (
-          !Number.isInteger(duration) ||
-          duration === 0 ||
-          duration < -1 ||
-          duration > maxDuration ||
-          duration === 1
-        ) {
+        const maxDuration = isKling || p.model.startsWith("happywan") ? 45 : 30;
+        const durationValid = isKling
+          ? Number.isInteger(duration) && duration >= 3 && duration <= 45
+          : Number.isInteger(duration) &&
+            duration !== 0 &&
+            duration >= -1 &&
+            duration <= maxDuration &&
+            duration !== 1;
+        if (!durationValid) {
           return reply
             .code(400)
             .send({ error: "原任务的时长参数非法，无法沿用再生" });
@@ -569,8 +572,15 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           ...p,
           prompt,
           media: p.media.map((m) => ({ ...m })),
-          ratio: RATIOS.includes(p.ratio) ? p.ratio : "adaptive",
-          resolution: RESOLUTIONS.includes(p.resolution) ? p.resolution : "720P",
+          ratio: RATIOS.includes(p.ratio) ? p.ratio : isKling ? "16:9" : "adaptive",
+          resolution: isKling
+            ? p.resolution === "480P" || p.resolution === "1080P"
+              ? p.resolution
+              : "1080P"
+            : RESOLUTIONS.includes(p.resolution)
+              ? p.resolution
+              : "720P",
+          audio: isKling ? true : p.audio,
         };
         const recordIds = await dispatchGenerationTx(db, {
           userId: user.id,

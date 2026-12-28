@@ -134,6 +134,12 @@ const MODES: { value: GenMode; label: string }[] = [
   { value: "reference", label: "全能模式" },
   { value: "frames", label: "首尾帧" },
 ];
+// Kling 4.5 不支持全能参考：单列文生视频（frames 仅传首帧即首帧生视频）
+const KLING_MODES: { value: GenMode; label: string }[] = [
+  { value: "text", label: "文生视频" },
+  { value: "frames", label: "首尾帧" },
+];
+const KLING_RESOLUTIONS = ["480P", "1080P"] as const;
 
 /** 素材编号前缀（与 API 引用规则一致；实现已抽至 @/lib/promptPills，Agent composer 共用） */
 const ACCEPT: Record<UploadKind, string> = {
@@ -726,20 +732,22 @@ function ChipThumb({ chip }: { chip: Chip }) {
 
 let chipSeq = 0;
 
-/** 自绘时长滑块（Wan3.0 最长 30s，HappyWan 最长 45s） */
+/** 自绘时长滑块（Wan3.0 2-30s，HappyWan 2-45s，Kling 4.5 3-45s） */
 function DurationSlider({
   value,
+  min = 2,
   max,
   disabled,
   onChange,
 }: {
   value: number;
+  min?: number;
   max: number;
   disabled: boolean;
   onChange: (v: number) => void;
 }) {
   const trackRef = useRef<HTMLDivElement>(null);
-  const MIN = 2;
+  const MIN = min;
   const MAX = max;
 
   const setFromClientX = (clientX: number) => {
@@ -867,7 +875,9 @@ export default function Home() {
   const isImage = creationType === "image";
   const imageRefLimit = isNanoBanana(model) ? 14 : 5;
   const isHappyWan = model.startsWith("happywan");
-  const videoDurationMax = isHappyWan ? 45 : 30;
+  const isKling = model.startsWith("kling/");
+  const videoDurationMax = isHappyWan || isKling ? 45 : 30;
+  const videoDurationMin = isKling ? 3 : 2;
   const videoMediaLimits = isHappyWan
     ? { image: 50, video: 10, audio: 10 }
     : { image: 10, video: 5, audio: 5 };
@@ -972,6 +982,21 @@ export default function Home() {
     imageLayerCount,
     hasImageRefs,
   ]);
+
+  // 视频参数按模型能力收敛：Kling 4.5 仅 480P/1080P、3-45 整数秒、文生/首尾帧，不支持智能时长与全能参考
+  useEffect(() => {
+    if (isImage) return;
+    if (isKling) {
+      if (resolution !== "480P" && resolution !== "1080P") setResolution("1080P");
+      if (smartDuration) setSmartDuration(false);
+      if (!Number.isInteger(duration) || duration < 3 || duration > 45) {
+        setDuration(Math.min(45, Math.max(3, Math.round(duration) || 5)));
+      }
+      if (mode === "reference") setMode("text");
+    } else if (mode === "text") {
+      setMode("reference");
+    }
+  }, [isKling, isImage, resolution, smartDuration, duration, mode]);
 
   const [openPop, setOpenPop] = useState<Pop>(null);
   const [linkInput, setLinkInput] = useState("");
@@ -1374,17 +1399,22 @@ export default function Home() {
   const docUsed = countOf("doc");
   const linkUsed = countOf("link");
 
-  /** 切换模式：保留可转换的素材（图片可进首尾帧槽位），其余清空 */
+  /** 切换模式：图片可在参考芯片与首尾帧槽位间转换；text（文生）暂存素材不参与提交 */
   function switchMode(next: GenMode) {
     if (next === mode) return;
     if (next === "frames") {
       const images = refChips.filter((c) => c.kind === "image");
-      setFirstFrame(images[0] ?? null);
-      setLastFrame(images[1] ?? null);
-      setRefChips([]);
-    } else {
-      const chips = [firstFrame, lastFrame].filter((c): c is Chip => !!c);
-      setRefChips(chips);
+      if (images.length > 0) {
+        setFirstFrame(images[0] ?? null);
+        setLastFrame(images[1] ?? null);
+        setRefChips([]);
+      }
+    } else if (next === "reference") {
+      const merged = [...refChips];
+      for (const c of [firstFrame, lastFrame]) {
+        if (c && !merged.some((x) => x.key === c.key)) merged.push(c);
+      }
+      setRefChips(merged);
       setFirstFrame(null);
       setLastFrame(null);
     }
@@ -2064,6 +2094,7 @@ export default function Home() {
 
   /** 收集提交用 mediaIds（OSS key 或 link url） */
   function collectMedia(): { key?: string; type: MediaType; url?: string }[] {
+    if (mode === "text") return [];
     if (mode === "frames") {
       const out: { key: string; type: MediaType }[] = [];
       if (firstFrame?.record)
@@ -2117,10 +2148,18 @@ export default function Home() {
       }
       return null;
     }
+    if (isKling) {
+      if (mode !== "text" && mode !== "frames")
+        return "Kling 4.5 仅支持文生视频或首尾帧模式";
+      if (!Number.isInteger(duration) || duration < 3 || duration > 45)
+        return "Kling 4.5 时长须为 3-45 秒整数";
+    }
     if (mode === "frames" && !media.some((m) => m.type === "first_frame"))
       return "首尾帧模式请先上传首帧图片";
     if (isHappyWan && media.some((m) => m.type === "file" || m.type === "link"))
       return "HappyWan 不支持文档或网页链接，请先移除";
+    if (mode === "text" && !prompt.trim())
+      return "文生视频模式请填写提示词";
     if (!prompt.trim() && media.length === 0)
       return "提示词与素材至少填写一项";
     return null;
@@ -2141,17 +2180,17 @@ export default function Home() {
         body: JSON.stringify({
           conversationId: currentConvId,
           creationType,
-          mode,
+          mode: isKling && mode === "reference" ? "text" : mode,
           prompt: prompt.trim() || undefined,
           mediaIds: collectMedia(),
           model,
           ratio,
           resolution,
-          duration: smartDuration ? -1 : duration,
-          audio,
+          duration: isKling ? duration : smartDuration ? -1 : duration,
+          audio: isKling ? true : audio,
           count,
-          seed: isHappyWan ? undefined : seed.trim() || undefined,
-          promptExtend: isHappyWan ? false : promptExtend,
+          seed: isHappyWan || isKling ? undefined : seed.trim() || undefined,
+          promptExtend: isHappyWan || isKling ? false : promptExtend,
           watermark,
           imageSize,
           imageQuality,
@@ -2325,7 +2364,9 @@ export default function Home() {
   const imageQualityOptions = supportsFiveImageQualities(model)
     ? IMAGE_QUALITIES
     : IMAGE_QUALITIES.slice(0, 3);
-  const currentMode = MODES.find((m) => m.value === mode)!;
+  const videoModes = isKling ? KLING_MODES : MODES;
+  const currentMode =
+    videoModes.find((m) => m.value === mode) ?? videoModes[0];
 
   /** 切换创作类型：普通模式视频/图片草稿按 draftKey 分存（切走保存、切来恢复/继承，
    *  不再破坏性丢弃非图素材与首尾帧）；Agent 模式不动视频/图片参数（切回时原样恢复） */
@@ -2827,7 +2868,9 @@ export default function Home() {
                   ? `描述你想生成的图片，可添加参考图并用「图1」「图2」引用（最多 ${imageRefLimit} 张）`
                   : mode === "reference"
                     ? "输入你的视频创作想法，可用「图1」「视频1」「音频1」引用素材"
-                    : "输入你的内容…"
+                    : mode === "text"
+                      ? "输入你的视频创作提示词（Kling 4.5 固定有声）"
+                      : "输入你的内容…"
               }
               className="h-[11.5rem] max-h-[11.5rem] w-full overflow-y-auto whitespace-pre-wrap break-words px-1 py-2 text-[15px] leading-6 text-ink focus:outline-none"
               onInput={() => {
@@ -3002,7 +3045,11 @@ export default function Home() {
                         key={m.value}
                         onClick={() => {
                           setModel(m.value);
-                          if (!m.value.startsWith("happywan") && duration > 30) {
+                          if (
+                            !m.value.startsWith("happywan") &&
+                            !m.value.startsWith("kling/") &&
+                            duration > 30
+                          ) {
                             setDuration(30);
                           }
                           if (
@@ -3051,7 +3098,7 @@ export default function Home() {
                 </button>
                 {openPop === "mode" && (
                   <div className="absolute bottom-full left-0 z-40 mb-2 w-36 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop">
-                    {MODES.map((m) => (
+                    {videoModes.map((m) => (
                       <button
                         key={m.value}
                         onClick={() => switchMode(m.value)}
@@ -3102,7 +3149,7 @@ export default function Home() {
                       <span className="mx-0.5 text-faint/50">·</span>
                       {count}
                       <span className="mx-0.5 text-faint/50">·</span>
-                      {smartDuration ? "智能" : `${duration}s`}
+                      {smartDuration && !isKling ? "智能" : `${duration}s`}
                     </>
                   )}
                 </button>
@@ -3134,7 +3181,7 @@ export default function Home() {
                       选择分辨率
                     </p>
                     <div className="mb-4 flex gap-1.5">
-                      {RESOLUTIONS.map((r) => (
+                      {(isKling ? KLING_RESOLUTIONS : RESOLUTIONS).map((r) => (
                         <button
                           key={r}
                           onClick={() => setResolution(r)}
@@ -3174,35 +3221,38 @@ export default function Home() {
                       <p className="text-xs font-medium text-muted">
                         选择生成时长
                       </p>
-                      {/* 智能时长开关 */}
-                      <button
-                        onClick={() => setSmartDuration((v) => !v)}
-                        className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ${
-                          smartDuration
-                            ? "bg-accent-soft text-accent"
-                            : "bg-black/5 text-muted"
-                        }`}
-                      >
-                        <span
-                          className={`h-2 w-2 rounded-full ${
-                            smartDuration ? "bg-accent" : "bg-faint"
+                      {/* 智能时长开关（Kling 4.5 不支持，隐藏） */}
+                      {!isKling && (
+                        <button
+                          onClick={() => setSmartDuration((v) => !v)}
+                          className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ${
+                            smartDuration
+                              ? "bg-accent-soft text-accent"
+                              : "bg-black/5 text-muted"
                           }`}
-                        />
-                        智能时长
-                      </button>
+                        >
+                          <span
+                            className={`h-2 w-2 rounded-full ${
+                              smartDuration ? "bg-accent" : "bg-faint"
+                            }`}
+                          />
+                          智能时长
+                        </button>
+                      )}
                     </div>
                     <div className="flex items-center gap-3">
                       <DurationSlider
                         value={duration}
+                        min={videoDurationMin}
                         max={videoDurationMax}
-                        disabled={smartDuration}
+                        disabled={!isKling && smartDuration}
                         onChange={setDuration}
                       />
                       <div className="flex h-12 w-16 shrink-0 flex-col items-center justify-center rounded-xl bg-paper">
                         <span className="font-mono text-lg font-bold leading-none text-ink">
-                          {smartDuration ? "智能" : duration}
+                          {smartDuration && !isKling ? "智能" : duration}
                         </span>
-                        {!smartDuration && (
+                        {(!smartDuration || isKling) && (
                           <span className="text-[10px] text-faint">s</span>
                         )}
                       </div>
@@ -3564,16 +3614,22 @@ export default function Home() {
                   {openPop === "settings" && (
                     <div className="absolute bottom-full right-0 z-40 mb-2 w-64 rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop">
                       <div className="flex flex-col gap-4">
-                        <label className="flex cursor-pointer items-center gap-2 text-sm text-muted">
-                          <input
-                            type="checkbox"
-                            checked={audio}
-                            onChange={(e) => setAudio(e.target.checked)}
-                            className="h-4 w-4 accent-accent"
-                          />
-                          声音（默认开启，生成音轨）
-                        </label>
-                        {!isHappyWan && (
+                        {isKling ? (
+                          <p className="text-xs text-muted">
+                            Kling 4.5 固定音画同出（生成有声视频）
+                          </p>
+                        ) : (
+                          <label className="flex cursor-pointer items-center gap-2 text-sm text-muted">
+                            <input
+                              type="checkbox"
+                              checked={audio}
+                              onChange={(e) => setAudio(e.target.checked)}
+                              className="h-4 w-4 accent-accent"
+                            />
+                            声音（默认开启，生成音轨）
+                          </label>
+                        )}
+                        {!isHappyWan && !isKling && (
                           <>
                             <label className="block text-xs font-medium text-muted">
                               随机种子
