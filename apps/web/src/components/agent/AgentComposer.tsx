@@ -8,7 +8,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { AssetObject } from "@/lib/types";
+import {
+  charAnchorRect,
+  useAnchoredPopupPos,
+  type PopupAnchorRect,
+} from "@/lib/useAnchoredPopupPos";
 import type { AgentModelPrefs, AgentSkill } from "@/lib/agentTypes";
 import { composerStore, draftStore, type ComposerChip } from "@/lib/composerStore";
 import { extractPromptText } from "@/lib/promptText";
@@ -156,6 +162,18 @@ export default function AgentComposer({
   // 才接受 hover 同步（普通模式/SkillPicker 同约定：打开默认第一项）。
   const hoverReadyRef = useRef(false);
   const atListRef = useRef<HTMLDivElement>(null);
+  const atButtonRef = useRef<HTMLButtonElement>(null);
+  const atPopRef = useRef<HTMLDivElement>(null);
+  const [atTrigger, setAtTrigger] = useState<"typed" | "button">("button");
+  const [atCaretRect, setAtCaretRect] = useState<PopupAnchorRect | null>(null);
+  useAnchoredPopupPos({
+    open: refOpen,
+    prefer: atTrigger === "typed" ? "below" : "above",
+    popRef: atPopRef,
+    markRef: atMarkRef,
+    buttonRef: atButtonRef,
+    fallbackRect: atCaretRect,
+  });
   // 「/」唤起技能面板：与 @ 同机制（beforeinput 捕获位置，选中后删掉该 / 字符）
   // 切换会话（落库技能变化）时清掉待同步的覆盖项（避免串到另一个会话）；
   // 用「渲染期派生状态」模式（React 官方推荐，替代 effect 内同步 setState）
@@ -288,6 +306,9 @@ export default function AgentComposer({
       if (ie.data === "@") {
         atTypedRef.current = true;
         atPendingRef.current = true;
+        atMarkRef.current = null;
+        setAtTrigger("typed");
+        setAtCaretRect(null);
         setAtIndex(0);
         hoverReadyRef.current = false; // 弹层重开：鼠标移动前不受理 hover 抢高亮
         setRefOpen(true); // @ 弹层无搜索框不抢焦点，可以同步打开
@@ -826,6 +847,7 @@ export default function AgentComposer({
                   const tn = r.startContainer as Text;
                   if (tn.textContent?.[r.startOffset - 1] === "@") {
                     atMarkRef.current = { node: tn, offset: r.startOffset - 1 };
+                    setAtCaretRect(charAnchorRect(tn, r.startOffset - 1));
                   }
                 }
               }
@@ -901,6 +923,8 @@ export default function AgentComposer({
               }
               if (e.key === "Escape") {
                 e.preventDefault();
+                atTypedRef.current = false;
+                atMarkRef.current = null;
                 setRefOpen(false);
                 return;
               }
@@ -936,9 +960,22 @@ export default function AgentComposer({
             setPillPreview(null);
           }}
         />
-        {/* @ 引用弹层：列出当前附件芯片（图N 编号），点击/Enter 插入药丸 */}
-        {refOpen && (
-          <div className="absolute bottom-full left-0 z-40 mb-2 w-64 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop">
+        {/* @ 引用弹层：列出当前附件芯片（图N 编号），点击/Enter 插入药丸；
+            portal 到 body + fixed 跟随键入 @ 的光标位置（点工具栏 @ 按钮时锚定按钮上方），不被编辑器 overflow 裁剪 */}
+        {refOpen &&
+          createPortal(
+            <div
+              ref={atPopRef}
+              data-agent-ref-pop
+              style={{
+                position: "fixed",
+                left: 0,
+                top: 0,
+                zIndex: 100,
+                visibility: "hidden",
+              }}
+              className="w-72 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop"
+            >
             {referenceableChips.length === 0 ? (
               <p className="px-3 py-3 text-sm text-faint">
                 请先添加附件图片（左上角 +）
@@ -986,8 +1023,9 @@ export default function AgentComposer({
                 ))}
               </div>
             )}
-          </div>
-        )}
+            </div>,
+            document.body
+          )}
       </div>
 
       {/* 药丸悬停大预览（与普通模式同款 PillPreview，portal 不被编辑器裁剪） */}
@@ -1069,9 +1107,13 @@ export default function AgentComposer({
         {/* @ 唤起「引用素材」弹层（当前附件芯片，图N 编号；资产库加图走左上角 +）。
             按钮与弹层同挂 data-agent-ref-pop 标记（点按钮不算「外部点击」） */}
         <button
+          ref={atButtonRef}
           data-agent-ref-pop
           onClick={() => {
             atTypedRef.current = false; // 按钮触发：不替换字符，插入选区/末尾
+            atMarkRef.current = null;
+            setAtTrigger("button");
+            setAtCaretRect(null);
             setAtIndex(0);
             hoverReadyRef.current = false; // 同上：鼠标移动前不受理 hover 抢高亮
             setRefOpen((v) => !v);

@@ -39,6 +39,11 @@ import {
 } from "@/lib/promptPills";
 import { PillPreview, ResignImg } from "@/components/PillPreview";
 import {
+  charAnchorRect,
+  useAnchoredPopupPos,
+  type PopupAnchorRect,
+} from "@/lib/useAnchoredPopupPos";
+import {
   ArrowUpIcon,
   AudioIcon,
   BotIcon,
@@ -1113,6 +1118,19 @@ export default function Home() {
   // @ 弹层键盘导航高亮下标
   const [atIndex, setAtIndex] = useState(0);
   const atListRef = useRef<HTMLDivElement>(null);
+  const atButtonRef = useRef<HTMLButtonElement>(null);
+  const atPopRef = useRef<HTMLDivElement>(null);
+  const atHoverReadyRef = useRef(false); // 弹层重开后鼠标真正移动才受理 hover 抢高亮
+  const [atTrigger, setAtTrigger] = useState<"typed" | "button">("button");
+  const [atCaretRect, setAtCaretRect] = useState<PopupAnchorRect | null>(null);
+  useAnchoredPopupPos({
+    open: openPop === "at",
+    prefer: atTrigger === "typed" ? "below" : "above",
+    popRef: atPopRef,
+    markRef: atMarkRef,
+    buttonRef: atButtonRef,
+    fallbackRect: atCaretRect,
+  });
   // 药丸悬停大预览
   const [pillPreview, setPillPreview] = useState<{
     chip: Chip;
@@ -2086,6 +2104,10 @@ export default function Home() {
       ) {
         atTypedRef.current = true;
         atPendingRef.current = true;
+        atMarkRef.current = null;
+        atHoverReadyRef.current = false;
+        setAtTrigger("typed");
+        setAtCaretRect(null);
         setAtIndex(0);
         setOpenPop("at");
       }
@@ -2986,6 +3008,7 @@ export default function Home() {
                           node: tn,
                           offset: r.startOffset - 1,
                         };
+                        setAtCaretRect(charAnchorRect(tn, r.startOffset - 1));
                       }
                     }
                   }
@@ -3036,6 +3059,8 @@ export default function Home() {
                   }
                   if (e.key === "Escape") {
                     e.preventDefault();
+                    atTypedRef.current = false;
+                    atMarkRef.current = null;
                     setOpenPop(null);
                     return;
                   }
@@ -3649,8 +3674,13 @@ export default function Home() {
               {mode === "reference" && (
                 <div className="relative" data-pop>
                   <button
+                    ref={atButtonRef}
                     onClick={() => {
                       atTypedRef.current = false;
+                      atMarkRef.current = null;
+                      atHoverReadyRef.current = false;
+                      setAtTrigger("button");
+                      setAtCaretRect(null);
                       setAtIndex(0);
                       setOpenPop(openPop === "at" ? null : "at");
                     }}
@@ -3659,40 +3689,61 @@ export default function Home() {
                   >
                     @
                   </button>
-                  {openPop === "at" && (
-                    <div className="absolute bottom-full left-0 z-40 mb-2 w-64 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop">
-                      {referenceableChips.length === 0 ? (
-                        <p className="px-3 py-3 text-sm text-faint">
-                          请先添加参考素材
-                        </p>
-                      ) : (
-                        <div ref={atListRef} className="max-h-64 overflow-y-auto">
-                          {referenceableChips.map((chip, i) => (
-                            <button
-                              key={chip.key}
-                              onMouseEnter={() => setAtIndex(i)}
-                              onClick={() => insertRef(chipLabel(chip)!)}
-                              className={`flex w-full items-center gap-2 px-3 py-2 text-left transition ${
-                                i === atIndex
-                                  ? "bg-accent-soft text-accent"
-                                  : "hover:bg-accent-soft/60"
-                              }`}
-                            >
-                              <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-md border border-hairline bg-paper">
-                                <ChipThumb chip={chip} />
-                              </span>
-                              <span className="rounded bg-black/5 px-1.5 py-0.5 text-xs font-medium text-muted">
-                                {chipLabel(chip)}
-                              </span>
-                              <span className="truncate text-xs text-faint">
-                                {chip.record?.name}
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                  {openPop === "at" &&
+                    createPortal(
+                      <div
+                        ref={atPopRef}
+                        data-pop
+                        style={{
+                          position: "fixed",
+                          left: 0,
+                          top: 0,
+                          zIndex: 100,
+                          visibility: "hidden",
+                        }}
+                        className="w-72 overflow-hidden rounded-2xl border border-hairline bg-surface py-1 shadow-xl animate-pop"
+                      >
+                        {referenceableChips.length === 0 ? (
+                          <p className="px-3 py-3 text-sm text-faint">
+                            请先添加参考素材
+                          </p>
+                        ) : (
+                          <div
+                            ref={atListRef}
+                            className="max-h-64 overflow-y-auto"
+                            onMouseMove={() => {
+                              atHoverReadyRef.current = true;
+                            }}
+                          >
+                            {referenceableChips.map((chip, i) => (
+                              <button
+                                key={chip.key}
+                                onMouseEnter={() => {
+                                  if (atHoverReadyRef.current) setAtIndex(i);
+                                }}
+                                onClick={() => insertRef(chipLabel(chip)!)}
+                                className={`flex w-full items-center gap-2 px-3 py-2 text-left transition ${
+                                  i === atIndex
+                                    ? "bg-accent-soft text-accent"
+                                    : "hover:bg-accent-soft/60"
+                                }`}
+                              >
+                                <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-md border border-hairline bg-paper">
+                                  <ChipThumb chip={chip} />
+                                </span>
+                                <span className="rounded bg-black/5 px-1.5 py-0.5 text-xs font-medium text-muted">
+                                  {chipLabel(chip)}
+                                </span>
+                                <span className="truncate text-xs text-faint">
+                                  {chip.record?.name}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>,
+                      document.body
+                    )}
                 </div>
               )}
 
