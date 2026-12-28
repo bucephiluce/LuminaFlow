@@ -106,6 +106,8 @@ export interface GenerationParams {
   ratio: "adaptive" | "16:9" | "21:9" | "9:16" | "1:1" | "4:3" | "3:4"; // Wan3.0 的 21:9 由 provider 变通，HappyWan/Kling 原生支持
   duration: number; // Wan3.0 2-30 秒、HappyWan 2-45 秒（-1 智能时长），Kling 4.5 为 3-45 秒整数（无智能时长）
   audio: boolean; // 是否含音轨（Kling 4.5 固定有声）
+  /** Kling 样片转正片的源样片 ID（上游 input.draft_id；设置后上游禁止再传 prompt/media/duration/aspect_ratio，全部沿用样片） */
+  draftId?: string;
   promptExtend: boolean; // 智能改写
   watermark: boolean;
   seed?: number;
@@ -131,6 +133,7 @@ export interface GenerationTask {
   creationType: CreationType; // 创作类型（video/image）
   provider: string; // provider 注册名，如 "wan30"
   providerTaskId?: string; // 远端任务 id（submit 成功后写入）
+  sampleId?: string; // 本任务产出样片的 ID（Kling 上游 output.id，用于 14 天内 draft_id 转 1080P 正片）
   status: TaskStatus;
   remoteStatus?: string; // 远端原始状态（PENDING/RUNNING/...）
   params: GenerationParams;
@@ -297,6 +300,7 @@ const GenerationParamsSchema = Type.Object({
   ratio: RatioSchema,
   duration: Type.Number(),
   audio: Type.Boolean(),
+  draftId: Type.Optional(Type.String()),
   promptExtend: Type.Boolean(),
   watermark: Type.Boolean(),
   seed: Type.Optional(Type.Number()),
@@ -320,6 +324,7 @@ const GenerationTaskSchema = Type.Object({
   creationType: CreationTypeSchema,
   provider: Type.String(),
   providerTaskId: Type.Optional(Type.String()),
+  sampleId: Type.Optional(Type.String()),
   status: TaskStatusSchema,
   remoteStatus: Type.Optional(Type.String()),
   params: GenerationParamsSchema,
@@ -571,6 +576,8 @@ export interface VideoPollJob {
 export interface VideoTransferJob {
   recordId: number;
   videoUrl: string;
+  /** 样片 ID（Kling poll 的 output.id，随转存终态一并落库 sample_id 列） */
+  sampleId?: string;
 }
 
 /** 图片执行任务：同步长请求生图（submit + 等结局 + 转存一体） */

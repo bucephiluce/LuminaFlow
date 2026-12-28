@@ -610,6 +610,84 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
       }
     );
 
+    /**
+     * POST /api/generations/:id/convert-draft — Kling 480P 样片转 1080P 正片。
+     * 源样片 ID（sample_id 列存的上游 output.id）作为 input.draft_id 提交，提示词/素材/时长/比例沿用样片；
+     * 生成样片与每次转为正片均为独立任务、分别计费（14 天内可多次转正）。
+     */
+    app.post(
+      "/api/generations/:id/convert-draft",
+      {
+        schema: {
+          params: IdParamsSchema,
+          response: {
+            201: CreateGenerationResponseSchema,
+            "4xx": ErrorResponseSchema,
+            "5xx": ErrorResponseSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        const user = request.currentUser!;
+        const id = Number(request.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          return reply.code(400).send({ error: "非法的任务 id" });
+        }
+        const origin = await getTaskById(db, id);
+        if (!origin || origin.userId !== user.id) {
+          return reply.code(404).send({ error: "任务不存在" });
+        }
+        if (origin.creationType !== "video" || !origin.params.model.startsWith("kling/")) {
+          return reply.code(400).send({ error: "仅 Kling 样片任务支持转为正片" });
+        }
+        if (origin.status !== "succeeded") {
+          return reply.code(400).send({ error: "样片生成完成后才能转为正片" });
+        }
+        if (origin.params.resolution !== "480P" || origin.params.draftId || !origin.sampleId) {
+          return reply.code(400).send({
+            error: "仅 480P 样片可转为 1080P 正片（需样片任务成功且样片 ID 已记录）",
+          });
+        }
+        const rawCount = (request.body as { count?: unknown } | null | undefined)?.count;
+        const count = rawCount === undefined ? 1 : Number(rawCount);
+        if (!Number.isInteger(count) || count < 1 || count > 4) {
+          return reply.code(400).send({ error: "count 必须是 1-4 的整数" });
+        }
+
+        const p = origin.params;
+        const params: GenerationParams = {
+          mode: p.mode,
+          prompt: p.prompt,
+          media: p.media.map((m) => ({ ...m })),
+          model: p.model,
+          resolution: "1080P",
+          ratio: p.ratio,
+          duration: p.duration,
+          audio: true,
+          draftId: origin.sampleId,
+          promptExtend: false,
+          watermark: p.watermark,
+        };
+        const provider = videoProviderForModel(params.model);
+        providers.get(provider);
+        const recordIds = await dispatchGenerationTx(db, {
+          userId: user.id,
+          conversationId: origin.conversationId,
+          agentSessionId: origin.agentSessionId ?? undefined,
+          creationType: "video",
+          provider,
+          params,
+          count,
+        });
+        const tasks: GenerationTask[] = [];
+        for (const rid of recordIds) {
+          const task = await getTaskById(db, rid);
+          if (task) tasks.push(task);
+        }
+        return reply.code(201).send({ tasks });
+      }
+    );
+
     /** DELETE /api/generations/:id — 删除任务（限本人、限终态含 submit_unknown）及产物 OSS 对象；生成中（queued/running）拒绝 */
     app.delete(
       "/api/generations/:id",

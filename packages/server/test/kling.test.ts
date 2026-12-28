@@ -119,9 +119,10 @@ test("Kling poll 复用百炼任务端点并映射状态与上游参数错误", 
   const outputs = [
     { task_status: "PENDING" },
     { task_status: "RUNNING" },
-    { task_status: "SUCCEEDED", video_url: "https://cdn.example/kling.mp4" },
+    { task_status: "SUCCEEDED", id: "sample-id-abc", video_url: "https://cdn.example/kling.mp4" },
     { task_status: "FAILED", code: "InvalidParameter", message: "duration value '2' is invalid" },
     { task_status: "CANCELED" },
+    { task_status: "SUCCEEDED", video_url: "https://cdn.example/kling-no-id.mp4" },
   ];
   t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
     urls.push(String(url));
@@ -134,6 +135,7 @@ test("Kling poll 复用百炼任务端点并映射状态与上游参数错误", 
   assert.deepEqual(await provider.poll("kling-task-1"), {
     status: "succeeded",
     videoUrl: "https://cdn.example/kling.mp4",
+    sampleId: "sample-id-abc",
   });
   assert.deepEqual(await provider.poll("kling-task-1"), {
     status: "failed",
@@ -143,7 +145,42 @@ test("Kling poll 复用百炼任务端点并映射状态与上游参数错误", 
     status: "failed",
     error: "远端状态异常：CANCELED",
   });
+  assert.deepEqual(await provider.poll("kling-task-1"), {
+    status: "succeeded",
+    videoUrl: "https://cdn.example/kling-no-id.mp4",
+    sampleId: "kling-task-1",
+  });
   assert.equal(urls[0], "https://dashscope.example/api/v1/tasks/kling-task-1");
+});
+
+test("Kling 样片转正提交只带 input.draft_id 与 1080p/watermark（禁传 prompt/media/duration/aspect_ratio）", async (t) => {
+  let body: Record<string, unknown> | undefined;
+  t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {
+    body = JSON.parse(String(init?.body));
+    return Response.json({ output: { task_id: "kling-hd-task-1" } });
+  });
+
+  const provider = createKlingProvider(config());
+  assert.deepEqual(
+    await provider.submit(
+      input({
+        mode: "frames",
+        draftId: "sample-id-abc",
+        prompt: "原样片提示词",
+        media: [{ type: "first_frame", url: "https://signed.example/first.png" }],
+        resolution: "1080P",
+        ratio: "9:16",
+        duration: 25,
+        watermark: true,
+      })
+    ),
+    { taskId: "kling-hd-task-1" }
+  );
+  assert.deepEqual(body, {
+    model: "kling/kling-v4.5-preview-video-generation",
+    input: { draft_id: "sample-id-abc" },
+    parameters: { resolution: "1080p", audio: true, watermark: true },
+  });
 });
 
 test("Kling 模型分流到 kling provider，mock 与真实注册表均注册该 provider", () => {

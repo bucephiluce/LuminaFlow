@@ -21,8 +21,8 @@ export interface VideoTransferDeps {
   /** 下载远端视频并上传自有 OSS，返回对象 key（单次尝试；重试由 BullMQ 承担） */
   saveVideo(userId: number, url: string): Promise<string>;
   deleteObject(key: string): Promise<void>;
-  /** running → succeeded 条件更新（重复转存/并发完成时只有一个赢） */
-  succeedTransfer(recordId: number, key: string): Promise<boolean>;
+  /** running → succeeded 条件更新（重复转存/并发完成时只有一个赢）；sampleId 有值时写入样片 ID */
+  succeedTransfer(recordId: number, key: string, sampleId?: string): Promise<boolean>;
   failTask(recordId: number, error: string): Promise<boolean>;
   recordAttempt(input: {
     recordId: number;
@@ -38,7 +38,7 @@ export interface VideoTransferDeps {
 
 export function createVideoTransferProcessor(deps: VideoTransferDeps) {
   return async function process(job: JobControl<VideoTransferJob>): Promise<void> {
-    const { recordId, videoUrl } = job.data;
+    const { recordId, videoUrl, sampleId } = job.data;
     const log = deps.logger.child({ taskId: recordId, job: "video.transfer" });
 
     const task = await deps.getTask(recordId);
@@ -52,7 +52,7 @@ export function createVideoTransferProcessor(deps: VideoTransferDeps) {
     try {
       const key = await deps.saveVideo(task.userId, videoUrl);
 
-      const won = await deps.succeedTransfer(recordId, key);
+      const won = await deps.succeedTransfer(recordId, key, sampleId);
       if (!won) {
         // 条件 UPDATE 0 行：任务在转存期间被删/已终态——删除刚传的孤儿对象
         await deps.deleteObject(key).catch(() => {});

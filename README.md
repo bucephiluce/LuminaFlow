@@ -85,7 +85,7 @@ pnpm monorepo（pnpm@11.21.0 固定，Node >= 24，TypeScript strict），三个
 - 登录认证：用户名/密码登录（httpOnly 会话 cookie，7 天，生产环境 secure），未登录访问一律跳转 /login（API 返回 401）；**登录防爆破限流**（IP+username 连续失败 5 次锁 15 分钟，Redis 计数、跨实例共享；Redis 不可用时登录接口 fail-closed 返回 503）；**注册接口默认关闭**（`OPEN_REGISTER`）
 - 左侧固定窄导航（✨ 生成 / 🗂 资产）+ 生成页内**二级对话栏**（w-56，可收起）：「开启创作」+「新对话」按钮 + 最近对话列表（封面小图 + 标题，点击切换，悬停删除，底部退出登录）
 - 对话体系：生成记录按对话分组；默认进入「默认创作」；对话仍叫「新对话」时自动用首条 prompt 前 6 字命名，封面自动取最新成功记录
-- 创作类型（工具栏切换）：**视频生成**（默认 HappyWan-Prime 优速版 happywan-prime / 16:9，可选 HappyWan 标准版 happywan、Wan3.0-Video-Prime 高速版与 Wan3.0-Video 标准版、Kling 4.5 Preview `kling/kling-v4.5-preview-video-generation`；三者均共用百炼 key）/ **图片生成**（默认 GPT Image 2.6 Web，$0.03/次；可选 Nano Banana 3、2.6 Flare/Sunburst VIP、2.5 三线路、上一代 GPT Image 2 VIP）
+- 创作类型（工具栏切换）：**视频生成**（默认 HappyWan-Prime 优速版 happywan-prime / 16:9，可选 HappyWan 标准版 happywan、Wan3.0-Video-Prime 高速版与 Wan3.0-Video 标准版、Kling 4.5 Preview `kling/kling-v4.5-preview-video-generation`；均共用百炼 key）/ **图片生成**（默认 GPT Image 2.6 Web，$0.03/次；可选 Nano Banana 3、2.6 Flare/Sunburst VIP、2.5 三线路、上一代 GPT Image 2 VIP）
 - 视频生成模式（工具栏切换；Wan3.0 / HappyWan 为全能模式+首尾帧，Kling 4.5 为文生视频+首尾帧）：
   - **全能模式**（仅 Wan3.0 / HappyWan）：Wan3.0 参考图 ≤10、参考视频 ≤5、参考音频 ≤5、文档 `file` ≤1、网页链接 `link` ≤1（file 与 link 互斥）；HappyWan 参考图 ≤50、参考视频 ≤10、参考音频 ≤10，不支持文档/网页链接。prompt 中可用「图1」「视频1」「音频1」按同类素材顺序引用（@ 按钮或输入 @ 触发，输入框内内嵌缩略图渲染）；**零素材只填 prompt 也可提交（即文生视频）**
   - **文生视频**（Kling 4.5 单列模式；切到 Kling 时自动从全能模式切到文生视频并保留原素材草稿）：纯提示词生成，必须填 prompt
@@ -97,7 +97,7 @@ pnpm monorepo（pnpm@11.21.0 固定，Node >= 24，TypeScript strict），三个
 - 资产库页（/assets）：类型 tab + 排序，按日期分组，缩略图/首帧/图标卡，悬停删除，点击预览；图片/视频 tab 同列上传素材与生成产物（产物带「生成」徽标）；列表按用户过滤；**单资产下载**（卡片角落按钮，走签名 URL 直连）与**多选打包下载**（多选模式勾选，跨 tab 保留选择，≤50 个走 `/api/assets/download-zip` 流式 zip）
 - composer：固定视口底部（渐变衬底），工具栏含创作类型/模型/模式/比例+分辨率+数量+时长组合控件/@ 引用/⚙ 高级参数（含声音开关）
 - **短剧制作 Agent**（创作类型第三项「Agent 模式」）：对话式多轮工作流——选 skill（可选）→ 对话补齐需求 → 剧本确认 → 资产提示词确认 → 批量生图 → 选定资产 → 视频计划确认 → 批量生视频 → 交付。LLM 用阿里云百炼 **deepseek-v4.1-flash**（OpenAI 兼容协议，多模态图文输入；`AGENT_LLM_MODEL` 可换，key 复用 `DASHSCOPE_API_KEY`），function calling 驱动 10 个工具（读资产/技能/建生图（文生图 create_image_tasks + 图生图 edit_image_tasks 两工具）生视频任务/查任务状态/三类结构化提案），每次调用留痕 `agent_tool_calls`。图生图 edit_image_tasks 必传 `referenceAssetKeys` 参考图（附件编号映射里的 OSS key，1-5 张逐个过 `isOwnAssetKey` 归属校验，走图生图 edits 端点）；文生图 create_image_tasks 无参考图参数（走 generations 端点）。会话状态机 8 态（collecting → script_review → asset_prompts_review → image_generating → asset_select → video_review → video_generating → delivered），存 MySQL `agent_sessions`；**结构化确认（剧本/提示词/选资产/视频计划）由 worker 做确定性迁移，不信任 LLM 文本**。支持消息带图片附件（多模态上下文）、会话级模型偏好（自动/指定生图生视频模型）、超长上下文记忆压缩（滚动摘要）；Agent 会话并入左侧「最近」列表；**skill 体系**：平台级提示词包存 OSS `skills/<slug>/SKILL.md`（frontmatter `name`/`description` + 正文工作流程），生成页「技能」弹层选择/搜索，admin 可页面上传（单 SKILL.md 或整个目录），也可直接 OSS 控制台上传
-- 历史卡片：MP4 懒加载播放（进入视口才挂载 src、离开自动暂停，省 OSS 流量）、参数徽标、状态实时更新、失败错误展示、删除、悬停下载；**failed / submit_unknown 任务带「重试」按钮**（`POST /api/generations/:id/retry`，会重新计费）
+- 历史卡片：MP4 懒加载播放（进入视口才挂载 src、离开自动暂停，省 OSS 流量）、参数徽标、状态实时更新、失败错误展示、删除、悬停下载；**failed / submit_unknown 任务带「重试」按钮**（`POST /api/generations/:id/retry`，会重新计费）；**Kling 480P 样片卡片带「转为正片」按钮**（`POST /api/generations/:id/convert-draft`，新建 1080P 独立计费任务）
 - 服务端任务调度：**BullMQ + Redis 是唯一调度入口**（旧的 globalThis 内存队列已删除）。任务持久化在 MySQL `generation_records` 表；创建走**事务发件箱**（generation_records + outbox_events 同事务），worker 发件箱派发器入队消费；**并发两层限流**：worker 本地 concurrency（视频 5 / 图片 10）+ Redis 信号量做供应商侧全局在途上限（视频 10 / 图片 50，多 worker 实例共享）；成功后立即把产物转存自有 OSS（`assets/generated/<videos|images>/<userId>/<随机32位>.<mp4|png|jpg|webp|gif|svg>`，图片拿到 b64 立即落盘、不驻留内存，扩展名按文件头识别）；**worker 重启自动恢复**：视频 queued/running 任务补作业续跑，图片 running 任务标记 `submit_unknown` 等人工重试（**不再自动重新计费**）
 - 前端每 4 秒轮询 `GET /api/generations?conversationId=` 刷新状态（页面隐藏时暂停、重新可见立即刷新；无活跃任务时降频约 30s；任务列表服务端 LIMIT 200）
 
@@ -114,7 +114,8 @@ pnpm monorepo（pnpm@11.21.0 固定，Node >= 24，TypeScript strict），三个
 
 ### Kling 4.5 Preview 使用注意
 
-- **价格与计费**：480P 样片 0.4 元/秒、1080P 正片 1.5 元/秒，按成功生成的视频时长计费（仅生成阶段计费，参数校验失败/审核失败不产出视频不计费）；480P 样片与 1080P 正片分别计费。当前接入单次生成 480P/1080P，未接入「样片转正片」接口。固定生成有声视频。
+- **价格与计费**：480P 样片 0.4 元/秒、1080P 正片 1.5 元/秒，按成功生成的视频时长计费（上游 `usage.credits_consumed` 数值实测即人民币金额：3 秒 480P 为 1.2、3 秒 1080P 正片为 4.5；参数校验失败/审核失败不产出视频不计费）。固定生成有声视频。
+- **样片转正片（480P 样片 → 1080P 正片）**：选 480P 分辨率先出低价样片试错，样片任务成功且上游返回样片 ID（`output.id`，落库 `sample_id` 列）后，历史卡片出现「**转为正片**」按钮。点击后弹确认（提示按 `时长 × 1.5 元/秒` 计费），调用 `POST /api/generations/:id/convert-draft` 在**同会话新建独立任务**（`resolution=1080P`、`draft_id` 列记源样片 ID，卡片详情显示「1080P（样片转正）」），原样片保留。**上游硬性规则**：设了 `input.draft_id` 后禁止再传 `input.prompt` / `input.media` / `parameters.duration` / `parameters.aspect_ratio`（全部沿用样片），`parameters.resolution` 必须为 `"1080p"`，`watermark` 可传。样片成功后 **14 天内可多次转为正片**，每次转正都是独立任务、分别计费（接口支持可选 `count` 1–4，默认 1）。`0006_kling_draft.sql` 迁移新增 `draft_id` / `sample_id` 两列，`pnpm db:migrate` 幂等应用。
 - **分辨率参数映射**：4.5 分辨率走 `parameters.resolution`（`"480p"`/`"1080p"` 小写，provider 由 `480P`/`1080P` 转换），不能传 `mode: "std"`（上游明确报错改用 `resolution`），也不支持 `4k`/`720p`；provider 不传 `mode` 字段。
 - **参数异步校验**：非法参数（如 duration 超界、非法 aspect_ratio）在 `submit` 时也返回 HTTP 200 + `task_id`（PENDING），约 0.5s 后由 `poll` 返回 `FAILED` + `InvalidParameter`；本地任务判 `failed` 并把上游 message 展示在卡片上。
 - **素材与图像限制**：`input.media.type` 仅支持 `first_frame` / `last_frame`（各最多 1 张），不支持 `refer` / `middle_frame` / `reference_image` / 主体 / 视频输入，也不传 `shot_type` / `multi_prompt` / `negative_prompt`。帧图要求 JPG/JPEG/PNG、宽和高 ≥300px、宽高比 2:5~5:2、≤30MB（未做前端预检，不符合时由上游报错展示）。输入内容需过可灵风控——实测人像生成图触发了 `Failure to pass the risk control system` 判 failed，纯风景图正常通过。
@@ -218,6 +219,7 @@ pnpm --filter @luminaflow/web start    # 需先 build；rewrites 目标取 API_I
 - `0003_agent.sql`：agent_sessions / agent_messages / agent_tool_calls（Agent 功能）；generation_records 加 `agent_session_id` 列，`conversation_id` 放宽为可空（Agent 任务不属于普通对话）
 - `0004_gpt_image_26.sql`：generation_records 加图片输出格式、complexity、GIF 帧数/帧时长、背景参数列（重试/重新编辑可完整还原）
 - `0005_nano_banana_3.sql`：加 Nano Banana 3 原生比例、位图分层数量与多图片产物 JSON 列（image_aspect_ratio / image_layer_count / image_assets）
+- `0006_kling_draft.sql`：加 Kling 样片转正 `draft_id`（转正源样片 ID）与 `sample_id`（产出样片 ID）两列
 - 老 MySQL 5.7 注意：utf8mb4 单键最长 767 字节，主键/唯一键 VARCHAR 上限 191（`_migrations.name` 等已按此设计）
 
 ### 关系图（文字版）
@@ -277,6 +279,7 @@ workflow_definitions 1 ──── n workflow_runs 1 ──── n workflow_st
 | image_background | VARCHAR(16) NULL | 图片背景（auto/transparent/opaque；透明仅 PNG） |
 | image_aspect_ratio / image_layer_count | VARCHAR(16) / INT NULL | Nano Banana 3 原生比例 / 位图分层数（0005 新增） |
 | image_assets | JSON NULL | 多图片产物 OSS keys（含主图；SVG+预览或全部分层，0005 新增） |
+| draft_id / sample_id | VARCHAR(64) NULL | Kling 样片转正（0006 新增）：`draft_id` 为转正任务使用的源样片 ID（`input.draft_id`，retry 沿用）；`sample_id` 为样片任务产出的样片 ID（`output.id`） |
 | status | VARCHAR(16) NOT NULL DEFAULT 'queued' | queued/running/succeeded/failed/**submit_unknown** |
 | provider_task_id | VARCHAR(64) NULL | 百炼远端任务 id |
 | video_path | VARCHAR(512) NULL | 产物 OSS key（assets/generated/&lt;videos&#124;images&gt;/&lt;userId&gt;/&lt;随机32位&gt;.&lt;mp4&#124;png&#124;jpg&#124;webp&#124;gif&#124;svg&gt;） |
@@ -342,6 +345,7 @@ workflow_definitions 1 ──── n workflow_runs 1 ──── n workflow_st
 - `POST /api/generations` — body 必填 `conversationId`，其余同前（creationType/mode/prompt/mediaIds/model/ratio/resolution/duration/audio/count/seed/promptExtend/watermark；**creationType=image 时用 imageSize/imageQuality/imageOutputFormat/imageComplexity/imageFrameCount/imageFrameDurationMs/imageBackground，素材仅 reference_image 且 ≤5 张**）。**事务写 generation_records + outbox_events，不直接入队**
 - `GET /api/generations?conversationId=` — 当前用户任务（可按对话过滤）+ 队列概览（OSS key 现签 6 小时签名 URL 下发）
 - `POST /api/generations/[id]/retry` — 人工重试（**新增**）：仅 failed / submit_unknown 可重试，置 queued + 新发件箱事件（条件 UPDATE 防并发重试）；**会重新计费**
+- `POST /api/generations/[id]/convert-draft` — Kling 480P 样片转 1080P 正片（body 可空或 `{ count?: 1-4 }`）：校验源任务属本人且为成功态 Kling 480P 样片（有 `sample_id`、非转正产物），以源 `sample_id` 作 `input.draft_id` 新建独立 1080P 任务（提示词/素材/时长/比例沿用样片），**每次转正独立计费**
 - `DELETE /api/generations/[id]` — 删除任务（限本人、**限终态 succeeded/failed/submit_unknown**，生成中返回 400）及产物 OSS 对象
 - `GET /api/uploads/policy?kind=image|audio|video|doc[&name=文件名]` — 签发 OSS PostObject 直传凭证（5 分钟有效）：node:crypto 手写 policy + HMAC-SHA1 签名，返回 `{host, OSSAccessKeyId, policy, signature, prefix, key, kind, maxMB}`；host 强制公网 endpoint（配置 region 为内网地址时自动去 `-internal` 后缀）
 - `POST /api/uploads/complete` — 浏览器 PostObject 直传 OSS 成功后登记资产，body `{key, size, lastModified?}`；校验登录 + key 归本人素材目录 + 扩展名过 detectKind，返回 `AssetObject`（含 1h 签名 url）。**不做 oss.put**
@@ -432,7 +436,7 @@ scripts/
 
 ## 测试与验收
 
-- 单测 **259 个**（packages/server 97 / apps/api 83 / apps/worker 79，共 26 个测试文件）：`pnpm test`，node:test + tsx，**不依赖真实 DB/Redis/OSS/模型/LLM**（fake 依赖注入）。
+- 单测 **264 个**（packages/server 98 / apps/api 85 / apps/worker 81，共 26 个测试文件）：`pnpm test`，node:test + tsx，**不依赖真实 DB/Redis/OSS/模型/LLM**（fake 依赖注入）。
 - `pnpm build` + `pnpm lint` + `pnpm typecheck` 必须零错误。
 - 集成验证用 Mock Provider：`.env` 设 `ENABLE_MOCK_PROVIDER=true`，provider 替换为 mock，不发起真实计费请求。
 - 旧 `scripts/test-prompt-text.mjs` 保留可用（prompt 提取纯函数单测）。
@@ -446,7 +450,7 @@ scripts/
 
 ## 已知限制
 
-- **真实供应商验证范围**：HappyWan 标准版已实测 480P/2 秒成功，Prime 已经用户真实生成验证；Kling 4.5 Preview 已实测 480P/3 秒文生视频与首帧生视频成功（API → outbox → BullMQ → submit/poll → 转存 OSS → 签名 GET 播放），并验证风控失败原因透传及参数 400 拦截；Nano Banana 3 已实测分层 SVG（SVG+PNG）、3 层位图（JPEG 背景+2 张透明 PNG）及 GIF 空响应。Wan3.0 / LaoZhang GPT Image 上线前仍需按实际线路小流量验证
+- **真实供应商验证范围**：HappyWan 标准版已实测 480P/2 秒成功，Prime 已经用户真实生成验证；Kling 4.5 Preview 已实测 480P/3 秒文生视频与首帧生视频成功（API → outbox → BullMQ → submit/poll → 转存 OSS → 签名 GET 播放），已实测 480P/3 秒样片经 `convert-draft` 转为 **1920×1080** 正片成功（上游 `usage.SR="1080"`、转存 OSS 播放正常），并验证风控失败原因透传及参数 400 拦截；Nano Banana 3 已实测分层 SVG（SVG+PNG）、3 层位图（JPEG 背景+2 张透明 PNG）及 GIF 空响应。Wan3.0 / LaoZhang GPT Image 上线前仍需按实际线路小流量验证
 - **行为变更**：同步图片请求被 worker 重启/崩溃中断后，任务转 `submit_unknown` 等人工重试（旧版是自动重新入队重提、会重新计费）；submit_unknown 不自动处理
 - running 视频任务兜底：超 30 分钟未完成或连续 20 次轮询失败自动置 failed（释放并发槽）
 - Wan3.0 的 21:9 为变通实现：UI/DB 记 21:9，submit 时转 `adaptive` 并在 prompt 开头注入「【生成比例】21:9」（见 `packages/server/src/providers/wan30.ts`）；HappyWan 与 Kling 4.5 原生支持 21:9，直接透传

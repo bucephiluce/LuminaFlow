@@ -11,7 +11,7 @@ import { fakeJob, makeTask, nullLogger, spy } from "./helpers";
 function makeDeps(over: Partial<VideoTransferDeps> = {}) {
   const release = spy(async () => {});
   const deleteObject = spy<[string], Promise<void>>(async () => {});
-  const succeedTransfer = spy<[number, string], Promise<boolean>>(async () => true);
+  const succeedTransfer = spy<[number, string, string?], Promise<boolean>>(async () => true);
   const failTask = spy<[number, string], Promise<boolean>>(async () => true);
   const deps: VideoTransferDeps = {
     getTask: async () =>
@@ -32,9 +32,24 @@ test("转存成功：条件 UPDATE 命中，置 succeeded 并释放槽", async (
   const { deps, succeedTransfer, release, deleteObject } = makeDeps();
   const { job } = fakeJob({ recordId: 1, videoUrl: "https://cdn/x.mp4" });
   await createVideoTransferProcessor(deps)(job);
-  assert.deepEqual(succeedTransfer.calls[0], [1, "assets/generated/videos/7/abc.mp4"]);
+  assert.deepEqual(succeedTransfer.calls[0], [1, "assets/generated/videos/7/abc.mp4", undefined]);
   assert.equal(deleteObject.calls.length, 0);
   assert.equal(release.calls.length, 1);
+});
+
+test("载荷带 sampleId：转存成功后透传给 succeedTransfer 落库", async () => {
+  const { deps, succeedTransfer } = makeDeps();
+  const { job } = fakeJob({
+    recordId: 1,
+    videoUrl: "https://cdn/x.mp4",
+    sampleId: "sample-uuid-1",
+  });
+  await createVideoTransferProcessor(deps)(job);
+  assert.deepEqual(succeedTransfer.calls[0], [
+    1,
+    "assets/generated/videos/7/abc.mp4",
+    "sample-uuid-1",
+  ]);
 });
 
 test("条件 UPDATE 0 行（任务已删/已终态）：删除刚传的孤儿对象", async () => {

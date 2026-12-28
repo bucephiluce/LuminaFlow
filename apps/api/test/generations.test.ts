@@ -492,3 +492,150 @@ test("Kling 4.5 不支持的分辨率/时长/参考模式/素材组合返回 400
 
   await app.close();
 });
+
+
+function sampleTaskRow(over: Record<string, unknown> = {}) {
+  return {
+    id: 901,
+    conversation_id: 1,
+    agent_session_id: null,
+    user_id: TEST_USER.id,
+    creation_type: "video",
+    provider: "kling",
+    provider_task_id: "task-sample-1",
+    sample_id: "sample-id-abc",
+    draft_id: null,
+    status: "succeeded",
+    mode: "text",
+    prompt: "原样片提示词",
+    media: "[]",
+    model: KLING_MODEL,
+    ratio: "21:9",
+    resolution: "480P",
+    duration: 8,
+    audio: 1,
+    prompt_extend: 0,
+    watermark: 1,
+    seed: null,
+    video_path: "assets/generated/videos/1/sample.mp4",
+    error: null,
+    created_at: new Date(0),
+    updated_at: new Date(0),
+    ...over,
+  };
+}
+
+function makeConvertDraftDb(originRow: Record<string, unknown> | null) {
+  const connCalls: { sql: string; args?: unknown[] }[] = [];
+  let nextId = 950;
+  const insertedRows = new Map<number, Record<string, unknown>>();
+  const db = {
+    query: async (sql: string, args?: unknown[]) => {
+      if (sql.startsWith("SELECT * FROM generation_records WHERE id = ?")) {
+        const rid = Number(args?.[0]);
+        if (originRow && rid === Number(originRow.id)) return [[originRow], []];
+        if (insertedRows.has(rid)) return [[insertedRows.get(rid)], []];
+      }
+      return [[], []];
+    },
+    getConnection: async () => ({
+      beginTransaction: async () => {},
+      commit: async () => {},
+      rollback: async () => {},
+      release: () => {},
+      query: async (sql: string, args: unknown[]) => {
+        connCalls.push({ sql, args });
+        if (sql.includes("INSERT INTO generation_records")) {
+          assert.equal((sql.match(/\?/g) ?? []).length, args.length);
+          const id = nextId++;
+          insertedRows.set(
+            id,
+            sampleTaskRow({
+              id,
+              status: "queued",
+              resolution: args[10],
+              ratio: args[9],
+              duration: args[11],
+              watermark: args[14],
+              draft_id: args[23],
+              prompt: args[6],
+              media: args[7],
+              model: args[8],
+              mode: args[5],
+              video_path: null,
+            })
+          );
+          return [{ insertId: id }, []];
+        }
+        return [{}, []];
+      },
+    }),
+  } as unknown as DbPool;
+  return { db, connCalls };
+}
+
+test("Kling 样片转正接口：校验源样片并创建 1080P + draft_id 独立任务", async () => {
+  const { db, connCalls } = makeConvertDraftDb(sampleTaskRow());
+  let provider = "";
+  const app = await buildApp(depsWithDb(db, (name) => { provider = name; }));
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/generations/901/convert-draft",
+    headers: { cookie: `${SESSION_COOKIE.name}=${validSessionCookie()}` },
+  });
+  assert.equal(res.statusCode, 201);
+  assert.equal(provider, "kling");
+  const insert = connCalls.find((c) => c.sql.includes("INSERT INTO generation_records"))!;
+  const args = insert.args!;
+  assert.equal(args[4], "kling");
+  assert.equal(args[5], "text");
+  assert.equal(args[6], "原样片提示词"); // 库中保留样片提示词供卡片展示
+  assert.equal(args[8], KLING_MODEL);
+  assert.equal(args[9], "21:9"); // 比例沿用样片
+  assert.equal(args[10], "1080P"); // 正片分辨率固定 1080P
+  assert.equal(args[11], 8); // 时长沿用样片
+  assert.equal(args[12], 1);
+  assert.equal(args[13], 0);
+  assert.equal(args[14], 1); // 水印沿用样片
+  assert.equal(args[23], "sample-id-abc"); // draft_id 写入独立列
+  assert.ok(connCalls.some((c) => c.sql.includes("INSERT INTO outbox_events")));
+  assert.equal(res.json().tasks[0].params.draftId, "sample-id-abc");
+  await app.close();
+});
+
+test("Kling 样片转正接口：非本人/不存在 404，非 480P 样片或非成功态/重复转正/非法 count 400", async () => {
+  const cases: [Record<string, unknown> | null, number][] = [
+    [null, 404],
+    [sampleTaskRow({ user_id: 999 }), 404],
+    [sampleTaskRow({ model: "wan3.0-video" }), 400],
+    [sampleTaskRow({ status: "running" }), 400],
+    [sampleTaskRow({ resolution: "1080P" }), 400],
+    [sampleTaskRow({ sample_id: null }), 400],
+    [sampleTaskRow({ draft_id: "prev-draft" }), 400],
+  ];
+  for (const [row, expectedStatus] of cases) {
+    const { db, connCalls } = makeConvertDraftDb(row);
+    const app = await buildApp(depsWithDb(db));
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/generations/901/convert-draft",
+      headers: { cookie: `${SESSION_COOKIE.name}=${validSessionCookie()}` },
+    });
+    assert.equal(res.statusCode, expectedStatus);
+    assert.equal(connCalls.filter((c) => c.sql.includes("INSERT INTO generation_records")).length, 0);
+    await app.close();
+  }
+
+  const { db } = makeConvertDraftDb(sampleTaskRow());
+  const app = await buildApp(depsWithDb(db));
+  for (const count of [0, 5, 1.5]) {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/generations/901/convert-draft",
+      headers: { cookie: `${SESSION_COOKIE.name}=${validSessionCookie()}`, "content-type": "application/json" },
+      payload: JSON.stringify({ count }),
+    });
+    assert.equal(res.statusCode, 400);
+  }
+  await app.close();
+});

@@ -38,16 +38,19 @@ export function createKlingProvider(config: AppConfig): GenerationProvider {
         .filter((m) => m.type === "first_frame" || m.type === "last_frame")
         .map((m) => ({ type: m.type, url: m.url }));
 
-      const res = await fetch(
-        `${baseUrl}/api/v1/services/aigc/video-generation/video-synthesis`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-            "X-DashScope-Async": "enable",
-          },
-          body: JSON.stringify({
+      // 样片转正片（input.draft_id）：上游禁止传 prompt/media/duration/aspect_ratio，全部沿用样片；
+      // resolution 固定 "1080p"（传 480p 报参数错误），watermark 可显式指定
+      const payload = input.draftId
+        ? {
+            model: input.model,
+            input: { draft_id: input.draftId },
+            parameters: {
+              resolution: "1080p",
+              audio: true,
+              watermark: input.watermark,
+            },
+          }
+        : {
             model: input.model,
             input: {
               ...(input.prompt ? { prompt: input.prompt } : {}),
@@ -60,7 +63,18 @@ export function createKlingProvider(config: AppConfig): GenerationProvider {
               audio: true,
               watermark: input.watermark,
             },
-          }),
+          };
+
+      const res = await fetch(
+        `${baseUrl}/api/v1/services/aigc/video-generation/video-synthesis`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+            "X-DashScope-Async": "enable",
+          },
+          body: JSON.stringify(payload),
           signal: AbortSignal.timeout(30_000),
         }
       );
@@ -91,7 +105,11 @@ export function createKlingProvider(config: AppConfig): GenerationProvider {
         case "RUNNING":
           return { status: "running" };
         case "SUCCEEDED":
-          return { status: "succeeded", videoUrl: data.output.video_url };
+          return {
+            status: "succeeded",
+            videoUrl: data.output.video_url,
+            sampleId: data.output.id || taskId,
+          };
         case "FAILED":
         case "CANCELED":
         case "UNKNOWN":

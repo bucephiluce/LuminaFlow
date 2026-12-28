@@ -12,7 +12,7 @@ import { fakeJob, makeTask, nullLogger, spy } from "./helpers";
 function makeDeps(over: Partial<VideoPollDeps> = {}) {
   const release = spy(async () => {});
   const failTask = spy<[number, string], Promise<boolean>>(async () => true);
-  const enqueueTransfer = spy<[number, string], Promise<void>>(async () => {});
+  const enqueueTransfer = spy<[number, string, string?], Promise<void>>(async () => {});
   const recordAttempt = spy(async () => {});
   const deps: VideoPollDeps = {
     getTask: async () =>
@@ -54,8 +54,21 @@ test("远端 succeeded + videoUrl：入队 video.transfer，槽位转交不释�
   });
   const { job } = fakeJob({ recordId: 1, pollCount: 0 });
   await createVideoPollProcessor(deps)(job);
-  assert.deepEqual(enqueueTransfer.calls[0], [1, "https://cdn/x.mp4"]);
+  assert.deepEqual(enqueueTransfer.calls[0], [1, "https://cdn/x.mp4", undefined]);
   assert.equal(release.calls.length, 0);
+});
+
+test("远端 succeeded 带 sampleId：随 video.transfer 入队透传", async () => {
+  const { deps, enqueueTransfer } = makeDeps({
+    poll: async () => ({
+      status: "succeeded",
+      videoUrl: "https://cdn/x.mp4",
+      sampleId: "sample-uuid-1",
+    }),
+  });
+  const { job } = fakeJob({ recordId: 1, pollCount: 0 });
+  await createVideoPollProcessor(deps)(job);
+  assert.deepEqual(enqueueTransfer.calls[0], [1, "https://cdn/x.mp4", "sample-uuid-1"]);
 });
 
 test("超龄 30 分钟：置 failed 且释放槽恰好一次", async () => {

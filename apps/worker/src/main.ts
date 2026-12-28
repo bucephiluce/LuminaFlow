@@ -275,9 +275,13 @@ async function main(): Promise<void> {
     poll: (name, tid) => providers.get(name).poll(tid),
     failTask: (id, error) => failTask(db, id, error),
     recordAttempt,
-    enqueueTransfer: (recordId, videoUrl) =>
+    enqueueTransfer: (recordId, videoUrl, sampleId) =>
       queues.video
-        .add("video.transfer", { recordId, videoUrl }, videoTransferJobOpts(recordId))
+        .add(
+          "video.transfer",
+          { recordId, videoUrl, ...(sampleId ? { sampleId } : {}) },
+          videoTransferJobOpts(recordId)
+        )
         .then(() => {}),
     onTerminal: onAgentTerminal,
     logger,
@@ -288,7 +292,8 @@ async function main(): Promise<void> {
     release: () => limiter.release("video"),
     saveVideo: (userId, url) => mediaStore.saveVideo(userId, url),
     deleteObject: (key) => oss.delete(key).then(() => {}),
-    succeedTransfer: (id, key) => succeedTransfer(db, id, key),
+    succeedTransfer: (id, key, sampleId) =>
+      succeedTransfer(db, id, key, undefined, sampleId),
     failTask: (id, error) => failTask(db, id, error),
     recordAttempt,
     onTerminal: onAgentTerminal,

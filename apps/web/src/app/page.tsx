@@ -411,7 +411,14 @@ function buildInfoRows(task: GenerationTask): [string, string][] {
     ["模型", modelLabelOf(p.model)],
     ["模式", MODE_LABEL[p.mode]],
     ["比例", RATIOS.find((r) => r.value === p.ratio)?.label ?? p.ratio],
-    ["分辨率", p.resolution],
+    [
+      "分辨率",
+      p.draftId
+        ? `${p.resolution}（样片转正）`
+        : p.model.startsWith("kling/") && p.resolution === "480P"
+          ? "480P（样片）"
+          : p.resolution,
+    ],
     ["时长", p.duration === -1 ? "智能时长" : `${p.duration}s`],
     ["声音", p.audio ? "含音轨" : "无音轨"],
     ...(p.seed !== undefined ? [["Seed", String(p.seed)] as [string, string]] : []),
@@ -435,6 +442,7 @@ function TaskCard({
   onDelete,
   onReEdit,
   onRetry,
+  onConvertDraft,
   onPlay,
 }: {
   task: GenerationTask;
@@ -442,10 +450,17 @@ function TaskCard({
   onDelete: (id: string) => void;
   onReEdit: (task: GenerationTask) => void;
   onRetry: (id: string) => void;
+  onConvertDraft: (task: GenerationTask) => void;
   onPlay: (task: GenerationTask) => void;
 }) {
   const p = task.params;
   const isImageTask = task.creationType === "image";
+  const canConvertDraft =
+    task.status === "succeeded" &&
+    p.model.startsWith("kling/") &&
+    p.resolution === "480P" &&
+    !p.draftId &&
+    !!task.sampleId;
   const [infoPos, setInfoPos] = useState<{ left: number; bottom: number } | null>(
     null
   );
@@ -641,7 +656,16 @@ function TaskCard({
             耗时 {formatElapsed(task.updatedAt - task.createdAt)}
           </span>
         )}
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {canConvertDraft && (
+            <button
+              onClick={() => onConvertDraft(task)}
+              title={`转为 1080P 正片（沿用样片提示词/素材/时长/比例，按 ${p.duration} 秒 × 1.5 元/秒 计费）`}
+              className={`${pillCls} whitespace-nowrap text-xs`}
+            >
+              转为正片
+            </button>
+          )}
           {task.status === "succeeded" && task.videoKey && (
             <button
               onClick={() =>
@@ -2242,6 +2266,34 @@ export default function Home() {
     await refresh();
   }
 
+  /** Kling 480P 样片转 1080P 正片（新建独立计费任务，提示词/素材/时长/比例沿用样片） */
+  async function handleConvertDraft(task: GenerationTask) {
+    const duration = task.params.duration;
+    const cost = (duration * 1.5).toFixed(1);
+    if (
+      !window.confirm(
+        `将该 480P 样片转为 1080P 正片？\n沿用样片的提示词、素材、时长（${duration} 秒）与宽高比，按 1080P 单价 1.5 元/秒 计费（约 ${cost} 元）。样片本身保留不删除。`
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await fetch(`/api/generations/${task.id}/convert-draft`, {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error ?? "提交转正任务失败");
+        return;
+      }
+      showToast("已提交 1080P 正片任务");
+      await refresh();
+      setTimeout(() => scrollToBottom(), 100);
+    } catch {
+      showToast("网络错误，提交失败");
+    }
+  }
+
   /** 清空 prompt（编辑器 DOM + state），素材芯片与参数不动 */
   function clearPrompt() {
     if (editorRef.current) editorRef.current.innerHTML = "";
@@ -3730,6 +3782,7 @@ export default function Home() {
                   onDelete={handleDelete}
                   onReEdit={(task) => void handleReEdit(task)}
                   onRetry={(id) => void handleRetry(id)}
+                  onConvertDraft={(task) => void handleConvertDraft(task)}
                   onPlay={(task) => {
                     // 打开详情弹窗前暂停页面上所有视频，只让弹窗里的播放
                     document.querySelectorAll("video").forEach((v) => v.pause());

@@ -32,6 +32,7 @@ export type PollErrorKind = "http" | "network" | "local";
 export interface PollResult {
   status: PollStatus;
   videoUrl?: string; // SUCCEEDED 时的远端视频地址（有效期有限，需尽快下载）
+  sampleId?: string; // SUCCEEDED 时的样片 ID（Kling output.id，供后续 draft_id 转 1080P 正片）
   imageBase64?: string; // SUCCEEDED 时的图片产物 base64（未注入 onImageReady 时的兜底，队列解码转存 OSS）
   imagePath?: string; // SUCCEEDED 时图片产物已落 OSS 的 key（经 onImageReady 回调转存，队列直接引用）
   imagePaths?: string[]; // 多图产物已落 OSS 的 keys（经 onImagesReady 回调转存）

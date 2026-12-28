@@ -34,8 +34,8 @@ export interface VideoPollDeps {
     error?: string;
     meta?: Record<string, unknown>;
   }): Promise<void>;
-  /** 入队 video.transfer（载荷 {recordId, videoUrl}，jobId vtr-<recordId>） */
-  enqueueTransfer(recordId: number, videoUrl: string): Promise<void>;
+  /** 入队 video.transfer（载荷 {recordId, videoUrl, sampleId?}，jobId vtr-<recordId>） */
+  enqueueTransfer(recordId: number, videoUrl: string, sampleId?: string): Promise<void>;
   /** Agent 终态钩子（判赢后调用；main 注入投 agent.progress，无 agentSessionId 为 no-op） */
   onTerminal?(task: GenerationTask, outcome: "succeeded" | "failed" | "submit_unknown"): Promise<void>;
   logger: WorkerLogger;
@@ -98,7 +98,7 @@ export function createVideoPollProcessor(deps: VideoPollDeps) {
 
       // succeeded
       if (result.videoUrl) {
-        await deps.enqueueTransfer(recordId, result.videoUrl);
+        await deps.enqueueTransfer(recordId, result.videoUrl, result.sampleId);
         await deps.recordAttempt({
           recordId,
           kind: "video.poll",

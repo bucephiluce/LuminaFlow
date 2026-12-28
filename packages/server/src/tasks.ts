@@ -28,6 +28,8 @@ export interface TaskRow {
   creation_type: string;
   provider: string;
   provider_task_id: string | null;
+  draft_id?: string | null;
+  sample_id?: string | null;
   status: TaskStatus;
   mode: GenerationParams["mode"];
   prompt: string | null;
@@ -72,6 +74,7 @@ export function rowToTask(row: TaskRow): GenerationTask {
     creationType,
     provider: row.provider,
     providerTaskId: row.provider_task_id ?? undefined,
+    sampleId: row.sample_id ?? undefined,
     status: row.status,
     params: {
       mode: row.mode,
@@ -85,6 +88,7 @@ export function rowToTask(row: TaskRow): GenerationTask {
       resolution: isImage ? "720P" : row.resolution,
       duration: row.duration,
       audio: !!row.audio,
+      draftId: row.draft_id ?? undefined,
       promptExtend: !!row.prompt_extend,
       watermark: !!row.watermark,
       seed: row.seed ?? undefined,
@@ -291,17 +295,22 @@ export function succeedTransfer(
   db: DbPool,
   id: number,
   videoPath: string,
-  imagePaths?: string[]
+  imagePaths?: string[],
+  sampleId?: string
 ): Promise<boolean> {
+  const setSample = sampleId ? ", sample_id = ?" : "";
+  const sampleArgs = sampleId ? [sampleId] : [];
   return condUpdate(
     db,
     imagePaths
       ? `UPDATE generation_records
-         SET status = 'succeeded', video_path = ?, image_assets = ?
+         SET status = 'succeeded', video_path = ?, image_assets = ?${setSample}
          WHERE id = ? AND status = 'running'`
-      : `UPDATE generation_records SET status = 'succeeded', video_path = ?
+      : `UPDATE generation_records SET status = 'succeeded', video_path = ?${setSample}
          WHERE id = ? AND status = 'running'`,
-    imagePaths ? [videoPath, JSON.stringify(imagePaths), id] : [videoPath, id]
+    imagePaths
+      ? [videoPath, JSON.stringify(imagePaths), ...sampleArgs, id]
+      : [videoPath, ...sampleArgs, id]
   );
 }
 

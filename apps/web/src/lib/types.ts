@@ -84,6 +84,7 @@ export interface GenerationParams {
   ratio: "adaptive" | "16:9" | "21:9" | "9:16" | "1:1" | "4:3" | "3:4"; // Wan3.0 的 21:9 由 provider 变通，HappyWan/Kling 原生支持
   duration: number; // Wan3.0 2-30 秒、HappyWan 2-45 秒（-1 智能时长），Kling 4.5 为 3-45 秒整数
   audio: boolean; // 是否含音轨
+  draftId?: string; // Kling 样片转正片的源样片 ID（非空表示该任务由样片转正生成）
   promptExtend: boolean; // 智能改写
   watermark: boolean;
   seed?: number;
@@ -107,6 +108,7 @@ export interface GenerationTask {
   creationType: CreationType; // 创作类型（video/image）
   provider: string; // provider 注册名，如 "wan30"
   providerTaskId?: string; // 远端任务 id（submit 成功后写入）
+  sampleId?: string; // 产出样片 ID（Kling 480P 样片 14 天内可转为 1080P 正片）
   status: TaskStatus;
   remoteStatus?: string; // 远端原始状态（PENDING/RUNNING/...）
   params: GenerationParams;
