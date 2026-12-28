@@ -581,3 +581,106 @@ test("create_video_tasks：Kling 4.5 参考图超过 2 张报错不落任务，p
   assert.equal(args[10], "480P");
   assert.equal(args[11], 5);
 });
+
+
+test("create_video_tasks：PixVerse V7 参考图映射 reference_image，支持 2K/3:2、3-60 秒并对非法时长回落 5 秒", async () => {
+  const { db, connCalls } = makeFakeDb();
+  const tools = buildAgentTools(
+    makeDeps({
+      db,
+      modelPrefs: {
+        imageModel: "gpt-image-2-vip",
+        videoModel: "pixverse/pixverse-v7-r2v",
+        videoResolution: "2K",
+        videoRatio: "3:2",
+      },
+    })
+  );
+  const out = JSON.parse(
+    (await findTool(tools, "create_video_tasks").invoke({
+      items: [
+        {
+          prompt: "参考图角色走动",
+          referenceAssetKeys: ["assets/images/7/a.png", "assets/images/7/b.png"],
+          duration: 60,
+          audio: false,
+        },
+        {
+          prompt: "指定比例与清晰度",
+          referenceAssetKeys: ["assets/images/7/a.png"],
+          resolution: "720P",
+          ratio: "16:9",
+          duration: -1,
+        },
+      ],
+    })) as string
+  );
+  assert.equal(out.recordIds.length, 2);
+  const inserts = connCalls.filter((c) => c.sql.includes("INSERT INTO generation_records"));
+  assert.equal(inserts.length, 2);
+
+  const a1 = inserts[0].args as unknown[];
+  assert.equal(a1[4], "pixverse");
+  assert.equal(a1[5], "reference");
+  assert.deepEqual(JSON.parse(a1[7] as string), [
+    { type: "reference_image", key: "assets/images/7/a.png" },
+    { type: "reference_image", key: "assets/images/7/b.png" },
+  ]);
+  assert.equal(a1[8], "pixverse/pixverse-v7-r2v");
+  assert.equal(a1[9], "3:2"); // 继承 prefs 的 3:2
+  assert.equal(a1[10], "2K"); // 继承 prefs 的 2K
+  assert.equal(a1[11], 60);
+  assert.equal(a1[12], 0);
+  assert.equal(a1[13], 0);
+
+  const a2 = inserts[1].args as unknown[];
+  assert.equal(a2[9], "16:9");
+  assert.equal(a2[10], "720P");
+  assert.equal(a2[11], 5); // -1 智能时长非法 → 回落 5 秒
+  assert.equal(a2[12], 1);
+});
+
+test("create_video_tasks：PixVerse V7 空参考或超 30 张报错不落任务，普通模型参考图上限仍为 10 张", async () => {
+  const { db, poolCalls, connCalls } = makeFakeDb();
+  const pvTools = buildAgentTools(
+    makeDeps({
+      db,
+      modelPrefs: { imageModel: "gpt-image-2-vip", videoModel: "pixverse/pixverse-v7-r2v" },
+    })
+  );
+  const empty = JSON.parse(
+    (await findTool(pvTools, "create_video_tasks").invoke({
+      items: [{ prompt: "纯文生不应允许" }],
+    })) as string
+  );
+  assert.match(empty.error, /至少需要 1 张参考图/);
+  assert.equal(connCalls.filter((c) => c.sql.includes("INSERT INTO generation_records")).length, 0);
+  assert.equal(lastToolCallRecord(poolCalls)[5], "failed");
+
+  // 31 张由 zod schema（max 30）在工具入口直接拒绝（抛错，不进入执行函数）
+  await assert.rejects(
+    findTool(pvTools, "create_video_tasks").invoke({
+      items: [
+        {
+          prompt: "31 张参考图",
+          referenceAssetKeys: Array.from({ length: 31 }, (_, i) => `assets/images/7/r${i}.png`),
+        },
+      ],
+    })
+  );
+  assert.equal(connCalls.filter((c) => c.sql.includes("INSERT INTO generation_records")).length, 0);
+
+  const wanTools = buildAgentTools(makeDeps({ db }));
+  const wanMany = JSON.parse(
+    (await findTool(wanTools, "create_video_tasks").invoke({
+      items: [
+        {
+          prompt: "普通模型 11 张参考图",
+          referenceAssetKeys: Array.from({ length: 11 }, (_, i) => `assets/images/7/w${i}.png`),
+        },
+      ],
+    })) as string
+  );
+  assert.match(wanMany.error, /最多 10 张/);
+  assert.equal(connCalls.filter((c) => c.sql.includes("INSERT INTO generation_records")).length, 0);
+});

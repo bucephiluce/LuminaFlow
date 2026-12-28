@@ -41,7 +41,7 @@ export const AgentModelPrefsSchema = Type.Object({
   imageQuality: Type.Optional(Type.String()),
   /** 视频比例（Wan3.0 的 21:9 由 provider 注入 prompt；HappyWan / Kling 原生支持） */
   videoRatio: Type.Optional(Type.String()),
-  /** 视频清晰度（480P/720P/1080P） */
+  /** 视频清晰度（480P/720P/1080P；PixVerse 另支持 2K） */
   videoResolution: Type.Optional(Type.String()),
 });
 export type AgentModelPrefs = Static<typeof AgentModelPrefsSchema>;

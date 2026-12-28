@@ -639,3 +639,145 @@ test("Kling 样片转正接口：非本人/不存在 404，非 480P 样片或非
   }
   await app.close();
 });
+
+
+const PIXVERSE_MODEL = "pixverse/pixverse-v7-r2v";
+
+function pvMedia(type: string, name: string) {
+  const dir = type === "reference_video" ? "videos" : type === "reference_audio" ? "audios" : type === "file" ? "docs" : "images";
+  return { type, key: `assets/${dir}/${TEST_USER.id}/${name}` };
+}
+
+test("PixVerse V7 全能参考：图/视频/音频混传、2K/3:2/60秒/seed 落库并路由 pixverse", async () => {
+  const { db, connCalls } = makeDb();
+  let provider = "";
+  const app = await buildApp(depsWithDb(db, (name) => { provider = name; }));
+  const res = await app.inject(
+    post({
+      creationType: "video",
+      model: PIXVERSE_MODEL,
+      mode: "reference",
+      prompt: "让图1的角色跳起舞来",
+      mediaIds: [
+        pvMedia("reference_image", "a.png"),
+        pvMedia("reference_video", "b.mp4"),
+        pvMedia("reference_audio", "c.mp3"),
+      ],
+      ratio: "3:2",
+      resolution: "2K",
+      duration: 60,
+      audio: false,
+      promptExtend: true,
+      seed: 12345,
+      watermark: true,
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  assert.equal(provider, "pixverse");
+  const args = imageInsert(connCalls);
+  assert.equal(args[4], "pixverse");
+  assert.equal(args[5], "reference");
+  assert.deepEqual(JSON.parse(String(args[7])), [
+    pvMedia("reference_image", "a.png"),
+    pvMedia("reference_video", "b.mp4"),
+    pvMedia("reference_audio", "c.mp3"),
+  ]);
+  assert.equal(args[8], PIXVERSE_MODEL);
+  assert.equal(args[9], "3:2");
+  assert.equal(args[10], "2K");
+  assert.equal(args[11], 60);
+  assert.equal(args[12], 0); // audio 可关（有声无声同价）
+  assert.equal(args[13], 0); // 不支持智能改写
+  assert.equal(args[14], 1); // 水印透传
+  assert.equal(args[15], 12345); // seed 支持
+  assert.equal(args[23], null); // 非样片转正任务 draft_id 为空
+  await app.close();
+});
+
+test("PixVerse V7 缺省参数默认 720P / 5 秒 / 16:9，支持纯音频参考（具体比例）", async () => {
+  const { db, connCalls } = makeDb();
+  const app = await buildApp(depsWithDb(db));
+  const res = await app.inject(
+    post({
+      creationType: "video",
+      model: PIXVERSE_MODEL,
+      prompt: "跟着这段旋律生成画面",
+      mediaIds: [pvMedia("reference_audio", "voice.mp3")],
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  const args = imageInsert(connCalls);
+  assert.equal(args[9], "16:9");
+  assert.equal(args[10], "720P");
+  assert.equal(args[11], 5);
+  assert.equal(args[12], 1);
+  assert.equal(args[15], null);
+  await app.close();
+});
+
+test("PixVerse V7 非法模式/素材/比例/分辨率/时长/seed 组合返回 400", async () => {
+  const { db } = makeDb();
+  const app = await buildApp(depsWithDb(db));
+  const img = (n: string) => pvMedia("reference_image", `${n}.png`);
+  const vid = (n: string) => pvMedia("reference_video", `${n}.mp4`);
+  const aud = (n: string) => pvMedia("reference_audio", `${n}.mp3`);
+  const base = { creationType: "video", model: PIXVERSE_MODEL, mode: "reference", prompt: "测试提示词" };
+
+  const cases: { payload: Record<string, unknown>; pattern: RegExp }[] = [
+    { payload: { ...base, mode: "text", mediaIds: [img("a")] }, pattern: /全能参考/ },
+    { payload: { ...base, mode: "text", mediaIds: [] }, pattern: /全能参考/ },
+    { payload: { ...base, mode: "frames", mediaIds: [{ type: "first_frame", key: `assets/images/${TEST_USER.id}/f.png` }] }, pattern: /全能参考/ },
+    { payload: { ...base, mediaIds: [] }, pattern: /至少上传 1 个参考素材/ },
+    { payload: { ...base, prompt: "  ", mediaIds: [img("a")] }, pattern: /必须填写提示词/ },
+    { payload: { ...base, mediaIds: [img("a"), pvMedia("file", "d.pdf")] }, pattern: /只支持参考图\/参考视频\/参考音频/ },
+    { payload: { ...base, mediaIds: [{ type: "link", url: "https://example.com" }] }, pattern: /只支持参考图\/参考视频\/参考音频/ },
+    { payload: { ...base, mediaIds: Array.from({ length: 31 }, (_, i) => img(`i${i}`)) }, pattern: /最多 30/ },
+    { payload: { ...base, mediaIds: Array.from({ length: 6 }, (_, i) => vid(`v${i}`)) }, pattern: /最多 5/ },
+    { payload: { ...base, mediaIds: Array.from({ length: 6 }, (_, i) => aud(`u${i}`)) }, pattern: /最多 5/ },
+    { payload: { ...base, mediaIds: [img("a")], resolution: "4K" }, pattern: /480P\/720P\/1080P\/2K/ },
+    { payload: { ...base, mediaIds: [img("a")], resolution: "720p" }, pattern: /480P\/720P\/1080P\/2K/ },
+    { payload: { ...base, mediaIds: [img("a")], duration: -1 }, pattern: /3-60/ },
+    { payload: { ...base, mediaIds: [img("a")], duration: 2 }, pattern: /3-60/ },
+    { payload: { ...base, mediaIds: [img("a")], duration: 61 }, pattern: /3-60/ },
+    { payload: { ...base, mediaIds: [img("a")], duration: 3.5 }, pattern: /3-60/ },
+    { payload: { ...base, mediaIds: [aud("only")], ratio: "adaptive" }, pattern: /纯音频参考不支持自适应/ },
+    { payload: { ...base, mediaIds: [img("a")], seed: 2147483648 }, pattern: /seed/ },
+    { payload: { ...base, mediaIds: [img("a")], seed: -2 }, pattern: /seed/ },
+  ];
+  for (const c of cases) {
+    const res = await app.inject(post(c.payload));
+    assert.equal(res.statusCode, 400, JSON.stringify(c.payload));
+    assert.match(res.json().error, c.pattern);
+  }
+
+  // 上限边界合法：30 图 + 5 视频 + 5 音频（共 40 个参考素材）可提交，duration 3 秒合法
+  const okBoundary = await app.inject(
+    post({
+      ...base,
+      duration: 3,
+      resolution: "480P",
+      ratio: "2:3",
+      mediaIds: [
+        ...Array.from({ length: 30 }, (_, i) => img(`ok${i}`)),
+        ...Array.from({ length: 5 }, (_, i) => vid(`okv${i}`)),
+        ...Array.from({ length: 5 }, (_, i) => aud(`oku${i}`)),
+      ],
+    })
+  );
+  assert.equal(okBoundary.statusCode, 201);
+
+  // 非 PixVerse 模型不开放 2K / 3:2：2K 回落 720P、3:2 回落 16:9（与既有白名单回落行为一致）
+  const happy = await app.inject(
+    post({
+      creationType: "video",
+      model: "happywan-prime",
+      mode: "reference",
+      prompt: "测试",
+      resolution: "2K",
+      ratio: "3:2",
+      duration: 5,
+    })
+  );
+  assert.equal(happy.statusCode, 201);
+  await app.close();
+});

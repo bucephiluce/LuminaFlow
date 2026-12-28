@@ -1333,3 +1333,64 @@ test("regenerate-video：Kling 任务按 kling 分流并校验 3-45 秒整数时
   assert.match(bad.json().error, /时长参数非法/);
   await app2.close();
 });
+
+
+test("创建会话：接受 PixVerse V7 视频模型与 2K 清晰度偏好", async () => {
+  const { db } = makeDb(defaultOnQuery());
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions", {
+      modelPrefs: { videoModel: "pixverse/pixverse-v7-r2v", videoResolution: "2K" },
+    })
+  );
+  assert.equal(res.statusCode, 201);
+  await app.close();
+});
+
+test("regenerate-video：PixVerse 任务按 pixverse 分流并支持 2K/60 秒/3:2，非法时长拒绝", async () => {
+  const { db, connCalls } = makeDb(
+    regenVideoOnQuery(
+      videoTaskRow({
+        provider: "pixverse",
+        model: "pixverse/pixverse-v7-r2v",
+        mode: "reference",
+        resolution: "2K",
+        ratio: "3:2",
+        duration: 60,
+      })
+    )
+  );
+  const app = await buildApp(makeDeps({ db }));
+  const res = await app.inject(
+    authedPost("/api/agent/sessions/11/regenerate-video", { recordId: 88, prompt: "镜头缓慢推近" })
+  );
+  assert.equal(res.statusCode, 201);
+  const insert = connCalls.find((c) => c.sql.includes("INSERT INTO generation_records"))!;
+  const a = insert.args as unknown[];
+  assert.equal(a[4], "pixverse");
+  assert.equal(a[5], "reference");
+  assert.equal(a[8], "pixverse/pixverse-v7-r2v");
+  assert.equal(a[9], "3:2");
+  assert.equal(a[10], "2K");
+  assert.equal(a[11], 60);
+  await app.close();
+
+  for (const badDuration of [-1, 61, 2]) {
+    const { db: db2 } = makeDb(
+      regenVideoOnQuery(
+        videoTaskRow({
+          provider: "pixverse",
+          model: "pixverse/pixverse-v7-r2v",
+          duration: badDuration,
+        })
+      )
+    );
+    const app2 = await buildApp(makeDeps({ db: db2 }));
+    const bad = await app2.inject(
+      authedPost("/api/agent/sessions/11/regenerate-video", { recordId: 88, prompt: "x" })
+    );
+    assert.equal(bad.statusCode, 400);
+    assert.match(bad.json().error, /时长参数非法/);
+    await app2.close();
+  }
+});

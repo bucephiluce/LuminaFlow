@@ -34,6 +34,7 @@ const IMAGE_TIERS = ["1K", "2K", "4K"] as const;
 /** 视频比例（与 contracts AGENT_VIDEO_RATIOS 同源；auto=自适应） */
 const VIDEO_RATIOS = ["auto", "16:9", "4:3", "1:1", "3:4", "9:16", "21:9"] as const;
 const VIDEO_RESOLUTIONS = ["480P", "720P", "1080P"] as const;
+const PIXVERSE_VIDEO_RESOLUTIONS = ["480P", "720P", "1080P", "2K"] as const;
 
 /** 宽高比小矩形线框图标（与 page.tsx format 弹层同款；auto 用虚线框） */
 function RatioIcon({ ratio }: { ratio: string }) {
@@ -312,7 +313,9 @@ export default function PreferencePanel({
                     <PillGroup
                       options={(prefs.videoModel?.startsWith("kling/")
                         ? ["480P", "1080P"]
-                        : VIDEO_RESOLUTIONS
+                        : prefs.videoModel?.startsWith("pixverse/")
+                          ? PIXVERSE_VIDEO_RESOLUTIONS
+                          : VIDEO_RESOLUTIONS
                       ).map((r) => ({
                         value: r as string,
                         label: r,
@@ -339,7 +342,16 @@ export default function PreferencePanel({
                               prefs.videoResolution === "1080P"
                               ? prefs.videoResolution
                               : "1080P"
-                            : prefs.videoResolution,
+                            : v.startsWith("pixverse/")
+                              ? prefs.videoResolution === "480P" ||
+                                prefs.videoResolution === "720P" ||
+                                prefs.videoResolution === "1080P" ||
+                                prefs.videoResolution === "2K"
+                                ? prefs.videoResolution
+                                : "720P"
+                              : prefs.videoResolution === "2K"
+                                ? "720P"
+                                : prefs.videoResolution,
                         })
                       }
                     />

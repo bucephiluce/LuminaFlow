@@ -57,6 +57,7 @@ const VIDEO_MODELS = [
   "happywan",
   "happywan-prime",
   "kling/kling-v4.5-preview-video-generation",
+  "pixverse/pixverse-v7-r2v",
 ];
 const IMAGE_MODELS = [
   "gpt-image-2-vip",
@@ -552,10 +553,11 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
         // 时长/比例/清晰度按 generations 路由口径兜底校验（数据来自本库，正常必合法）
         const p = origin.params;
         const isKling = p.model.startsWith("kling/");
+        const isPixVerse = p.model.startsWith("pixverse/");
         const duration = p.duration;
-        const maxDuration = isKling || p.model.startsWith("happywan") ? 45 : 30;
-        const durationValid = isKling
-          ? Number.isInteger(duration) && duration >= 3 && duration <= 45
+        const maxDuration = isKling || p.model.startsWith("happywan") ? 45 : isPixVerse ? 60 : 30;
+        const durationValid = isKling || isPixVerse
+          ? Number.isInteger(duration) && duration >= 3 && duration <= maxDuration
           : Number.isInteger(duration) &&
             duration !== 0 &&
             duration >= -1 &&
@@ -567,19 +569,29 @@ export function agentRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
             .send({ error: "原任务的时长参数非法，无法沿用再生" });
         }
         const RATIOS = ["adaptive", "16:9", "21:9", "9:16", "1:1", "4:3", "3:4"];
+        const PIXVERSE_RATIOS = [...RATIOS, "3:2", "2:3"];
         const RESOLUTIONS = ["480P", "720P", "1080P"];
+        const PIXVERSE_RESOLUTIONS = ["480P", "720P", "1080P", "2K"];
         const params: GenerationParams = {
           ...p,
           prompt,
           media: p.media.map((m) => ({ ...m })),
-          ratio: RATIOS.includes(p.ratio) ? p.ratio : isKling ? "16:9" : "adaptive",
+          ratio: (isPixVerse ? PIXVERSE_RATIOS : RATIOS).includes(p.ratio)
+            ? p.ratio
+            : isKling || isPixVerse
+              ? "16:9"
+              : "adaptive",
           resolution: isKling
             ? p.resolution === "480P" || p.resolution === "1080P"
               ? p.resolution
               : "1080P"
-            : RESOLUTIONS.includes(p.resolution)
-              ? p.resolution
-              : "720P",
+            : isPixVerse
+              ? PIXVERSE_RESOLUTIONS.includes(p.resolution)
+                ? p.resolution
+                : "720P"
+              : RESOLUTIONS.includes(p.resolution)
+                ? p.resolution
+                : "720P",
           audio: isKling ? true : p.audio,
         };
         const recordIds = await dispatchGenerationTx(db, {

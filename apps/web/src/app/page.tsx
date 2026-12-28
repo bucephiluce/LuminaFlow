@@ -140,6 +140,16 @@ const KLING_MODES: { value: GenMode; label: string }[] = [
   { value: "frames", label: "首尾帧" },
 ];
 const KLING_RESOLUTIONS = ["480P", "1080P"] as const;
+// PixVerse V7 为参考生视频：仅全能参考模式（至少 1 个参考素材 + prompt），支持 2K 与 3:2/2:3
+const PIXVERSE_MODES: { value: GenMode; label: string }[] = [
+  { value: "reference", label: "全能模式" },
+];
+const PIXVERSE_RESOLUTIONS = ["480P", "720P", "1080P", "2K"] as const;
+const PIXVERSE_RATIOS: { value: string; label: string }[] = [
+  ...RATIOS,
+  { value: "3:2", label: "3:2" },
+  { value: "2:3", label: "2:3" },
+];
 
 /** 素材编号前缀（与 API 引用规则一致；实现已抽至 @/lib/promptPills，Agent composer 共用） */
 const ACCEPT: Record<UploadKind, string> = {
@@ -478,6 +488,8 @@ function TaskCard({
         "1:1": "aspect-square",
         "4:3": "aspect-[4/3]",
         "3:4": "aspect-[3/4]",
+        "3:2": "aspect-[3/2]",
+        "2:3": "aspect-[2/3]",
       }[p.ratio as string];
   const aspectClass = ratioClass ?? "aspect-video";
   const imagePaths = task.imagePaths?.length
@@ -756,7 +768,7 @@ function ChipThumb({ chip }: { chip: Chip }) {
 
 let chipSeq = 0;
 
-/** 自绘时长滑块（Wan3.0 2-30s，HappyWan 2-45s，Kling 4.5 3-45s） */
+/** 自绘时长滑块（Wan3.0 2-30s，HappyWan 2-45s，Kling 4.5 3-45s，PixVerse 3-60s） */
 function DurationSlider({
   value,
   min = 2,
@@ -900,11 +912,15 @@ export default function Home() {
   const imageRefLimit = isNanoBanana(model) ? 14 : 5;
   const isHappyWan = model.startsWith("happywan");
   const isKling = model.startsWith("kling/");
-  const videoDurationMax = isHappyWan || isKling ? 45 : 30;
-  const videoDurationMin = isKling ? 3 : 2;
+  const isPixVerse = model.startsWith("pixverse/");
+  const smartDurationActive = smartDuration && !isKling && !isPixVerse;
+  const videoDurationMax = isHappyWan || isKling ? 45 : isPixVerse ? 60 : 30;
+  const videoDurationMin = isKling || isPixVerse ? 3 : 2;
   const videoMediaLimits = isHappyWan
     ? { image: 50, video: 10, audio: 10 }
-    : { image: 10, video: 5, audio: 5 };
+    : isPixVerse
+      ? { image: 30, video: 5, audio: 5 }
+      : { image: 10, video: 5, audio: 5 };
   // Agent 模式：主区域换 AgentPanel、composer 换 AgentComposer（视频/图片参数区整体隐藏）
   const isAgent = creationType === "agent";
 
@@ -1007,7 +1023,8 @@ export default function Home() {
     hasImageRefs,
   ]);
 
-  // 视频参数按模型能力收敛：Kling 4.5 仅 480P/1080P、3-45 整数秒、文生/首尾帧，不支持智能时长与全能参考
+  // 视频参数按模型能力收敛：Kling 4.5 仅 480P/1080P、3-45 整数秒、文生/首尾帧；
+  // PixVerse V7 仅全能参考、480P-2K、3-60 整数秒；两者均不支持智能时长
   useEffect(() => {
     if (isImage) return;
     if (isKling) {
@@ -1017,10 +1034,20 @@ export default function Home() {
         setDuration(Math.min(45, Math.max(3, Math.round(duration) || 5)));
       }
       if (mode === "reference") setMode("text");
-    } else if (mode === "text") {
-      setMode("reference");
+    } else if (isPixVerse) {
+      if (!(PIXVERSE_RESOLUTIONS as readonly string[]).includes(resolution)) {
+        setResolution("720P");
+      }
+      if (smartDuration) setSmartDuration(false);
+      if (!Number.isInteger(duration) || duration < 3 || duration > 60) {
+        setDuration(Math.min(60, Math.max(3, Math.round(duration) || 5)));
+      }
+      if (mode !== "reference") setMode("reference");
+    } else {
+      if (resolution === "2K") setResolution("720P");
+      if (mode === "text") setMode("reference");
     }
-  }, [isKling, isImage, resolution, smartDuration, duration, mode]);
+  }, [isKling, isPixVerse, isImage, resolution, smartDuration, duration, mode]);
 
   const [openPop, setOpenPop] = useState<Pop>(null);
   const [linkInput, setLinkInput] = useState("");
@@ -2178,6 +2205,18 @@ export default function Home() {
       if (!Number.isInteger(duration) || duration < 3 || duration > 45)
         return "Kling 4.5 时长须为 3-45 秒整数";
     }
+    if (isPixVerse) {
+      if (mode !== "reference") return "PixVerse V7 仅支持全能参考模式";
+      if (media.some((m) => m.type === "file" || m.type === "link"))
+        return "PixVerse V7 不支持文档或网页链接素材，请先移除";
+      if (media.length === 0)
+        return "PixVerse V7 请至少上传 1 个参考素材（图片/视频/音频）";
+      if (!prompt.trim()) return "PixVerse V7 必须填写提示词";
+      if (!Number.isInteger(duration) || duration < 3 || duration > 60)
+        return "PixVerse V7 时长须为 3-60 秒整数";
+      if (ratio === "adaptive" && media.every((m) => m.type === "reference_audio"))
+        return "PixVerse V7 纯音频参考不支持自适应比例，请选择具体宽高比";
+    }
     if (mode === "frames" && !media.some((m) => m.type === "first_frame"))
       return "首尾帧模式请先上传首帧图片";
     if (isHappyWan && media.some((m) => m.type === "file" || m.type === "link"))
@@ -2204,17 +2243,17 @@ export default function Home() {
         body: JSON.stringify({
           conversationId: currentConvId,
           creationType,
-          mode: isKling && mode === "reference" ? "text" : mode,
+          mode: isPixVerse ? "reference" : isKling && mode === "reference" ? "text" : mode,
           prompt: prompt.trim() || undefined,
           mediaIds: collectMedia(),
           model,
           ratio,
           resolution,
-          duration: isKling ? duration : smartDuration ? -1 : duration,
+          duration: isKling || isPixVerse ? duration : smartDuration ? -1 : duration,
           audio: isKling ? true : audio,
           count,
           seed: isHappyWan || isKling ? undefined : seed.trim() || undefined,
-          promptExtend: isHappyWan || isKling ? false : promptExtend,
+          promptExtend: isHappyWan || isKling || isPixVerse ? false : promptExtend,
           watermark,
           imageSize,
           imageQuality,
@@ -2416,7 +2455,7 @@ export default function Home() {
   const imageQualityOptions = supportsFiveImageQualities(model)
     ? IMAGE_QUALITIES
     : IMAGE_QUALITIES.slice(0, 3);
-  const videoModes = isKling ? KLING_MODES : MODES;
+  const videoModes = isKling ? KLING_MODES : isPixVerse ? PIXVERSE_MODES : MODES;
   const currentMode =
     videoModes.find((m) => m.value === mode) ?? videoModes[0];
 
@@ -2438,7 +2477,8 @@ export default function Home() {
     setOpenPop(null);
   }
   const currentRatioLabel =
-    RATIOS.find((r) => r.value === ratio)?.label ?? ratio;
+    (isPixVerse ? PIXVERSE_RATIOS : RATIOS).find((r) => r.value === ratio)?.label ??
+    ratio;
 
   /** 左侧「最近」合并列表：普通对话 + Agent 会话，按 updatedAt 倒序 */
   const recentItems = [
@@ -2791,21 +2831,23 @@ export default function Home() {
                         </div>
                       )}
                     </div>
-                    <div className="relative" data-pop>
-                      <button
-                        onClick={() =>
-                          setOpenPop(openPop === "uploadFile" ? null : "uploadFile")
-                        }
-                        className="flex h-14 items-center gap-2 rounded-2xl border border-dashed border-hairline bg-surface px-4 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
-                      >
-                        <PaperclipIcon width={16} height={16} /> 文件/链接
-                      </button>
-                      {openPop === "uploadFile" && (
-                        <div className="absolute left-0 top-full z-40 mt-2">
-                          {fileMenu}
-                        </div>
-                      )}
-                    </div>
+                    {!isPixVerse && (
+                      <div className="relative" data-pop>
+                        <button
+                          onClick={() =>
+                            setOpenPop(openPop === "uploadFile" ? null : "uploadFile")
+                          }
+                          className="flex h-14 items-center gap-2 rounded-2xl border border-dashed border-hairline bg-surface px-4 text-sm text-muted transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
+                        >
+                          <PaperclipIcon width={16} height={16} /> 文件/链接
+                        </button>
+                        {openPop === "uploadFile" && (
+                          <div className="absolute left-0 top-full z-40 mt-2">
+                            {fileMenu}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </>
                 )}
                 {refChips.map((chip) => {
@@ -2919,7 +2961,9 @@ export default function Home() {
                 isImage
                   ? `描述你想生成的图片，可添加参考图并用「图1」「图2」引用（最多 ${imageRefLimit} 张）`
                   : mode === "reference"
-                    ? "输入你的视频创作想法，可用「图1」「视频1」「音频1」引用素材"
+                    ? isPixVerse
+                      ? "PixVerse 参考生视频：至少 1 个参考素材并描述画面，可用「图1」「视频1」「音频1」引用"
+                      : "输入你的视频创作想法，可用「图1」「视频1」「音频1」引用素材"
                     : mode === "text"
                       ? "输入你的视频创作提示词（Kling 4.5 固定有声）"
                       : "输入你的内容…"
@@ -3100,6 +3144,7 @@ export default function Home() {
                           if (
                             !m.value.startsWith("happywan") &&
                             !m.value.startsWith("kling/") &&
+                            !m.value.startsWith("pixverse/") &&
                             duration > 30
                           ) {
                             setDuration(30);
@@ -3201,18 +3246,22 @@ export default function Home() {
                       <span className="mx-0.5 text-faint/50">·</span>
                       {count}
                       <span className="mx-0.5 text-faint/50">·</span>
-                      {smartDuration && !isKling ? "智能" : `${duration}s`}
+                      {smartDurationActive ? "智能" : `${duration}s`}
                     </>
                   )}
                 </button>
                 {openPop === "format" && !isImage && (
-                  <div className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop">
+                  <div
+                    className={`absolute bottom-full left-0 z-40 mb-2 rounded-2xl border border-hairline bg-surface p-4 shadow-xl animate-pop ${
+                      isPixVerse ? "w-[30rem]" : "w-[26rem]"
+                    }`}
+                  >
                     {/* 选择比例 */}
                     <p className="mb-2 text-xs font-medium text-muted">
                       选择比例
                     </p>
                     <div className="mb-4 flex gap-1.5">
-                      {RATIOS.map((r) => (
+                      {(isPixVerse ? PIXVERSE_RATIOS : RATIOS).map((r) => (
                         <button
                           key={r.value}
                           onClick={() => setRatio(r.value)}
@@ -3233,7 +3282,12 @@ export default function Home() {
                       选择分辨率
                     </p>
                     <div className="mb-4 flex gap-1.5">
-                      {(isKling ? KLING_RESOLUTIONS : RESOLUTIONS).map((r) => (
+                      {(isKling
+                        ? KLING_RESOLUTIONS
+                        : isPixVerse
+                          ? PIXVERSE_RESOLUTIONS
+                          : RESOLUTIONS
+                      ).map((r) => (
                         <button
                           key={r}
                           onClick={() => setResolution(r)}
@@ -3273,8 +3327,8 @@ export default function Home() {
                       <p className="text-xs font-medium text-muted">
                         选择生成时长
                       </p>
-                      {/* 智能时长开关（Kling 4.5 不支持，隐藏） */}
-                      {!isKling && (
+                      {/* 智能时长开关（Kling 4.5 / PixVerse V7 不支持，隐藏） */}
+                      {!isKling && !isPixVerse && (
                         <button
                           onClick={() => setSmartDuration((v) => !v)}
                           className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ${
@@ -3297,14 +3351,14 @@ export default function Home() {
                         value={duration}
                         min={videoDurationMin}
                         max={videoDurationMax}
-                        disabled={!isKling && smartDuration}
+                        disabled={smartDurationActive}
                         onChange={setDuration}
                       />
                       <div className="flex h-12 w-16 shrink-0 flex-col items-center justify-center rounded-xl bg-paper">
                         <span className="font-mono text-lg font-bold leading-none text-ink">
-                          {smartDuration && !isKling ? "智能" : duration}
+                          {smartDurationActive ? "智能" : duration}
                         </span>
-                        {(!smartDuration || isKling) && (
+                        {!smartDurationActive && (
                           <span className="text-[10px] text-faint">s</span>
                         )}
                       </div>
@@ -3682,26 +3736,26 @@ export default function Home() {
                           </label>
                         )}
                         {!isHappyWan && !isKling && (
-                          <>
-                            <label className="block text-xs font-medium text-muted">
-                              随机种子
-                              <input
-                                value={seed}
-                                onChange={(e) => setSeed(e.target.value)}
-                                placeholder="留空则随机"
-                                className="mt-1.5 w-full rounded-lg border border-hairline px-2 py-1.5 text-sm font-normal text-ink focus:border-accent focus:outline-none"
-                              />
-                            </label>
-                            <label className="flex cursor-pointer items-center gap-2 text-sm text-muted">
-                              <input
-                                type="checkbox"
-                                checked={promptExtend}
-                                onChange={(e) => setPromptExtend(e.target.checked)}
-                                className="h-4 w-4 accent-accent"
-                              />
-                              智能改写
-                            </label>
-                          </>
+                          <label className="block text-xs font-medium text-muted">
+                            随机种子
+                            <input
+                              value={seed}
+                              onChange={(e) => setSeed(e.target.value)}
+                              placeholder="留空则随机"
+                              className="mt-1.5 w-full rounded-lg border border-hairline px-2 py-1.5 text-sm font-normal text-ink focus:border-accent focus:outline-none"
+                            />
+                          </label>
+                        )}
+                        {!isHappyWan && !isKling && !isPixVerse && (
+                          <label className="flex cursor-pointer items-center gap-2 text-sm text-muted">
+                            <input
+                              type="checkbox"
+                              checked={promptExtend}
+                              onChange={(e) => setPromptExtend(e.target.checked)}
+                              className="h-4 w-4 accent-accent"
+                            />
+                            智能改写
+                          </label>
                         )}
                         <label className="flex cursor-pointer items-center gap-2 text-sm text-muted">
                           <input

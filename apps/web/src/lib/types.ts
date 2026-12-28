@@ -72,6 +72,7 @@ export interface GenerationParams {
     | "happywan"
     | "happywan-prime"
     | "kling/kling-v4.5-preview-video-generation"
+    | "pixverse/pixverse-v7-r2v"
     | "gemini-nano-banana-3"
     | "gpt-image-2.6-web"
     | "gpt-image-2.6-flare-vip"
@@ -80,9 +81,9 @@ export interface GenerationParams {
     | "gpt-image-2.5-sunburst-vip"
     | "gpt-image-2.5-web"
     | "gpt-image-2-vip"; // 视频标准版/高速版；gpt-image-* 为图片生成（LaoZhang，接口一致仅模型名不同）
-  resolution: "480P" | "720P" | "1080P";
-  ratio: "adaptive" | "16:9" | "21:9" | "9:16" | "1:1" | "4:3" | "3:4"; // Wan3.0 的 21:9 由 provider 变通，HappyWan/Kling 原生支持
-  duration: number; // Wan3.0 2-30 秒、HappyWan 2-45 秒（-1 智能时长），Kling 4.5 为 3-45 秒整数
+  resolution: "480P" | "720P" | "1080P" | "2K"; // 2K 仅 PixVerse V7
+  ratio: "adaptive" | "16:9" | "21:9" | "9:16" | "1:1" | "4:3" | "3:4" | "3:2" | "2:3"; // 3:2、2:3 仅 PixVerse；PixVerse 的 adaptive 由 provider 转 auto
+  duration: number; // Wan3.0 2-30 秒、HappyWan 2-45 秒（-1 智能时长），Kling 4.5 为 3-45 秒整数、PixVerse 为 3-60 秒整数
   audio: boolean; // 是否含音轨
   draftId?: string; // Kling 样片转正片的源样片 ID（非空表示该任务由样片转正生成）
   promptExtend: boolean; // 智能改写

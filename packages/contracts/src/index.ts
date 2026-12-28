@@ -94,6 +94,7 @@ export interface GenerationParams {
     | "happywan"
     | "happywan-prime"
     | "kling/kling-v4.5-preview-video-generation"
+    | "pixverse/pixverse-v7-r2v"
     | "gemini-nano-banana-3"
     | "gpt-image-2.6-web"
     | "gpt-image-2.6-flare-vip"
@@ -102,10 +103,10 @@ export interface GenerationParams {
     | "gpt-image-2.5-sunburst-vip"
     | "gpt-image-2.5-web"
     | "gpt-image-2-vip"; // 视频标准版/高速版；gpt-image-* 为图片生成（LaoZhang，接口一致仅模型名不同）
-  resolution: "480P" | "720P" | "1080P"; // Kling 4.5 仅 480P（样片）/ 1080P（正片）
-  ratio: "adaptive" | "16:9" | "21:9" | "9:16" | "1:1" | "4:3" | "3:4"; // Wan3.0 的 21:9 由 provider 变通，HappyWan/Kling 原生支持
-  duration: number; // Wan3.0 2-30 秒、HappyWan 2-45 秒（-1 智能时长），Kling 4.5 为 3-45 秒整数（无智能时长）
-  audio: boolean; // 是否含音轨（Kling 4.5 固定有声）
+  resolution: "480P" | "720P" | "1080P" | "2K"; // 2K 仅 PixVerse V7；Kling 4.5 仅 480P（样片）/ 1080P（正片）
+  ratio: "adaptive" | "16:9" | "21:9" | "9:16" | "1:1" | "4:3" | "3:4" | "3:2" | "2:3"; // Wan3.0 的 21:9 由 provider 变通，HappyWan/Kling/PixVerse 原生支持；3:2、2:3 仅 PixVerse；PixVerse 的 adaptive 由 provider 转 auto
+  duration: number; // Wan3.0 2-30 秒、HappyWan 2-45 秒（-1 智能时长），Kling 4.5 为 3-45 秒整数、PixVerse 为 3-60 秒整数（均无智能时长）
+  audio: boolean; // 是否含音轨（Kling 4.5 固定有声；PixVerse 有声无声同价）
   /** Kling 样片转正片的源样片 ID（上游 input.draft_id；设置后上游禁止再传 prompt/media/duration/aspect_ratio，全部沿用样片） */
   draftId?: string;
   promptExtend: boolean; // 智能改写
@@ -229,6 +230,7 @@ const ModelSchema = Type.Union([
   Type.Literal("happywan"),
   Type.Literal("happywan-prime"),
   Type.Literal("kling/kling-v4.5-preview-video-generation"),
+  Type.Literal("pixverse/pixverse-v7-r2v"),
   Type.Literal("gemini-nano-banana-3"),
   Type.Literal("gpt-image-2.6-web"),
   Type.Literal("gpt-image-2.6-flare-vip"),
@@ -243,6 +245,7 @@ const ResolutionSchema = Type.Union([
   Type.Literal("480P"),
   Type.Literal("720P"),
   Type.Literal("1080P"),
+  Type.Literal("2K"),
 ]);
 
 const RatioSchema = Type.Union([
@@ -253,6 +256,8 @@ const RatioSchema = Type.Union([
   Type.Literal("1:1"),
   Type.Literal("4:3"),
   Type.Literal("3:4"),
+  Type.Literal("3:2"),
+  Type.Literal("2:3"),
 ]);
 
 const ImageQualitySchema = Type.Union([

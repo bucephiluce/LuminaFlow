@@ -49,6 +49,19 @@ const MODELS = [
   "wan3.0-video-prime",
   "wan3.0-video",
   "kling/kling-v4.5-preview-video-generation",
+  "pixverse/pixverse-v7-r2v",
+] as const;
+const PIXVERSE_RESOLUTIONS = ["480P", "720P", "1080P", "2K"] as const;
+const PIXVERSE_RATIOS = [
+  "adaptive",
+  "16:9",
+  "21:9",
+  "9:16",
+  "1:1",
+  "4:3",
+  "3:4",
+  "3:2",
+  "2:3",
 ] as const;
 const MODES: GenMode[] = ["text", "frames", "reference"];
 // 图片生成（LaoZhang gpt-image 系列）白名单，首个为默认模型
@@ -121,6 +134,11 @@ const HAPPY_WAN_REF_LIMITS: Partial<Record<MediaType, number>> = {
   reference_image: 50,
   reference_video: 10,
   reference_audio: 10,
+};
+const PIXVERSE_REF_LIMITS: Partial<Record<MediaType, number>> = {
+  reference_image: 30,
+  reference_video: 5,
+  reference_audio: 5,
 };
 
 const IdParamsSchema = Type.Object({ id: Type.String() });
@@ -218,6 +236,7 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
           model as (typeof HAPPY_WAN_MODELS)[number]
         );
         const isKling = model.startsWith("kling/");
+        const isPixVerse = model.startsWith("pixverse/");
         const isNanoBanana = model === "gemini-nano-banana-3";
 
         // 生成模式（非法值按全能模式处理，其零素材提交等价于文生视频；图片类型恒为 reference）
@@ -263,6 +282,22 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
 
         // 模式与素材的互斥校验（视频与 Wan3.0 API 规则一致；图片仅允许 ≤5 张参考图）
         const types = media.map((m) => m.type);
+        // PixVerse V7 为参考生视频：仅支持全能参考，至少 1 个参考素材且 prompt 必填
+        if (creationType === "video" && isPixVerse) {
+          if (mode !== "reference") {
+            return reply.code(400).send({
+              error: "PixVerse V7 仅支持全能参考模式（参考生视频），不支持文生/首尾帧模式",
+            });
+          }
+          if (media.length === 0) {
+            return reply.code(400).send({
+              error: "PixVerse V7 至少上传 1 个参考素材（参考图/参考视频/参考音频）",
+            });
+          }
+          if (!prompt) {
+            return reply.code(400).send({ error: "PixVerse V7 必须填写提示词" });
+          }
+        }
         if (creationType === "image") {
           if (types.some((t) => t !== "reference_image")) {
             return reply
@@ -313,9 +348,11 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
               error: "全能参考模式只能使用参考图/参考视频/参考音频/文档/网页链接",
             });
           }
-          if (isHappyWan && types.some((t) => t === "file" || t === "link")) {
+          if ((isHappyWan || isPixVerse) && types.some((t) => t === "file" || t === "link")) {
             return reply.code(400).send({
-              error: "HappyWan 全能参考模式只支持参考图/参考视频/参考音频",
+              error: isPixVerse
+                ? "PixVerse V7 只支持参考图/参考视频/参考音频素材"
+                : "HappyWan 全能参考模式只支持参考图/参考视频/参考音频",
             });
           }
           // 允许零素材提交（等价于文生视频），有素材时校验互斥与数量上限
@@ -325,7 +362,11 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
               .code(400)
               .send({ error: "文档（file）与网页链接（link）不能同时使用" });
           }
-          const refLimits = isHappyWan ? HAPPY_WAN_REF_LIMITS : REF_LIMITS;
+          const refLimits = isHappyWan
+            ? HAPPY_WAN_REF_LIMITS
+            : isPixVerse
+              ? PIXVERSE_REF_LIMITS
+              : REF_LIMITS;
           for (const [t, limit] of Object.entries(refLimits)) {
             const n = types.filter((x) => x === t).length;
             if (limit !== undefined && n > limit) {
@@ -497,27 +538,59 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
             });
           }
         }
-        const ratio = RATIOS.includes(body.ratio as (typeof RATIOS)[number])
+        if (creationType === "video" && isPixVerse) {
+          if (
+            body.resolution === undefined ||
+            body.resolution === null ||
+            body.resolution === ""
+          ) {
+            resolution = "720P";
+          } else if (
+            PIXVERSE_RESOLUTIONS.includes(
+              body.resolution as (typeof PIXVERSE_RESOLUTIONS)[number]
+            )
+          ) {
+            resolution = body.resolution as GenerationParams["resolution"];
+          } else {
+            return reply.code(400).send({
+              error: "PixVerse V7 分辨率仅支持 480P/720P/1080P/2K",
+            });
+          }
+        }
+        const ratioPool: readonly string[] = isPixVerse ? PIXVERSE_RATIOS : RATIOS;
+        const ratio = ratioPool.includes(body.ratio as string)
           ? (body.ratio as GenerationParams["ratio"])
           : "16:9";
+        if (
+          creationType === "video" &&
+          isPixVerse &&
+          ratio === "adaptive" &&
+          types.every((t) => t === "reference_audio")
+        ) {
+          return reply.code(400).send({
+            error: "PixVerse V7 纯音频参考不支持自适应比例，请指定具体宽高比",
+          });
+        }
 
         // 时长仅视频有效；图片任务占位 -1（列 NOT NULL，无语义）
-        // Kling 4.5 仅支持 3-45 整数秒（无 -1 智能时长），未指定时默认 5 秒
+        // Kling 4.5 仅支持 3-45 整数秒、PixVerse V7 仅支持 3-60 整数秒（均无 -1 智能时长），未指定时默认 5 秒
         const duration =
           creationType === "image"
             ? -1
-            : isKling && body.duration === undefined
+            : (isKling || isPixVerse) && body.duration === undefined
               ? 5
               : Number(body.duration);
-        const maxDuration = isHappyWan || isKling ? 45 : 30;
-        if (creationType === "video" && isKling) {
+        const maxDuration = isHappyWan || isKling ? 45 : isPixVerse ? 60 : 30;
+        if (creationType === "video" && (isKling || isPixVerse)) {
           if (
             !Number.isInteger(duration) ||
             duration < 3 ||
             duration > maxDuration
           ) {
             return reply.code(400).send({
-              error: "Kling 4.5 duration 必须是 3-45 的整数（不支持智能时长）",
+              error: isKling
+                ? "Kling 4.5 duration 必须是 3-45 的整数（不支持智能时长）"
+                : "PixVerse V7 duration 必须是 3-60 的整数（不支持智能时长）",
             });
           }
         } else if (
@@ -545,6 +618,11 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
         if (seed !== undefined && !Number.isInteger(seed)) {
           return reply.code(400).send({ error: "seed 必须是整数" });
         }
+        if (seed !== undefined && isPixVerse && (seed < -1 || seed > 2147483647)) {
+          return reply.code(400).send({
+            error: "PixVerse V7 seed 必须是 -1 到 2147483647 的整数",
+          });
+        }
 
         const params: GenerationParams = {
           mode,
@@ -567,6 +645,7 @@ export function generationRoutes(deps: AppDeps): FastifyPluginAsyncTypebox {
             creationType === "video" &&
             !isHappyWan &&
             !isKling &&
+            !isPixVerse &&
             Boolean(body.promptExtend),
           watermark: creationType === "video" && Boolean(body.watermark),
           seed: isHappyWan || isKling ? undefined : seed,

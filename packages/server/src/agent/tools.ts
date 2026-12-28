@@ -55,6 +55,8 @@ export interface AgentToolDeps {
 /* ---- 与 generations 路由一致的参数白名单/容错规则（不改 apps/api，故此处复刻） ---- */
 const VIDEO_RATIOS = ["adaptive", "16:9", "21:9", "9:16", "1:1", "4:3", "3:4"] as const;
 const VIDEO_RESOLUTIONS = ["480P", "720P", "1080P"] as const;
+const PIXVERSE_VIDEO_RATIOS = [...VIDEO_RATIOS, "3:2", "2:3"] as const;
+const PIXVERSE_VIDEO_RESOLUTIONS = [...VIDEO_RESOLUTIONS, "2K"] as const;
 const IMAGE_QUALITIES: ImageQuality[] = ["low", "medium", "high", "xhigh", "max"];
 
 /**
@@ -351,11 +353,24 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
           if (prompt.length > 20000) throw new Error("prompt 不能超过 20000 字符");
           const videoModel = deps.modelPrefs.videoModel;
           const isKling = videoModel.startsWith("kling/");
+          const isPixVerse = videoModel.startsWith("pixverse/");
           const refKeys = item.referenceAssetKeys ?? [];
           // Kling 4.5 无全能参考：参考图按首帧（第 1 张）/尾帧（第 2 张）映射
           if (isKling && refKeys.length > 2) {
             throw new Error(
               `Kling 4.5 仅支持文生/首帧/首尾帧，参考图最多 2 张（当前 ${refKeys.length} 张），请精简后再创建`
+            );
+          }
+          // PixVerse V7 为参考生视频：至少 1 张参考图、最多 30 张；其余模型上限 10 张
+          if (isPixVerse && refKeys.length === 0) {
+            throw new Error(
+              "PixVerse V7 为参考生视频模型，至少需要 1 张参考图（referenceAssetKeys 不能为空）"
+            );
+          }
+          const refImageLimit = isPixVerse ? 30 : 10;
+          if (!isKling && refKeys.length > refImageLimit) {
+            throw new Error(
+              `${isPixVerse ? "PixVerse V7 " : ""}参考图最多 ${refImageLimit} 张（当前 ${refKeys.length} 张），请精简后再创建`
             );
           }
           // 参考资产逐个过归属校验（同 generations 路由 mediaIds 处理），转 MediaRef
@@ -373,20 +388,20 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
             };
           });
           // 默认值链：item 指定 > 会话 prefs > 系统默认（16:9 / 720P；Kling 1080P / 5 秒）
-          const ratio = VIDEO_RATIOS.includes(item.ratio as (typeof VIDEO_RATIOS)[number])
+          const ratioPool: readonly string[] = isPixVerse
+            ? PIXVERSE_VIDEO_RATIOS
+            : VIDEO_RATIOS;
+          const ratio = ratioPool.includes(item.ratio ?? "")
             ? (item.ratio as GenerationParams["ratio"])
-            : VIDEO_RATIOS.includes(
-                  deps.modelPrefs.videoRatio as (typeof VIDEO_RATIOS)[number]
-                )
+            : ratioPool.includes(deps.modelPrefs.videoRatio ?? "")
               ? (deps.modelPrefs.videoRatio as GenerationParams["ratio"])
               : "16:9";
-          const rawResolution = VIDEO_RESOLUTIONS.includes(
-            item.resolution as (typeof VIDEO_RESOLUTIONS)[number]
-          )
+          const resPool: readonly string[] = isPixVerse
+            ? PIXVERSE_VIDEO_RESOLUTIONS
+            : VIDEO_RESOLUTIONS;
+          const rawResolution = resPool.includes(item.resolution ?? "")
             ? (item.resolution as GenerationParams["resolution"])
-            : VIDEO_RESOLUTIONS.includes(
-                  deps.modelPrefs.videoResolution as (typeof VIDEO_RESOLUTIONS)[number]
-                )
+            : resPool.includes(deps.modelPrefs.videoResolution ?? "")
               ? (deps.modelPrefs.videoResolution as GenerationParams["resolution"])
               : undefined;
           const resolution: GenerationParams["resolution"] = isKling
@@ -395,11 +410,11 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
               : "1080P"
             : (rawResolution ?? "720P"); // 自动时视频默认 720P（Kling 不支持 720P，默认 1080P）
           // 时长容错：Wan3.0 为 2-30 秒，HappyWan 为 2-45 秒；非法回落智能时长
-          // Kling 4.5 为 3-45 整数秒且无智能时长，非法/未指定回落 5 秒
+          // Kling 4.5（3-45）与 PixVerse V7（3-60）为整数秒且无智能时长，非法/未指定回落 5 秒
           const d = item.duration;
           const maxDuration =
-            isKling || videoModel.startsWith("happywan") ? 45 : 30;
-          const duration = isKling
+            isKling || videoModel.startsWith("happywan") ? 45 : isPixVerse ? 60 : 30;
+          const duration = isKling || isPixVerse
             ? d !== undefined && Number.isInteger(d) && d >= 3 && d <= maxDuration
               ? d
               : 5
@@ -450,12 +465,12 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
               prompt: z.string().min(1).describe("视频生成提示词"),
               referenceAssetKeys: z
                 .array(z.string())
-                .max(10)
+                .max(30)
                 .optional()
-                .describe("参考图片的 OSS key 列表（须属当前用户；Kling 4.5 最多 2 张，按顺序作首帧/尾帧，不传为文生视频）"),
-              ratio: z.string().optional().describe("比例：16:9/9:16/1:1/4:3/3:4/21:9/adaptive"),
-              resolution: z.string().optional().describe("清晰度：480P/720P/1080P（Kling 4.5 仅 480P/1080P）"),
-              duration: z.number().optional().describe("时长秒数 2-30（HappyWan 为 2-45），或 -1 智能时长；Kling 4.5 仅 3-45 整数秒"),
+                .describe("参考图片的 OSS key 列表（须属当前用户；Kling 4.5 最多 2 张按顺序作首帧/尾帧、不传为文生；PixVerse V7 必传 1-30 张作参考图；其余模型最多 10 张）"),
+              ratio: z.string().optional().describe("比例：16:9/9:16/1:1/4:3/3:4/21:9/adaptive（PixVerse 另支持 3:2/2:3）"),
+              resolution: z.string().optional().describe("清晰度：480P/720P/1080P（Kling 4.5 仅 480P/1080P；PixVerse 另支持 2K）"),
+              duration: z.number().optional().describe("时长秒数 2-30（HappyWan 为 2-45），或 -1 智能时长；Kling 4.5 仅 3-45 整数秒、PixVerse V7 仅 3-60 整数秒（均无智能时长）"),
               audio: z.boolean().optional().describe("是否含音轨，默认 true（Kling 4.5 固定有声）"),
             })
           )
@@ -585,11 +600,11 @@ export function buildAgentTools(deps: AgentToolDeps): StructuredToolInterface[] 
               prompt: z.string().min(1).describe("视频生成提示词"),
               referenceAssetKeys: z
                 .array(z.string())
-                .max(10)
-                .describe("参考图片的 OSS key 列表（须属当前用户；Kling 4.5 最多 2 张作首帧/尾帧，纯文生镜头传空数组）"),
-              ratio: z.string().optional().describe("比例：16:9/9:16/1:1/4:3/3:4/21:9/adaptive"),
-              resolution: z.string().optional().describe("清晰度：480P/720P/1080P（Kling 4.5 仅 480P/1080P）"),
-              duration: z.number().optional().describe("时长秒数 2-30（HappyWan 为 2-45），或 -1 智能时长；Kling 4.5 仅 3-45 整数秒"),
+                .max(30)
+                .describe("参考图片的 OSS key 列表（须属当前用户；Kling 4.5 最多 2 张作首帧/尾帧、纯文生镜头传空数组；PixVerse V7 必传 1-30 张）"),
+              ratio: z.string().optional().describe("比例：16:9/9:16/1:1/4:3/3:4/21:9/adaptive（PixVerse 另支持 3:2/2:3）"),
+              resolution: z.string().optional().describe("清晰度：480P/720P/1080P（Kling 4.5 仅 480P/1080P；PixVerse 另支持 2K）"),
+              duration: z.number().optional().describe("时长秒数 2-30（HappyWan 为 2-45），或 -1 智能时长；Kling 4.5 仅 3-45 整数秒、PixVerse V7 仅 3-60 整数秒"),
               audio: z.boolean().optional().describe("是否含音轨，默认 true（Kling 4.5 固定有声）"),
             })
           )

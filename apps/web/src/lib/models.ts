@@ -8,7 +8,7 @@ export const CREATION_TYPES = [
   { value: "agent", label: "Agent 模式" },
 ] as const;
 
-/** 视频生成模型（HappyWan / Wan3.0 / Kling，首个为默认） */
+/** 视频生成模型（HappyWan / Wan3.0 / Kling / PixVerse，首个为默认） */
 export const MODELS = [
   { value: "happywan-prime", label: "HappyWan-Prime", desc: "默认 · 优速版 · 2-45 秒" },
   { value: "happywan", label: "HappyWan", desc: "标准版 · 2-45 秒" },
@@ -18,6 +18,11 @@ export const MODELS = [
     value: "kling/kling-v4.5-preview-video-generation",
     label: "Kling 4.5 Preview",
     desc: "文生/首尾帧 · 3-45秒 · 固定有声",
+  },
+  {
+    value: "pixverse/pixverse-v7-r2v",
+    label: "PixVerse V7",
+    desc: "参考生视频 · 图/视频/音频参考 · 3-60秒 · 2K",
   },
 ] as const;
 
